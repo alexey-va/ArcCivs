@@ -744,12 +744,12 @@ internal fun civsWaterSurfaceColumn(topY: Int, bottomY: Int, bottom: Material, n
 /** Loaded only when the optional Lands provider is present; no reflective integration. */
 private class CivsLandsAccess(plugin: Plugin) {
     private val integration = LandsIntegration.of(plugin)
-    fun unclaimed(block: Block): Boolean = integration.getWorld(block.world)?.getArea(block.location) == null
+    fun unclaimed(block: Block): Boolean = integration.getWorld(block.world)?.getArea(block.x, block.y, block.z) == null
     fun canModify(owner: UUID, block: Block, placing: Material?): Boolean {
         val world = integration.getWorld(block.world) ?: return true
-        val location = block.location
-        if (world.getArea(location) == null) return true
+        if (world.getArea(block.x, block.y, block.z) == null) return true
         val player = integration.getLandPlayer(owner) ?: return false
+        val location = block.location
         return (block.type.isAir || world.hasRoleFlag(player, location, Flags.BLOCK_BREAK, block.type, false)) &&
             (placing == null || world.hasRoleFlag(player, location, Flags.BLOCK_PLACE, placing, false))
     }

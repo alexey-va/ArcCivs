@@ -1,7 +1,7 @@
 package ru.arc.civs
 
 import me.angeschossen.lands.api.LandsIntegration
-import me.angeschossen.lands.api.flags.Flags
+import me.angeschossen.lands.api.flags.type.Flags
 import org.bukkit.Bukkit
 import org.bukkit.Difficulty
 import org.bukkit.FluidCollisionMode
