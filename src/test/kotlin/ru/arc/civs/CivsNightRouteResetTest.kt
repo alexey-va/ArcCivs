@@ -36,27 +36,89 @@ class CivsNightRouteResetTest : FunSpec({
         progress.stalled(home, at, 150_000) shouldBe true
     }
 
-    test("a stationary night route is released after thirty seconds then a fresh route physically reaches home") {
+    test("admission and native capture do not discard a reserved bed when the whole planner is busy") {
         residentRuntime { h ->
-            val home = nightHome().copy(anchor = CivPosition(29, 64, 0), entrance = CivPosition(29, 64, 0),
-                bounds = CivBox(CivPosition(27, 64, -2), CivPosition(31, 68, 2)))
-            h.city = CivsRules.validate(h.city.copy(buildings = h.city.buildings + home,
-                workers = h.city.workers.map { it.copy(homeId = home.id) }))
-            for (x in -1..3) for (z in -1..1) h.world.loadChunk(x, z)
-            h.world.time = 13_000
-            h.navigationNow = 2_000
-            h.holdNavigation = true
-            h.owner.pulse(2_000)
+            h.beginDistantNightHome()
+            val actor = h.actor()
+            val bed = requireNotNull(actor.shelter)
+            for (second in 1..42) {
+                val now = 2_000L + second * 1_000L
+                h.navigationNow = now
+                if (second <= 27) actor.route?.motion?.takeIf { it.searching }?.planningFailed("planner-busy")
+                h.navigate(0)
+                h.owner.pulse(now)
+                withClue("second=$second") { actor.shelter shouldBe bed }
+            }
+            val capture = requireNotNull(actor.route)
+            capture.motion.searching shouldBe true
+            capture.authored shouldBe bed
+            h.releaseNavigation()
+            var captured = 0
+            for (tick in 1..160) {
+                h.navigate(1_000)
+                if (!capture.motion.searching) break
+                if (capture.motion.capturedBlocks > captured) {
+                    captured = capture.motion.capturedBlocks
+                    h.owner.pulse(requireNotNull(h.navigationNow))
+                    actor.route shouldBe capture
+                }
+            }
+            (captured > 0) shouldBe true
+            h.deliveries shouldBe 0
+        }
+    }
+
+    test("a first stride after a long night search keeps the route and leads to sleep") {
+        residentRuntime { h ->
+            val home = h.beginDistantNightHome()
+            val actor = h.actor()
+            val route = requireNotNull(actor.route)
+            val before = actor.npc.location
+            // The Auto3 crusher received its route after a long capture, then the shelter pulse saw only .118 blocks.
+            h.owner.pulse(25_000)
+            h.navigationNow = 44_800
+            h.releaseNavigation()
+            for (tick in 1..160) {
+                h.navigate(0)
+                if (actor.npc.location.distanceSquared(before) > .000001) break
+            }
+            actor.npc.location.distance(before).let { it > 0 && it < .25 } shouldBe true
+            h.navigationNow = 45_002
+            h.owner.pulse(45_002)
+            actor.route shouldBe route
+            for (tick in 1..800) {
+                h.navigate()
+                if (tick % 20 == 0) h.owner.pulse(requireNotNull(h.navigationNow))
+                if (actor.sleeping) break
+            }
+            actor.npc.pose shouldBe PacketNpcPose.SLEEPING
+            val feet = requireNotNull(h.owner.residentFeet(h.workerId))
+            home.bounds.contains(feet.blockX, feet.blockY, feet.blockZ) shouldBe true
+        }
+    }
+
+    test("a blocked night route is released after thirty seconds then a fresh route physically reaches home") {
+        residentRuntime { h ->
+            val home = h.beginDistantNightHome()
             val npc = h.owner.collisionActors().single()
             val origin = requireNotNull(h.owner.residentFeet(h.workerId))
             val route = requireNotNull(h.routeIdentity())
             val before = h.city
-            repeat(100) { h.navigate(0) }
+            var denied = 0
+            h.owner.residentStepAllowed = { _, from, to ->
+                if (from.distanceSquared(to) > .000001) { denied++; false } else true
+            }
+            h.releaseNavigation()
+            for (tick in 1..200) {
+                h.navigate(0)
+                if (denied > 0 && h.actor().route?.motion?.searching == false) break
+            }
+            (denied > 0) shouldBe true
             h.owner.pulse(31_999)
             h.routeIdentity() shouldBe route
             h.owner.pulse(32_000)
-            h.routeIdentity() shouldBe null
-            h.owner.residentFeet(h.workerId) shouldBe origin
+            withClue(h.navigationState()) { h.routeIdentity() shouldBe null }
+            requireNotNull(h.owner.residentFeet(h.workerId)).point() shouldBe origin.point()
             h.city shouldBe before
             h.deliveries shouldBe 0
             h.unloads shouldBe 0
@@ -65,7 +127,7 @@ class CivsNightRouteResetTest : FunSpec({
             val fresh = requireNotNull(h.routeIdentity())
             (fresh === route) shouldBe false
             h.navigationNow = 33_000
-            h.releaseNavigation()
+            h.owner.residentStepAllowed = { _, _, _ -> true }
             var slept = false
             for (tick in 1..800) {
                 val previous = requireNotNull(h.owner.residentFeet(h.workerId))

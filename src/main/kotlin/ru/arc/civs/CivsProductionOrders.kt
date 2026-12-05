@@ -158,8 +158,8 @@ internal object CivsProductionOrders {
             if (batch.material == "BREAD") residentBread?.cover(batch.buildingId, units)
             if (CivsCarpentry.timberFamily(batch.material)) familyNeed -= units
         }
-        // A paid row waiting for a raw log needs one forester seeking that exact tree. Other foresters
-        // keep their replacement and family lots, and any already selected native action can finish.
+        // A row awaiting payment for a raw log needs one forester seeking that exact tree.
+        val equippedRows = mutableSetOf<Pair<UUID, String>>()
         if (bill != null && order?.phase == ConstructionPhase.WAITING_MATERIALS && order.payment?.reservedBatch == null) {
             val row = order.payment?.awaiting.orEmpty().filterKeys(CivsForestry::supportedTimber)
             val builderStores = CivsRules.constructionStores(city, order.buildingId).mapTo(hashSetOf()) { it.id }
@@ -180,27 +180,36 @@ internal object CivsProductionOrders {
                     (it.destinationBuildingId in builderStores || snapshot.stores[it.destinationBuildingId]?.type == BuildingType.WAREHOUSE)
                 }.distinctBy { it.cargo.id }.sumOf { it.cargo.amount }
                 if (count <= stock + loose + incoming + (promised[material] ?: 0L)) continue
-                val worker = workers.values.filter { worker ->
+                val candidates = workers.values.filter { worker ->
                     val building = buildings.getValue(requireNotNull(worker.assignment))
                     building.type == BuildingType.FORESTER && observed(building.id) && worker.id !in allocated &&
                         worker.id !in jobs && worker.completedCycles < Long.MAX_VALUE && building.id.toString() !in city.forestryJobs.orEmpty()
-                }.minWithOrNull(compareBy<CivWorker> { worker ->
-                    val previousOrder = previous.orders[worker.id]?.takeIf { it.matches(worker) }
+                }
+                val priority = compareBy<CivWorker> { worker ->
+                    val previousOrder = previous.orders[worker.id]?.takeIf {
+                        it.matches(worker) && it.matches(buildings.getValue(requireNotNull(worker.assignment)))
+                    }
                     when {
                         previousOrder?.material == material && !previousOrder.anyTimber -> 0
                         previousOrder == null || previousOrder.anyTimber -> 1
                         else -> 2
                     }
-                }.thenBy(CivWorker::completedCycles)) ?: continue
-                val building = buildings.getValue(requireNotNull(worker.assignment))
+                }.thenBy(CivWorker::completedCycles)
+                val site = candidates.minWithOrNull(priority)?.assignment ?: continue
+                val building = buildings.getValue(site)
+                // Keep the selected worksite and its saplings. Its equipped colleague can take the row.
+                val worker = candidates.asSequence().filter { it.assignment == site }
+                    .minWith(compareByDescending<CivWorker>(CivsEquipment::hasAxe).then(priority))
                 reserve(worker, CivProductionOrder(building.id, requireNotNull(CivsProduction.material(building)), material,
                     worker.completedCycles, worker.completedCycles + 1, CivsRules.deliveryAmount(building)))
+                if (CivsEquipment.hasAxe(worker)) equippedRows += site to material
             }
         }
         previous.orders.forEach { (id, batch) ->
             val worker = workers[id]?.takeUnless { id in allocated } ?: return@forEach
             val building = buildings.getValue(requireNotNull(worker.assignment))
             if (id !in jobs && batch.matches(worker) && batch.matches(building)) {
+                if (!batch.anyTimber && (building.id to batch.material) in equippedRows && !CivsEquipment.hasAxe(worker)) return@forEach
                 // A new family shortage also admits local timber while the original species remains outstanding.
                 val local = building.type == BuildingType.FORESTER && !batch.anyTimber && batch.material !in replacement &&
                     familyNeed > 0 && observed(building.id)

@@ -190,7 +190,7 @@ internal class CivsChunkLoading(
         it.ready && permissions.allowed(it.owner, it.worldName)
     } == true
 
-    /** Keep admitted actors stationary while their required footprint loads; this grants no activity. */
+    /** The admitted city awaits its required footprint; this grants no background activity. */
     internal fun hydrating(cityId: UUID): Boolean = !closed && !failed && cities[cityId]?.let {
         !it.ready && it.area == it.required && statuses[cityId] == "loading" &&
             permissions.allowed(it.owner, it.worldName)

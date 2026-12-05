@@ -2,12 +2,71 @@ package ru.arc.civs
 
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.shouldBe
 import org.bukkit.Location
 import org.bukkit.Material
 import java.util.UUID
 
 class CivsCitizenWanderHandoffTest : FunSpec({
+    test("a resident at the Auto3 turn faces its next clear step before moving neighbours extend their routes") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            h.background = true
+            // The navigation budget is shared across settlements. 68 distinct walkers
+            // were recorded in the four minutes around this Auto3 turn on Lab.
+            h.city = h.city.copy(workers = h.city.workers + (1..52).map { CivWorker(UUID(0, 100L + it), "Neighbour", null) })
+            for (pulse in 1..52) {
+                h.owner.pulse(2_000L)
+                h.owner.collisionActors().forEachIndexed { i, npc ->
+                    npc.teleport(Location(h.world, 6.5 + (i % 6) * 2, 64.0, 3.5 + (i / 6) * 2))
+                }
+                if (h.owner.activeCount() == 53) break
+            }
+            val ordered = h.owner.collisionActors().map { h.actor(it.uniqueId) }
+            ordered.size shouldBe 53
+            val center = CivPosition(12963, 79, 9341)
+            val hall = h.city.buildings.single().copy(anchor = center, entrance = center, control = center,
+                bounds = CivBox(CivPosition(12958, 77, 9307), CivPosition(12988, 102, 9341)))
+            h.city = h.city.copy(center = center, buildings = listOf(hall))
+            for (cx in 807..811) for (cz in 582..586) h.world.loadChunk(cx, cz)
+            for (x in 12930..12932) h.world.getBlockAt(x, 67, 9320).type = Material.DIRT_PATH
+            for (z in 9320..9322) h.world.getBlockAt(12932, 67, z).type = Material.DIRT_PATH
+            for (y in 67..69) h.world.getBlockAt(12933, y, 9320).type = Material.STONE
+            val neighbours = ordered.dropLast(1).mapIndexed { i, actor ->
+                h.readyLocalWalk(actor, 12932.5 + (i % 6) * 3, 9341.5 + (i / 6) * 4, legLimit = 1, continuous = true)
+            }
+            val actor = ordered.last()
+            val from = Location(h.world, 12932.446044921875, 67.9375, 9320.5, -90f, 0f)
+            val end = from.clone().also { it.x = 12932.5 }
+            actor.npc.teleport(from)
+            val walk = CitizenWanderWalk(hall, false, CivRouteTerritory(h.city), actor.plan.token, 2_000, 1,
+                null, CivPosition(from.blockX, from.blockY, from.blockZ), CivsPaths.RetainedRoads.EMPTY)
+            walk.outingLimit = Int.MAX_VALUE
+            val motion = CitizenPacketRoute(h.world, from, end, { true }, { _, _ -> true }, { 1.0 })
+            motion.readyWanderPath(listOf(end.point())) { _, _ -> true }
+            actor.route = CitizenRoute(from.point(), end, CitizenChunks.between(from.blockX, from.blockZ, end.blockX, end.blockZ),
+                2_000, 3_000, emptySet(), motion, null, walk.anchor, idleAnchor = walk.anchor, wanderWalk = walk)
+            h.navigate()
+            actor.npc.location.point() shouldBe end.point()
+            actor.npc.bodyYaw shouldBe from.yaw
+            fun admissions() = neighbours.count { it.legLimit > 1 } + if (actor.route?.motion === motion) 0 else 1
+            admissions() shouldBe 2
+            var firstTurn = 0
+            for (tick in 1..16) {
+                h.navigate()
+                if (actor.npc.bodyYaw != from.yaw) {
+                    firstTurn = tick
+                    actor.npc.location.point() shouldBe end.point()
+                    kotlin.math.abs(citizenAngleChange(from.yaw, actor.npc.bodyYaw)) shouldBe CITIZEN_TURN_PER_TICK
+                    break
+                }
+            }
+            firstTurn shouldBe 1
+            admissions() shouldBe 4
+            h.requireNoWanderCredit()
+        }
+    }
+
     test("a clear straight local walk has no empty handoff frame or double stride and stops at its leg limit") {
         residentRuntime(workerId = UUID(0, 42)) { h ->
             h.wanderCorridor(4)
@@ -73,6 +132,76 @@ class CivsCitizenWanderHandoffTest : FunSpec({
         }
     }
 
+    test("an observed street walk continues while other chunks load and waits for its own next chunk") {
+        var unavailable: Pair<Int, Int>? = null
+        residentRuntime(workerId = UUID(0, 42), worldFactory = {
+            object : ResidentRuntimeWorld() {
+                override fun isChunkLoaded(x: Int, z: Int) = unavailable != (x to z) && super.isChunkLoaded(x, z)
+            }
+        }) { h ->
+            val actor = h.actor()
+            val viewer = h.paper.server.onlinePlayers.single()
+            val nearby = viewer.location
+            val walk = h.readyLocalWalk(actor, 15.85, 15.5, legLimit = 2, continuous = true)
+            fun advance(): Double {
+                val z = actor.npc.location.z
+                h.navigate()
+                return actor.npc.location.z - z
+            }
+            h.backgroundHydrating = true
+            withClue("first step during initial hydration") { advance() shouldBe 0.0 }
+            h.backgroundHydrating = false
+            h.background = true
+            advance() shouldBe (.11825 plusOrMinus 1e-6)
+            h.background = false
+            h.backgroundHydrating = true
+            h.city = h.city.copy(workers = h.city.workers + CivWorker(UUID(0, 99), "Neighbour", null))
+            h.owner.pulse(requireNotNull(h.navigationNow))
+            h.owner.activeCount() shouldBe 1
+            unavailable = 4 to 2
+            withClue("distant chunk loading") { advance() shouldBe (.11825 plusOrMinus 1e-6) }
+            viewer.teleport(Location(h.world, 200.5, 64.0, .5))
+            withClue("viewer left") { advance() shouldBe 0.0 }
+            viewer.teleport(nearby)
+            for (chunk in listOf(0 to 0, 0 to 1, 1 to 0, 1 to 1)) {
+                unavailable = chunk
+                withClue("missing chunk $chunk under the swept body") { advance() shouldBe 0.0 }
+            }
+            unavailable = null
+            withClue("local chunks ready again") { advance() shouldBe (.11825 plusOrMinus 1e-6) }
+            actor.route?.wanderWalk shouldBe walk
+            h.requireNoWanderCredit()
+        }
+    }
+
+    test("a same-frame handoff waits for a side chunk under its next diagonal street edge") {
+        var missingSide = false
+        residentRuntime(workerId = UUID(0, 42), worldFactory = {
+            object : ResidentRuntimeWorld() {
+                override fun isChunkLoaded(x: Int, z: Int) = !(missingSide && x == 1 && z == 0) && super.isChunkLoaded(x, z)
+            }
+        }) { h ->
+            val actor = h.actor()
+            val walk = h.readyLocalWalk(actor, 15.5, 14.5, legLimit = 2, continuous = true)
+            val old = requireNotNull(actor.route)
+            val diagonal = CitizenPoint(16.5, 64.0, 16.5)
+            walk.remaining.clear()
+            walk.remaining += diagonal
+            while (!old.motion.finished) actor.npc.teleport(requireNotNull(old.motion.move(actor.npc.location, .55) { true }))
+            walk.legs = 1
+            val end = actor.npc.location
+            old.motion.destination shouldBe null
+            h.backgroundHydrating = true
+            missingSide = true
+            h.navigate()
+            actor.route?.motion?.destination?.point() shouldBe diagonal
+            actor.npc.location.distance(end) shouldBe 0.0
+            missingSide = false
+            h.navigate()
+            actor.npc.location.distance(end) shouldBe (.11825 plusOrMinus 1e-6)
+        }
+    }
+
     fun verifySharedHandoffAfter(handoffDelay: Long) {
         residentRuntime(workerId = UUID(0, 42)) { h ->
             val neighbours = listOf(UUID(0, 43), UUID(0, 44))
@@ -126,7 +255,8 @@ private fun ResidentRuntime.wanderCorridor(x: Int) {
         world.getBlockAt(wall, y, z).type = Material.STONE
 }
 
-private fun ResidentRuntime.readyLocalWalk(actor: CitizenActor, x: Double, z: Double, legLimit: Int): CitizenWanderWalk {
+private fun ResidentRuntime.readyLocalWalk(actor: CitizenActor, x: Double, z: Double, legLimit: Int,
+                                          continuous: Boolean = false): CitizenWanderWalk {
     actor.route?.motion?.cancel()
     val from = Location(world, x, 64.0, z, 0f, 0f)
     actor.npc.teleport(from)
@@ -137,7 +267,10 @@ private fun ResidentRuntime.readyLocalWalk(actor: CitizenActor, x: Double, z: Do
         null, CivPosition(from.blockX, from.blockY, from.blockZ), CivsPaths.RetainedRoads.EMPTY)
     for (leg in 2..legLimit) walk.remaining += CitizenPoint(x, from.y, z + leg)
     val motion = CitizenPacketRoute(world, from, target, { true }, { _, _ -> true }, { 1.0 })
-    motion.readyWanderStep()
+    if (continuous) {
+        walk.outingLimit = Int.MAX_VALUE
+        motion.readyWanderPath(listOf(target.point())) { _, _ -> true }
+    } else motion.readyWanderStep()
     actor.route = CitizenRoute(from.point(), target,
         CitizenChunks.between(from.blockX, from.blockZ, target.blockX, target.blockZ),
         2_000, 3_000, emptySet(), motion, null, CivPosition(target.blockX, target.blockY, target.blockZ),

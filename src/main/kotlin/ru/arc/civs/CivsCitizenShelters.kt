@@ -167,7 +167,14 @@ internal class CivsCitizenShelters(
             if (route != null) {
                 if (route.motion.failure == "capture-budget" &&
                     routes.recoverNavigation(actor, route.target, now, nightHome = nightHome)) return
-                if (stalled && routes.resetNightShelter(actor, now)) return
+                // The shared planner owns its queue and capture deadline. Give a ready path its own walking window.
+                val canRotate = when (route.motion.failure) {
+                    "planner-busy" -> false
+                    null -> !route.motion.searching && (route.completion != null ||
+                        route.timing.elapsed(now) >= CitizenNightHomeProgress.STALL_MILLIS)
+                    else -> true
+                }
+                if (stalled && canRotate && routes.resetNightShelter(actor, now)) return
             }
         }
         if (route == null) { routes.startRoute(actor, world, target, now); return }

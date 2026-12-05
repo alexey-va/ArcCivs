@@ -64,6 +64,8 @@ internal object CivsEquipment {
         }
     }
 
+    fun hasAxe(worker: CivWorker): Boolean = slots(worker)[4]?.material?.endsWith("_AXE") == true
+
     fun armorSlot(material: String): Int? = when {
         material.endsWith("_HELMET") || material in setOf("CARVED_PUMPKIN", "PLAYER_HEAD", "TURTLE_HELMET") -> 0
         material.endsWith("_CHESTPLATE") || material == "ELYTRA" -> 1

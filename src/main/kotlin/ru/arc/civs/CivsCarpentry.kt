@@ -164,7 +164,7 @@ internal object CivsCarpentry {
             !CivsResidents.isChild(worker) && building.type == recipe.workshop &&
             CivsRules.productionAvailable(city, building) && recipe.level <= building.level &&
             (building.type !in processors || recipe.material in CivsProduction.options(city, building)) &&
-            (!recipe.stripping || CivsEquipment.slots(worker)[4]?.material?.endsWith("_AXE") == true) &&
+            (!recipe.stripping || CivsEquipment.hasAxe(worker)) &&
             (job.constructionId == null || city.construction?.id == job.constructionId)
     }
 

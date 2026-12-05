@@ -383,6 +383,19 @@ internal class CivsCitizenRoutes(
         }
     }
 
+    fun refreshWanderLayout(walk: CitizenWanderWalk, city: Settlement): Boolean {
+        if (walk.territory.matches(city)) return true
+        if (!civsSameBuildingGeometry(walk.home, city.building(walk.home.id)) || walk.departureBuilding?.let {
+                !civsSameBuildingGeometry(it, city.building(it.id)) || city.construction?.buildingId == it.id
+            } == true) return false
+        val frame = workFrame(city.id)?.takeIf { it.territory.matches(city) } ?: return false
+        // The current packet stride and each queued edge read these permissions before moving.
+        walk.territory = frame.territory
+        walk.streets = frame.roads
+        walk.blockedAhead = false
+        return true
+    }
+
     fun extendWander(actor: CitizenActor, city: Settlement, route: CitizenRoute, walk: CitizenWanderWalk, now: Long,
                      maxSteps: Int = walk.outingLimit - walk.legLimit) {
         val tail = walk.remaining
@@ -407,7 +420,7 @@ internal class CivsCitizenRoutes(
         val from = actor.npc.location
         val world = actor.npc.world
         val halfWidth = .3 * actor.npc.scale
-        fun feetAllowed(p: CivPosition) = walk.permits(p) && citizenIdleTerrain(world, p, city.buildings)
+        fun feetAllowed(p: CivPosition) = walk.permits(p) && citizenIdleTerrain(world, p, walk.territory.buildings)
         fun sweepAllowed(a: CitizenPoint, b: CitizenPoint) = walk.permitsStep(a, b, halfWidth)
         fun admit(a: CitizenPoint, b: CitizenPoint): Boolean {
             val to = Location(world, b.x, b.y, b.z)
@@ -1210,7 +1223,8 @@ internal class CivsCitizenRoutes(
     /** Only accepted physical travel resets this deadline; capture/search retries may reread the same terrain. */
     fun observeArrivalWait(actor: CitizenActor, route: CitizenRoute): Boolean {
         val clock = recoveryClock()
-        if (route.motion.waitingForCollision || route.nativeCollisionTicks > 0 || actor.collisionResident != null ||
+        if ((route.motion.searching || route.motion.failure == "planner-busy") && canResetNightShelter(actor) ||
+            route.motion.waitingForCollision || route.nativeCollisionTicks > 0 || actor.collisionResident != null ||
             route.completion?.cancelReason in setOf("resident-blocked", "player-blocked")) {
             actor.arrivalWait = null
             return false

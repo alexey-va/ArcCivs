@@ -54,9 +54,9 @@ internal class CitizenWander(workerId: UUID) {
     }
 }
 
-internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean, val territory: CivRouteTerritory,
+internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean, var territory: CivRouteTerritory,
     val token: CitizenToken, val startedAt: Long, var legLimit: Int, val departureBuilding: CivBuilding?,
-    val anchor: CivPosition, val streets: CivsPaths.RetainedRoads) {
+    val anchor: CivPosition, var streets: CivsPaths.RetainedRoads) {
     val remaining = ArrayDeque<CitizenPoint>()
     var outingLimit = legLimit
     val continuous get() = outingLimit == Int.MAX_VALUE

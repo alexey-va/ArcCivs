@@ -53,7 +53,7 @@ internal class CivRouteTerritory(city: Settlement, previous: CivRouteTerritory?)
     private val world = city.worldId
     private val center = city.center
     private val radius = city.radius
-    private val buildings = city.buildings
+    val buildings = city.buildings
     private val planned = city.constructionFootprints()
     private val chunks = hashMapOf<Long, MutableList<Plot>>()
     private val large = mutableListOf<Plot>()

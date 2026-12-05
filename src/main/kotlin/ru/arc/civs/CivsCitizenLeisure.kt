@@ -365,7 +365,7 @@ internal class CivsCitizenLeisure(
         val active = actor.route
         if (active != null) {
             val walk = active.wanderWalk ?: return
-            if (walk.home == home && walk.outsideHome == outsideHome) {
+            if (civsSameBuildingGeometry(walk.home, home) && walk.outsideHome == outsideHome) {
                 if (walk.continuous && routes.needsWanderStop(actor, city)) walk.outingLimit = walk.legLimit
                 // Spend this group’s credit while the resident still has a few steps left.
                 if (walk.canExtend && walk.remaining.size + active.motion.remainingNodes <= 5 &&

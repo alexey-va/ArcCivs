@@ -675,7 +675,7 @@ class CivsCitizens(
                 return
             }
             // Retiring the actor here would withdraw the very endpoint whose chunks are loading.
-            // Neither work nor movement is admitted while the city reports hydration.
+            // Work waits here. Navigation checks the local steps of an existing watched street walk.
             if ((reason == "sleeping" || reason == "chunk-unloaded") && audience.hydrating(city.id)) return
             remove(actor, reason)
             return

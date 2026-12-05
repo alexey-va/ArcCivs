@@ -201,6 +201,47 @@ class CivsForestrySurplusTest : FunSpec({
         lastLots(cargo = listOf(CivCourierPlan(shipment, hut.id, hut.entrance, true))) shouldBe old
     }
 
+    test("a single unpaid log follows the equipped forester while accepted trees and valid equipped lots stay put") {
+        val base = surplusCity()
+        val forest = base.buildings.last().copy(level = 3, production = "OAK_LOG")
+        val first = base.workers.single().copy(id = UUID(0, 51), assignment = forest.id)
+        val second = first.copy(id = UUID(0, 52), completedCycles = first.completedCycles + 1)
+        val city = surplusDemand(base.copy(buildings = listOf(base.buildings.first(), forest), workers = listOf(first, second)),
+            mapOf("SPRUCE_LOG" to 1L))
+        val waiting = city.copy(construction = requireNotNull(city.construction).copy(
+            payment = CivConstructionPayment(awaiting = mapOf("SPRUCE_LOG" to 1L))))
+        val stock = mapOf("OAK_LOG" to 512L)
+        fun exact(board: CivProductionBoard) = board.orders.filterValues { it.material == "SPRUCE_LOG" && !it.anyTimber }.keys
+        fun armed(worker: CivWorker) = worker.copy(items = CivsEquipment.slots(worker).toMutableList().also {
+            it[4] = CivResidentItem("IRON_AXE", 1)
+        })
+
+        val before = waiting.review(stock)
+        exact(before) shouldBe setOf(first.id)
+        val ready = waiting.copy(workers = listOf(first, armed(second)))
+        val after = ready.review(stock, before)
+        exact(after) shouldBe setOf(second.id)
+        fun east(point: CivPosition) = point.copy(x = point.x + 32)
+        val remote = forest.copy(id = UUID(0, 54), anchor = east(forest.anchor), entrance = east(forest.entrance),
+            control = east(requireNotNull(forest.control)), bounds = CivBox(east(forest.bounds.min), east(forest.bounds.max)))
+        val apart = ready.copy(buildings = ready.buildings + remote,
+            workers = listOf(first, armed(second.copy(assignment = remote.id))))
+        val saplings = mapOf("SPRUCE_SAPLING" to 4L)
+        val local = surplusSnapshot(apart, stock + saplings, mapOf(base.buildings.first().id to stock, forest.id to saplings))
+        exact(CivsProductionOrders.allocate(CivsProductionOrders.survey(apart, local, SURPLUS_NOW),
+            local, emptyMap(), before, SURPLUS_NOW)) shouldBe setOf(first.id)
+        val both = ready.copy(workers = listOf(armed(first), armed(second)))
+        exact(both.review(stock, after)) shouldBe setOf(second.id)
+        val expired = both.copy(workers = listOf(armed(first), armed(second.copy(completedCycles = second.completedCycles + 1))))
+        exact(expired.review(stock, after)) shouldBe setOf(first.id)
+
+        val tree = CivForestryJob(UUID(0, 53), forest.anchor, "SPRUCE_SAPLING", listOf(forest.anchor),
+            listOf("minecraft:spruce_log[axis=y]"), listOf(0, 1), next = 1, harvestedLogs = 1)
+        val cutting = ready.copy(forestryJobs = mapOf(forest.id.toString() to tree))
+        exact(cutting.review(stock, before)) shouldBe setOf(first.id)
+        cutting.forestryJobs?.get(forest.id.toString()) shouldBe tree
+    }
+
     test("plain carried goods are counted once and historical pre-bag cargo remains owned") {
         val base = surplusCity()
         val source = base.buildings.last()
@@ -447,8 +488,9 @@ private fun surplusDemand(city: Settlement, required: Map<String, Long>): Settle
     return city.copy(construction = CivConstruction(UUID.randomUUID(), target.id, target.level + 1, 1, 0,
         ConstructionPhase.WAITING_MATERIALS, Stock(), materials = required))
 }
-private fun surplusSnapshot(city: Settlement, stock: Map<String, Long>): CivSupplySnapshot {
-    val snapshot = supplyObservation(city, mapOf(city.buildings.first().id to stock))
+private fun surplusSnapshot(city: Settlement, stock: Map<String, Long>,
+    stores: Map<UUID, Map<String, Long>> = mapOf(city.buildings.first().id to stock)): CivSupplySnapshot {
+    val snapshot = supplyObservation(city, stores)
     val evidence = snapshot.inputKey as CivSupplyObservation
     return snapshot.copy(inputKey = evidence.copy(capture = evidence.capture.copy(plainStock = stock, startedAtMillis = SURPLUS_NOW, complete = true)))
 }

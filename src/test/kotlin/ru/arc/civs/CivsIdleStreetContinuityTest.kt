@@ -9,6 +9,61 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 
 class CivsIdleStreetContinuityTest : FunSpec({
+    for (claimNextStep in listOf(false, true)) {
+        test(if (claimNextStep) "a newly reserved plot prevents a previously admitted stride on the Auto3 sidewalk"
+            else "finishing the distant Auto3 bakery keeps the crusher moving on its current sidewalk") {
+            residentRuntime(workerId = UUID.fromString("75b6e318-70e7-49e4-9a69-c45244a3e6f3")) { h ->
+                h.background = true
+                h.world.time = 8_127
+                val center = CivPosition(12963, 79, 9341)
+                val hall = h.city.buildings.single().copy(anchor = center, control = center, entrance = center,
+                    bounds = CivBox(CivPosition(12958, 77, 9307), CivPosition(12988, 102, 9341)))
+                val crusher = hall.copy(id = UUID.fromString("88518469-a0e7-30fd-9652-c618ec735841"),
+                    type = BuildingType.CRUSHER, level = 3, anchor = CivPosition(12921, 62, 9346),
+                    control = CivPosition(12916, 63, 9339), entrance = CivPosition(12921, 63, 9346),
+                    bounds = CivBox(CivPosition(12912, 60, 9329), CivPosition(12927, 75, 9345)))
+                val bakery = hall.copy(id = UUID.fromString("582a0937-1c0f-3cf1-8caa-d6c18c47cd88"),
+                    type = BuildingType.BAKERY, anchor = CivPosition(12913, 71, 9298), control = CivPosition(12911, 72, 9294),
+                    entrance = CivPosition(12913, 72, 9298), bounds = CivBox(CivPosition(12907, 70, 9284), CivPosition(12919, 81, 9297)))
+                val finishing = CivConstruction(UUID.fromString("aae370f7-6cd0-4131-aca3-91645ebaa4ae"), bakery.id,
+                    1, 499, 498, ConstructionPhase.PLACING, Stock(), plannedBuilding = bakery)
+                h.city = h.city.copy(center = center, autonomy = CivAutonomy(), inventory = CivInventory(CivStorageMode.PHYSICAL),
+                    buildings = listOf(hall, crusher, bakery.copy(phase = BuildingPhase.SITE)), construction = finishing,
+                    workers = h.city.workers.map { it.copy(assignment = crusher.id, completedCycles = 2189, nextDeliveryAt = 1) })
+                h.owner.productionOrder = { _, _ -> null }
+                for (cx in 806..812) for (cz in 580..585) h.world.loadChunk(cx, cz)
+                for (x in 12928..12929) for (z in 9335..9348) h.world.getBlockAt(x, 67, z).type = Material.DIRT_PATH
+                val actor = h.actor()
+                val start = Location(h.world, 12929.5, 67.9375, 9343.36181640625, -180f, 0f)
+                actor.npc.teleport(start)
+                h.owner.pulse(2_000)
+                h.navigationNow = 5_000
+                h.owner.pulse(5_000)
+                actor.plan.idleReason shouldBe "waiting-orders"
+                val route = requireNotNull(actor.route)
+                val walk = requireNotNull(route.wanderWalk)
+                val next = requireNotNull(route.motion.destination)
+                val claim = CivPosition(next.blockX, 67, next.blockZ)
+                val newSite = bakery.copy(id = UUID(0, 76), anchor = claim, control = null, entrance = claim,
+                    bounds = CivBox(claim, claim.copy(y = 72)))
+                h.city = h.city.copy(buildings = listOf(hall, crusher, bakery),
+                    construction = if (claimNextStep) finishing.copy(buildingId = newSite.id, plannedBuilding = newSite) else null)
+                repeat(28) {
+                    val before = actor.npc.location
+                    h.navigate()
+                    val feet = actor.npc.location
+                    actor.route?.wanderWalk shouldBe walk
+                    if (claimNextStep) {
+                        citizenStandingBounds(feet, actor.npc.scale).overlaps(org.bukkit.util.BoundingBox(
+                            claim.x.toDouble(), 67.0, claim.z.toDouble(), claim.x + 1.0, 73.0, claim.z + 1.0)) shouldBe false
+                    } else (feet.distance(before) in .000001.. .118251) shouldBe true
+                }
+                (actor.npc.location.distance(start) > .3) shouldBe true
+                h.deliveries shouldBe 0
+            }
+        }
+    }
+
     test("the Auto3 crusher keeps walking around its warehouse junction when the next group planning credit is busy") {
         val worker = UUID.fromString("75b6e318-70e7-49e4-9a69-c45244a3e6f3")
         residentRuntime(workerId = worker) { h ->

@@ -45,6 +45,7 @@ internal class CivsCitizenMotion(
         val viewers = audience.viewers()
         var separationBudget = 4 // Shared by overlap exits, separation and fresh dynamic-body detours.
         var wanderHandoffs = 2 // Shared admission for the next prepared stretch.
+        val wanderExtensions = ArrayList<() -> Unit>(wanderHandoffs)
         for (actor in runtime.actors.values.toList().sortedBy {
             when { it.residentYield != null -> 0; it.route?.bodyBlockedSince != null -> 1; else -> 2 }
         }) {
@@ -137,7 +138,7 @@ internal class CivsCitizenMotion(
                 actor.lookYaw?.let { citizenFace(npc, it, actor.lookPitch, if (actor.attacker != null) 16f else CITIZEN_TURN_PER_TICK) }
             }
             if (route == null || routes.navigationHeld(actor) || !npc.isValid ||
-                !audience.activeAt(actor.cityId, actor.worldId, npc.location.point(), viewers) ||
+                !canAdvance(actor, route, viewers) ||
                 route.demandChunks?.ready(npc.world) == false) {
                 actor.footsteps.reset()
                 continue
@@ -145,7 +146,16 @@ internal class CivsCitizenMotion(
             val city = runtime.cityById(actor.cityId) ?: continue
             val walk = route.wanderWalk
             if (walk != null) {
-                if (advanceWander(actor, city, route, walk, now, wanderHandoffs > 0)) wanderHandoffs--
+                if (advanceWander(actor, city, route, walk, now, viewers, wanderHandoffs > 0)) wanderHandoffs--
+                else if (wanderExtensions.size < wanderHandoffs && actor.route === route && walk.continuous && walk.canExtend &&
+                    route.motion.failure == null && !route.motion.finished && route.motion.remainingNodes == 1 && walk.remaining.isEmpty()) {
+                    wanderExtensions += {
+                        if (actor.route === route) {
+                            citizenRotateAfterAdmission(runtime.actors, actor.workerId)
+                            routes.extendWander(actor, city, route, walk, now, maxSteps = 1)
+                        }
+                    }
+                }
                 continue
             }
             routes.observeArrivalWait(actor, route)
@@ -392,6 +402,8 @@ internal class CivsCitizenMotion(
                 }
             }
         }
+        // A resident at the end of its path gets a handoff before a moving resident looks ahead.
+        repeat(minOf(wanderHandoffs, wanderExtensions.size)) { wanderExtensions[it]() }
         threats.gravity(runtime.actors.values.filter {
             it.npc.isSeated || it.sleeping || it.traversal != null && routes.transferPending(it) || it.route?.motion?.navigating == true &&
                 (it.traversal == null || it.route?.motion?.nextTraversal == it.traversal)
@@ -443,13 +455,17 @@ internal class CivsCitizenMotion(
         if (fz < .298) backOff(0.0, -1.0)
     }
 
+    private fun canAdvance(actor: CitizenActor, route: CitizenRoute, viewers: List<CitizenViewer>): Boolean =
+        audience.activeAt(actor.cityId, actor.worldId, actor.npc.location.point(), viewers) ||
+            audience.canContinueWatchedWalk(actor, route, viewers)
+
     private fun advanceWander(actor: CitizenActor, city: Settlement, route: CitizenRoute, walk: CitizenWanderWalk,
-                              now: Long, canContinue: Boolean): Boolean {
+                              now: Long, viewers: List<CitizenViewer>, canContinue: Boolean): Boolean {
         val npc = actor.npc
         val motion = route.motion
-        if (actor.plan.token != walk.token || npc.world.uid != city.worldId ||
-            city.pendingDeletion != null || !walk.territory.matches(city) ||
-            npc.world.time in 12_000L..23_000L && actor.plan.type != BuildingType.GUARD_TOWER) {
+        if (actor.plan.token != walk.token || npc.world.uid != city.worldId || city.pendingDeletion != null ||
+            npc.world.time in 12_000L..23_000L && actor.plan.type != BuildingType.GUARD_TOWER ||
+            !routes.refreshWanderLayout(walk, city)) {
             routes.cancelRoute(actor)
             return false
         }
@@ -485,13 +501,6 @@ internal class CivsCitizenMotion(
                 walk.reachedAt = null
                 if (motion.failure == null) walk.legs = maxOf(walk.legs, walk.legLimit - walk.remaining.size - motion.remainingNodes)
             }
-            if (canContinue && walk.continuous && walk.canExtend && motion.failure == null && !motion.finished &&
-                motion.remainingNodes == 1 && walk.remaining.isEmpty()) {
-                // Look around the corner before reaching its centre, while the body can turn along the current step.
-                citizenRotateAfterAdmission(runtime.actors, actor.workerId)
-                routes.extendWander(actor, city, route, walk, now, maxSteps = 1)
-                return true
-            }
             if (!motion.finished || motion.failure != null) return false
             if (actual.distanceSquared(route.target.point()) > .000001) {
                 routes.finishWander(actor, city, walk, now, "movement-not-applied")
@@ -512,8 +521,9 @@ internal class CivsCitizenMotion(
         if (!routes.nextWanderLeg(actor, city, walk, now)) {
             routes.finishWander(actor, city, walk, now, failure ?: "target-unavailable")
         } else if (waited) {
-            // No stride was spent on the old route this frame.
-            advanceWander(actor, city, requireNotNull(actor.route), walk, now, canContinue = false)
+            // The new edge can touch different chunks from the completed route.
+            val nextRoute = requireNotNull(actor.route)
+            if (canAdvance(actor, nextRoute, viewers)) advanceWander(actor, city, nextRoute, walk, now, viewers, canContinue = false)
         }
         return true
     }

@@ -2,6 +2,7 @@ package ru.arc.civs
 
 import org.bukkit.plugin.Plugin
 import java.util.UUID
+import kotlin.math.floor
 
 internal fun citizenViewers(plugin: Plugin, excluding: UUID? = null): List<CitizenViewer> = plugin.server.onlinePlayers.asSequence()
     .filter { it.isOnline && it.uniqueId != excluding && !it.hasMetadata("NPC") }
@@ -28,6 +29,21 @@ internal class CivsCitizenAudience(
 
     fun activeAt(cityId: UUID, worldId: UUID, point: CitizenPoint, viewers: List<CitizenViewer>): Boolean =
         !hydrating(cityId) && (backgroundActive(cityId) || citizenHasViewer(worldId, point, viewers, viewerRange))
+
+    /** A viewer can follow an already moving street walk while the town acquires other chunks. */
+    fun canContinueWatchedWalk(actor: CitizenActor, route: CitizenRoute, viewers: List<CitizenViewer>): Boolean {
+        val walk = route.wanderWalk ?: return false
+        if (!walk.continuous || walk.legs == 0 && route.motion.forwardProgress == 0.0) return false
+        val at = actor.npc.location
+        if (!citizenHasViewer(actor.worldId, at.point(), viewers, viewerRange)) return false
+        val sweep = citizenResidentSweep(actor.npc, at, route.motion.destination ?: at)
+        val minX = floor(sweep.minX).toInt() shr 4
+        val maxX = floor(sweep.maxX).toInt() shr 4
+        val minZ = floor(sweep.minZ).toInt() shr 4
+        val maxZ = floor(sweep.maxZ).toInt() shr 4
+        if (maxX - minX > 1 || maxZ - minZ > 1) return false
+        return (minX..maxX).all { x -> (minZ..maxZ).all { z -> citizenChunkReady(actor.npc.world, x, z) } }
+    }
 
     fun hydrating(cityId: UUID): Boolean = backgroundHydrating(cityId)
 
