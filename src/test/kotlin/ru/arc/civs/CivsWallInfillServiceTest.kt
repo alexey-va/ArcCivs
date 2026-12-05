@@ -145,7 +145,8 @@ class CivsWallInfillServiceTest : FunSpec({
 
     test("preview and paid SITE admission wait for an unaccepted search without waiting for city commit") {
         serviceScenario { h ->
-            val f = installWallInfill(h)
+            // Start with current storage so the scheduler can advance while only the search is held.
+            val f = installWallInfill(h, cityTransform = CivsAutoStorageMigration::migrate)
             h.start()
             val placement = CivsService::class.java.getDeclaredField("autonomousPlacement").also { it.isAccessible = true }
                 .get(h.service) as CivsAutonomousPlacement
