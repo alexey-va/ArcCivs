@@ -169,8 +169,11 @@ height. Nonpersistent foliage and logs below that foliage may be cleared; bare
 log structures and persistent player foliage are refused. The exact journal keeps
 that leaf evidence for revalidation and restart replay without producing drops.
 Village vegetation cleanup surveys a loaded settlement once it is ready and
-then at six-hour intervals. It skips the entire volume of each building,
-including trees planted there later, and rechecks the bounds before removal.
+then at six-hour intervals. `PaperChunkSnapshotCapture` takes loaded terrain
+snapshots through the shared native budget before the worker scan. Cleanup
+skips the entire volume of each building, including trees planted there later,
+and rechecks the bounds before removal. [Village vegetation](src/main/kotlin/ru/arc/civs/CivsVillageVegetation.kt)
+
 Route steps move one horizontal block and at most one vertical block;
 the starting support and standing space remain unchanged. Three-block shoulders
 are prepared where natural terrain permits. The existing navigation solver checks
@@ -295,10 +298,12 @@ production. Disabling or losing the permission stops new issuance. Console-only
 `civs settings <city UUID> <setting> <on|off>` supports bounded operational setup;
 the service still checks the owner's testing permission when enabling a setting.
 
-ArcCore host 0.1.23 is the minimum compatible provider; bundled Core helpers are
-2.7.72. Delivery verification also checks the exact installed ArcCore 0.1.23 JAR;
-the shared API must be byte-identical to that host API. ArcCore provides lifecycle/scheduling,
-SQL, atomic files, localized text, native dialogs/tables, packet displays and the host-owned asynchronous
+Delivery verification checks the exact pinned ArcCore host JAR. The shared
+API must be byte-identical to that host API. [Core libraries](arc-core-consumer.toml)
+and [ArcCore host version](build.gradle.kts).
+
+ArcCore provides lifecycle management, scheduling, SQL, atomic files, localized
+text, native dialogs and tables, packet displays and the host-owned asynchronous
 schematic service. Human residents use Core's `PaperPacketNpcs` and
 `PacketPlayerNpc` with bundled signed skins, equipment and work-only arm swings.
 No resident Bukkit entity, native inventory or hitbox is registered. Core owns

@@ -7,6 +7,7 @@ import org.bukkit.Material
 import org.bukkit.block.Barrel
 import org.bukkit.block.data.type.Leaves
 import org.bukkit.inventory.ItemStack
+import ru.arc.core.BudgetedTaskQueue
 import ru.arc.core.BukkitTaskScheduler
 import ru.arc.core.LifecycleTaskScope
 import ru.arc.paper.testing.MockBukkitTestRuntime
@@ -300,6 +301,70 @@ class CivsVillageVegetationTest : FunSpec({
         }
     }
 
+    test("a queued snapshot yields to the shared budget and rejects a replaced settlement footprint") {
+        VillageVegetationFixture(nativeSteps = 1).use { h ->
+            val original = h.city
+            val tree = h.tree(CivPosition(-5, 64, -5))
+            h.owner.pulse(listOf(h.city))
+            h.tick(1)
+            h.planLoads shouldBe 0
+            h.captureAttempts shouldBe 0
+
+            h.city = h.city.copy(radius = 7)
+            h.tick(4)
+            h.planLoads shouldBe 0
+            h.captureAttempts shouldBe 0
+            h.notifications shouldBe emptySet()
+
+            h.now = 60_000
+            h.city = original
+            h.startCapture()
+            h.finishCapture()
+            h.drain()
+            h.notifications shouldBe tree.toSet()
+        }
+    }
+
+    test("an unloaded chunk is skipped when applying a captured sweep") {
+        VillageVegetationFixture().use { h ->
+            val unavailable = h.tree(CivPosition(-5, 64, -5))
+            val available = h.tree(CivPosition(5, 64, 5))
+            h.startCapture()
+            h.unloadChunk(-1, -1)
+            h.finishCapture()
+            h.drain()
+
+            h.isChunkLoaded(-1, -1) shouldBe false
+            h.notifications shouldBe available.toSet()
+            h.loadArea()
+            unavailable.forEach { h.type(it).isAir shouldBe false }
+        }
+    }
+
+    test("an expanded settlement captures loaded vegetation beyond its founding radius") {
+        VillageVegetationFixture(nativeSteps = 64).use { h ->
+            val hall = h.city.buildings.single().copy(level = 2)
+            val anchor = CivPosition(144, 64, 0)
+            val house = hall.copy(id = UUID(0, 7), type = BuildingType.HOUSE, level = 1, anchor = anchor,
+                bounds = CivBox(anchor, anchor.copy(x = 146, y = 68, z = 2)), entrance = anchor.copy(z = 3))
+            h.city = h.city.copy(radius = 160, buildings = listOf(hall, house))
+            val root = CivPosition(136, 64, 5)
+            h.loadChunk(root.x shr 4, root.z shr 4)
+            val tree = h.tree(root)
+
+            h.owner.pulse(listOf(h.city))
+            h.tick(1)
+            h.planLoads shouldBe 0
+            h.tick(7)
+            h.finishCapture()
+            h.drain()
+
+            h.planLoads shouldBe 1
+            h.notifications shouldBe tree.toSet()
+            tree.forEach { h.type(it) shouldBe Material.AIR }
+        }
+    }
+
     test("a rejected capture releases preparation and the next sweep can clear the tree") {
         VillageVegetationFixture().use { h ->
             val tree = h.tree(CivPosition(-5, 64, -5))
@@ -449,7 +514,7 @@ class CivsVillageVegetationTest : FunSpec({
                 { CompletableFuture.completedFuture(CivVegetationPlanCapture(listOf(retained)) { true }) }, { city }, { _, block -> block.x != 4 }, { _, _ -> false }, { _, _ -> false },
                 { _, positions -> notifications += positions }, clock = { 0L }).use { owner ->
                 owner.pulse(listOf(city))
-                paper.server.scheduler.performOneTick()
+                repeat(5) { paper.server.scheduler.performOneTick() }
                 pending.size shouldBe 1
                 val background = Thread(pending.removeFirst(), "vegetation-detached-test")
                 background.start()
@@ -476,11 +541,12 @@ class CivsVillageVegetationTest : FunSpec({
     }
 })
 
-private class VillageVegetationFixture : AutoCloseable {
+private class VillageVegetationFixture(private val nativeSteps: Int = 4) : AutoCloseable {
     private val paper = MockBukkitTestRuntime.open(CivsWorksiteServerFixture())
     private val plugin = paper.createSimplePlugin("VillageVegetationRegression")
     private val world = CivsWorksiteWorldFixture("village-vegetation-regression").also(paper.server::addWorld)
     private val tasks = LifecycleTaskScope(BukkitTaskScheduler(plugin))
+    private val work = BudgetedTaskQueue(tasks, maximumSteps = nativeSteps, nanoTime = { 0L })
     var city = Settlement(UUID(0, 2), UUID(0, 3), "Village", world.uid, CivPosition(0, 64, 0), 8,
         "nordic", Stock(), listOf(CivBuilding(UUID(0, 1), BuildingType.TOWN_HALL, 1, CivPosition(0, 64, 0), 0, "test",
             CivBox(CivPosition(-2, 63, -2), CivPosition(2, 69, 2)), CivPosition(0, 64, 3), BuildingPhase.ACTIVE)),
@@ -504,6 +570,12 @@ private class VillageVegetationFixture : AutoCloseable {
 
     fun unloadArea() { for (x in -1..0) for (z in -1..0) world.unloadChunk(x, z) }
 
+    fun loadChunk(x: Int, z: Int) { world.loadChunk(x, z) }
+
+    fun unloadChunk(x: Int, z: Int) { world.unloadChunk(x, z) }
+
+    fun isChunkLoaded(x: Int, z: Int): Boolean = world.isChunkLoaded(x, z)
+
     private fun newOwner() = CivsVillageVegetation(plugin, tasks, Executor {
         captureAttempts++
         if (rejectCaptures > 0) { rejectCaptures--; throw RejectedExecutionException("full fixture queue") }
@@ -514,7 +586,7 @@ private class VillageVegetationFixture : AutoCloseable {
         val plans = current.buildings.filter { it.phase == BuildingPhase.ACTIVE }.mapNotNull { retained[it.id] }
         CompletableFuture.completedFuture(CivVegetationPlanCapture(plans) { planGeneration == generation })
     }, { city }, { _, _ -> true }, { _, p -> p in blocked }, { _, _ -> false },
-        { _, positions -> notifications += positions }, clock = { now }, nanoTime = { 0L })
+        { _, positions -> notifications += positions }, clock = { now }, nanoTime = { 0L }, nativeWork = work)
 
     fun tree(root: CivPosition): List<CivPosition> = ((0..3).map { root.copy(y = root.y + it) } +
         root.copy(y = root.y + 4)).also { cells -> cells.forEachIndexed { i, p ->
@@ -527,7 +599,9 @@ private class VillageVegetationFixture : AutoCloseable {
 
     fun put(p: CivPosition, state: String) { world.getBlockAt(p.x, p.y, p.z).blockData = Bukkit.createBlockData(state) }
 
-    fun startCapture() { owner.pulse(listOf(city)); paper.server.scheduler.performOneTick() }
+    fun tick(count: Int) { repeat(count) { paper.server.scheduler.performOneTick() } }
+
+    fun startCapture() { owner.pulse(listOf(city)); tick((4 + nativeSteps - 1) / nativeSteps + 1) }
 
     fun finishCapture() {
         pending.size shouldBe 1
@@ -542,5 +616,5 @@ private class VillageVegetationFixture : AutoCloseable {
 
     fun restartOwner() { owner.close(); owner = newOwner() }
 
-    override fun close() { owner.close(); tasks.close(); paper.close() }
+    override fun close() { owner.close(); work.close(); tasks.close(); paper.close() }
 }

@@ -1,15 +1,20 @@
 package ru.arc.civs
 
+import org.bukkit.Chunk
 import org.bukkit.ChunkSnapshot
 import org.bukkit.Material
 import org.bukkit.Tag
+import org.bukkit.World
 import org.bukkit.block.data.Directional
 import org.bukkit.entity.LivingEntity
 import org.bukkit.plugin.Plugin
 import org.bukkit.util.BoundingBox
+import ru.arc.core.BudgetedTaskQueue
 import ru.arc.core.LifecycleTaskScope
 import ru.arc.core.whenCompleteSync
+import ru.arc.paper.chunk.PaperChunkSnapshotCapture
 import java.util.UUID
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
@@ -83,15 +88,18 @@ internal class CivsVillageVegetation(
     private val changed: (UUID, Collection<CivPosition>) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
     private val nanoTime: () -> Long = System::nanoTime,
+    nativeWork: BudgetedTaskQueue? = null,
 ) : AutoCloseable {
     private data class Frame(val city: Settlement, val area: CivBox, val minimumY: Int, val maximumY: Int,
-        val chunks: Map<Pair<Int, Int>, ChunkSnapshot>, val plans: List<CivPlacementPlan>,
+        val chunks: Map<Long, ChunkSnapshot>, val plans: List<CivPlacementPlan>,
         val logs: Set<Material>, val leaves: Set<Material>, val productiveGroves: Set<Pair<Int, Int>>,
         val reserved: Set<CivPosition>)
     private data class Sweep(val city: Settlement, val selection: CivVegetationSelection, val reserved: Set<CivPosition>,
         val plansCurrent: () -> Boolean,
         val deferred: MutableSet<CivPosition> = hashSetOf(),
         var next: Int = 0, var removed: Int = 0, var skipped: Int = 0)
+    private val ownsWork = nativeWork == null
+    private val work = nativeWork ?: BudgetedTaskQueue(tasks)
     private val epoch = tasks.token()
     private val nextSweep = mutableMapOf<UUID, Long>()
     private var preparing = false
@@ -114,37 +122,51 @@ internal class CivsVillageVegetation(
         }
         val selected = dueCity ?: return
         nextSweep[selected.id] = now + RETRY_MILLIS
-        val loadedWorld = plugin.server.getWorld(selected.worldId) ?: return
+        val world = plugin.server.getWorld(selected.worldId) ?: return
         val area = civsVillageVegetationArea(selected) ?: return
         val chunkXs = (area.min.x shr 4)..(area.max.x shr 4)
         val chunkZs = (area.min.z shr 4)..(area.max.z shr 4)
-        if (chunkXs.none { cx -> chunkZs.any { cz -> loadedWorld.isChunkLoaded(cx, cz) } }) return
+        val chunkCount = (chunkXs.last - chunkXs.first + 1L) * (chunkZs.last - chunkZs.first + 1L)
+        if (chunkXs.isEmpty() || chunkZs.isEmpty() || chunkCount > Int.MAX_VALUE) {
+            retry(selected.id, IllegalArgumentException("Invalid vegetation snapshot extent"))
+            return
+        }
+        val keys = LongArray(chunkCount.toInt())
+        var index = 0
+        for (x in chunkXs) for (z in chunkZs) keys[index++] = Chunk.getChunkKey(x, z)
+        val chunks = PaperChunkSnapshotCapture(world, keys, includeHeightMap = true, includeLightData = false)
         preparing = true
+        work.submit({
+            !closed && tasks.isCurrent(epoch) && plugin.server.getWorld(selected.worldId) === world &&
+                city(selected.id)?.let { latest -> latest === selected ||
+                    civsVegetationSweepReady(latest) && civsVegetationProtectionMatches(selected, latest) } == true
+        }, chunks::step).whenComplete { _, failure ->
+            if (closed || !tasks.isCurrent(epoch)) return@whenComplete
+            if (failure != null) {
+                retry(selected.id, failure.takeUnless { it is CancellationException })
+                return@whenComplete
+            }
+            val snapshots = chunks.snapshots()
+            if (snapshots.isEmpty()) retry(selected.id)
+            else prepare(selected, world, area, snapshots)
+        }
+    }
+
+    private fun prepare(selected: Settlement, world: World, area: CivBox, chunks: Map<Long, ChunkSnapshot>) {
         val logs = Tag.LOGS.values.toSet()
         val leaves = Tag.LEAVES.values.toSet()
         val loading = runCatching { loadPlans(selected) }.getOrElse { CompletableFuture.failedFuture(it) }
-        loading.whenCompleteSync(tasks) loaded@ { prepared, failure ->
+        loading.whenCompleteSync(tasks, epoch) loaded@ { prepared, failure ->
             if (closed) return@loaded
             if (failure != null) { retry(selected.id, failure); return@loaded }
             val capture = requireNotNull(prepared)
             val current = city(selected.id)
             if (current == null || !civsVegetationSweepReady(current) ||
-                !civsVegetationProtectionMatches(selected, current) || !capture.current()) {
+                !civsVegetationProtectionMatches(selected, current) || !capture.current() ||
+                plugin.server.getWorld(current.worldId) !== world) {
                 retry(selected.id)
                 return@loaded
             }
-            val world = plugin.server.getWorld(current.worldId)
-            if (world == null) { retry(current.id); return@loaded }
-            // Copy existing chunks, never generate or synchronously load a surrounding forest.
-            val chunks = runCatching { buildMap {
-                for (cx in chunkXs) for (cz in chunkZs)
-                    if (world.isChunkLoaded(cx, cz)) put(cx to cz,
-                        world.getChunkAt(cx, cz).getChunkSnapshot(true, false, false, false))
-            } }.getOrElse { failure ->
-                retry(current.id, failure)
-                return@loaded
-            }
-            if (chunks.isEmpty()) { retry(current.id); return@loaded }
             val retained = capture.plans
             val reserved = hashSetOf<CivPosition>()
             // The initial approach owner must publish its exact preimages before changing a SITE.
@@ -184,7 +206,7 @@ internal class CivsVillageVegetation(
                 retry(current.id, failure)
                 return@loaded
             }
-            pending.whenCompleteSync(tasks) captured@ { selection, error ->
+            pending.whenCompleteSync(tasks, epoch) captured@ { selection, error ->
                 preparing = false
                 if (closed || !tasks.isCurrent(epoch)) return@captured
                 if (error != null) retry(current.id, error)
@@ -214,7 +236,7 @@ internal class CivsVillageVegetation(
         val unsupportedSnow = mutableListOf<CivVegetationCell>()
         for (x in frame.area.min.x..frame.area.max.x) for (z in frame.area.min.z..frame.area.max.z) {
             if ((x to z) in frame.productiveGroves) continue
-            val chunk = frame.chunks[(x shr 4) to (z shr 4)] ?: continue
+            val chunk = frame.chunks[Chunk.getChunkKey(x shr 4, z shr 4)] ?: continue
             val protectedColumn = protectedBounds.filter { x in it.min.x..it.max.x && z in it.min.z..it.max.z }
             val top = chunk.getHighestBlockYAt(x and 15, z and 15).coerceAtMost(frame.maximumY - 1)
             // Snow layers left by no-physics edits can be above the heightmap.
@@ -244,7 +266,7 @@ internal class CivsVillageVegetation(
         }
         fun typeAt(p: CivPosition): Material? =
             if (p.y !in frame.minimumY until frame.maximumY) null
-            else frame.chunks[(p.x shr 4) to (p.z shr 4)]?.getBlockType(p.x and 15, p.y, p.z and 15)
+            else frame.chunks[Chunk.getChunkKey(p.x shr 4, p.z shr 4)]?.getBlockType(p.x and 15, p.y, p.z and 15)
         val protectedCrown = hashSetOf<CivPosition>()
         for (cell in found.values) {
             if (!cell.log || cell.position in protectedCrown) continue
@@ -253,7 +275,7 @@ internal class CivsVillageVegetation(
                 val side = p.copy(x = p.x + dx, z = p.z + dz)
                 val type = typeAt(side) ?: return@any false
                 if (type != Material.BEE_NEST && type != Material.BEEHIVE) false
-                else frame.chunks[(side.x shr 4) to (side.z shr 4)]?.let { c ->
+                else frame.chunks[Chunk.getChunkKey(side.x shr 4, side.z shr 4)]?.let { c ->
                     civsNestBackedBy(type, c.getBlockData(side.x and 15, side.y, side.z and 15), dx, dz)
                 } == true
             }
@@ -420,7 +442,12 @@ internal class CivsVillageVegetation(
         }
     }
 
-    override fun close() { closed = true; sweep = null; nextSweep.clear() }
+    override fun close() {
+        closed = true
+        if (ownsWork) work.close()
+        sweep = null
+        nextSweep.clear()
+    }
 
     companion object {
         const val MAXIMUM_CELLS = 32_768

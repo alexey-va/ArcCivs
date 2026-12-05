@@ -239,7 +239,7 @@ class CivsService(
         { city -> cityPlans.loadVegetationPlans(city) },
         { id -> cities[id]?.takeUnless { closed || id in unhealthy } },
         { city, block -> world.canModify(city.owner, block, Material.AIR) }, storage::isWorldLocked,
-        citizens::growthBlocked, citizens::terrainChanged, clock)
+        citizens::growthBlocked, citizens::terrainChanged, clock, nativeWork = nativeWork)
 
     private val storageRelocations = CivsStorageRelocations(
         tasks, store, storage, inventoryJournal, records, checkMain = ::checkMain, ready = ::ready,
