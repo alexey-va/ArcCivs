@@ -309,13 +309,47 @@ internal class CivsForestryWorksite(
             forestScans[worker.id] = scan
             return finishForestScan(city, worker, building, world, scan)
         }
+        fun plant(early: Boolean = false): CivWorldWork? {
+            val candidates = search.planting.asSequence().filterNot { it in deferred || it in search.unplantable || it in search.retryRoots }
+            // After full coverage use stable ranks to scatter planting sites across the field.
+            val points = if (early) candidates.take(1).toList() else candidates.sortedBy { plantingRank(building.id, it) }.toList()
+            for (point in points) {
+                if (!forestBudget()) return blocked(worker, "searching-work")
+                val roots = if (CivsForestry.large(timber)) forestPlot(city, building, world, point, Material.AIR, budgeted = true)
+                    else listOf(point)
+                if (!forestBudget()) return blocked(worker, "searching-work")
+                if (roots == null || !CivsForestry.plantingClear(city, roots, paths)) {
+                    search.refused(point, if (roots == null) listOf("planting-plot") else plantingCrownReasons(city, roots, timber, paths))
+                    search.planting.remove(point); continue
+                }
+                if (forestSupply(city, worker, building, sapling) < roots.size)
+                    return blocked(worker, "waiting-saplings", sapling, roots.size.toLong())
+                search.planting.remove(point)
+                val area = CivsForestry.plantingBounds(roots)
+                val hints = search.treeColumns.filter { it.x in area.min.x..area.max.x && it.z in area.min.z..area.max.z }
+                val pending = ForestPlant(building, roots, timber, hints = hints)
+                forestPlants[worker.id] = pending
+                val result = finishForestPlant(city, worker, building, world, pending, paths)
+                if (result != null || forestPlants[worker.id] != null || spotSearchPending || !forestBudget()) return result
+            }
+            return null
+        }
         // The initial sweep gives existing trees priority. Once covered, alternate an
         // available planting action with harvest/care so natural growth cannot starve it.
+        val kit = if (CivsForestry.large(timber)) 4L else 1L
         val plantingTurn = search.next == search.columns.size && search.plantNext && search.planting.isNotEmpty() &&
-            supplies >= (if (CivsForestry.large(timber)) 4L else 1L) && !harvestOnly
+            supplies >= kit && !harvestOnly
         if (!plantingTurn) for (point in search.mature.toList()) {
             val result = matureCandidate(point)
             if (result != null || forestScans[worker.id] != null || spotSearchPending || !forestBudget()) return result
+        }
+        // A row awaiting exact timber can use one already observed plot before the rest of the zone is surveyed.
+        val row = city.construction
+        if (!harvestOnly && search.next < search.columns.size && search.planting.isNotEmpty() && supplies >= kit &&
+            order?.material == timber && !order.anyTimber && row?.phase == ConstructionPhase.WAITING_MATERIALS &&
+            row.payment?.reservedBatch == null && (row.payment?.awaiting?.get(timber) ?: 0L) > 0L) {
+            val result = plant(early = true)
+            if (result != null || forestPlants[worker.id] != null || spotSearchPending || !forestBudget()) return result
         }
         // Keep one resumable column and a rolling refresh cursor. Completed coverage,
         // known roots and safe-site candidates survive receipts, inventory and cycles.
@@ -381,31 +415,6 @@ internal class CivsForestryWorksite(
         }
         if (search.next < search.columns.size) return blocked(worker, "searching-work")
         if (harvestOnly) return null
-        fun plant(): CivWorldWork? {
-            // Stable pseudo-random ranks scatter sites across the whole field instead
-            // of laying a grid or filling adjacent columns beside the entrance.
-            for (point in search.planting.sortedBy { plantingRank(building.id, it) }) {
-                if (!forestBudget()) return blocked(worker, "searching-work")
-                if (point in deferred || point in search.unplantable || point in search.retryRoots) continue
-                val roots = if (CivsForestry.large(timber)) forestPlot(city, building, world, point, Material.AIR, budgeted = true)
-                    else listOf(point)
-                if (!forestBudget()) return blocked(worker, "searching-work")
-                if (roots == null || !CivsForestry.plantingClear(city, roots, paths)) {
-                    search.refused(point, if (roots == null) listOf("planting-plot") else plantingCrownReasons(city, roots, timber, paths))
-                    search.planting.remove(point); continue
-                }
-                if (forestSupply(city, worker, building, sapling) < roots.size)
-                    return blocked(worker, "waiting-saplings", sapling, roots.size.toLong())
-                search.planting.remove(point)
-                val area = CivsForestry.plantingBounds(roots)
-                val hints = search.treeColumns.filter { it.x in area.min.x..area.max.x && it.z in area.min.z..area.max.z }
-                val pending = ForestPlant(building, roots, timber, hints = hints)
-                forestPlants[worker.id] = pending
-                val result = finishForestPlant(city, worker, building, world, pending, paths)
-                if (result != null || forestPlants[worker.id] != null || spotSearchPending || !forestBudget()) return result
-            }
-            return null
-        }
         if (plantingTurn) {
             val result = plant()
             if (result != null || forestPlants[worker.id] != null || spotSearchPending || !forestBudget()) return result

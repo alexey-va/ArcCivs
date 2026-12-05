@@ -91,18 +91,18 @@ internal class CivsCitizenRoutes(
     }
 
     fun startRoute(actor: CitizenActor, world: World, target: CivPosition, now: Long, idleAnchor: CivPosition? = null,
-                   storageStandingOverride: CivPosition? = null, triedGates: Set<UUID> = emptySet()): Boolean {
+                   storageStandingOverride: CivPosition? = null, triedEntrances: Set<UUID> = emptySet()): Boolean {
         if (actor.traversal != null && (transferPending(actor) ||
                 !citizenPacketSupported(world, actor.npc.location.point(), allowClimbable = false))) return false
         if (actor.idleNap != null && !leisure.nap.stop(actor)) return false
-        val attempted = triedGates.ifEmpty { actor.pendingGateRetry?.takeIf {
+        val attempted = triedEntrances.ifEmpty { actor.pendingEntranceRetry?.takeIf {
             actor.pendingChunkTarget != null && it.target == target && it.token == actor.plan.token
         }?.attempted.orEmpty() }
-        actor.pendingGateRetry = null
+        actor.pendingEntranceRetry = null
         actor.pendingChunkTarget = null
         fun waitForChunks(point: CivPosition): Boolean {
             actor.pendingChunkTarget = point
-            if (attempted.isNotEmpty()) actor.pendingGateRetry = CitizenGateRetry(actor.plan.token, target, attempted)
+            if (attempted.isNotEmpty()) actor.pendingEntranceRetry = CitizenEntranceRetry(actor.plan.token, target, attempted)
             return true
         }
         if (!shelter.wake(actor)) return false
@@ -167,14 +167,18 @@ internal class CivsCitizenRoutes(
         val maximumDistance = CivsLogistics.maximumTransferDistance(city)
         val publicTrip = idleAnchor == null && mineWaypoint == null && visit == null && waitingMine == null &&
             actor.attacker == null && actor.combatDestination == null
+        val shelterEntrance = if (publicTrip && actor.sheltering && actor.shelter == target)
+            actor.shelterHome?.let(city::building)?.let { citizenShelterEntrance(city, it, from, target, attempted) }
+        else null
+        val passageGoal = shelterEntrance?.first?.entrance ?: holder ?: resolved
         val gateOption = if (publicTrip && actor.traversal != CitizenRouteAction.CRAWL &&
-            citizenRouteWithinReach(from.point(), (holder ?: resolved).point(), maximumDistance))
-            citizenGateLeg(world, frame.territory, from.point(), holder ?: resolved,
+            citizenRouteWithinReach(from.point(), passageGoal.point(), maximumDistance))
+            citizenGateLeg(world, frame.territory, from.point(), passageGoal,
                 if (holder == null) 0.0 else CITIZEN_BLOCK_REACH, maximumDistance, attempted)
         else null
         // An unavailable optional gate can request its chunks while the loaded direct trip searches for a real crossing.
         val gate = gateOption?.takeIf { it.feet != null }
-        val waypoint = mineWaypoint ?: gate?.approach
+        val waypoint = mineWaypoint ?: gate?.approach ?: shelterEntrance?.first?.entrance
         val readyStorage = storage != null &&
             storage.control?.let { citizenStorageReady(world, it) } == true
         val nightFeet = if (actor.sheltering && target == actor.shelter && waypoint == null)
@@ -189,7 +193,8 @@ internal class CivsCitizenRoutes(
         // other fractional support must use the same native feet as ordinary storage.
         val finalFoodFeet = if (nightFeet == null && foodTarget != null)
             storageFeet(world, resolved) ?: return false else null
-        val to = nightFeet ?: gate?.feet?.let { Location(world, it.x, it.y, it.z) } ?:
+        val entranceFeet = gate?.feet ?: shelterEntrance?.second
+        val to = nightFeet ?: entranceFeet?.let { Location(world, it.x, it.y, it.z) } ?:
             waypoint?.location(world) ?: finalStorageFeet ?: finalFoodFeet ?: resolved.location(world)
         if (idleAnchor != null && !collisions.idleDestinationFree(actor, to)) return false
         val distance = from.distance(to)
@@ -200,11 +205,11 @@ internal class CivsCitizenRoutes(
             return false
         }
         // An optional standing hint across a chunk seam must not require a second search margin.
-        val chunkTarget = gate?.approach ?: if (flexibleDropoff) target else resolved
+        val chunkTarget = gate?.approach ?: shelterEntrance?.first?.entrance ?: if (flexibleDropoff) target else resolved
         val chunks = CitizenChunks.between(from.blockX, from.blockZ, chunkTarget.x, chunkTarget.z)
         if (gate == null && !chunks.ready(world)) return waitForChunks(chunkTarget)
         val containerFeet = finalStorageFeet ?: finalFoodFeet
-        val standable = if (nightFeet != null || gate != null) true else if (containerFeet != null)
+        val standable = if (nightFeet != null || entranceFeet != null) true else if (containerFeet != null)
             storagePointClear(actor, city, world, resolved, containerFeet)
         else citizenStandable(world, resolved)
         if (!citizenControlClear(city, resolved) || !standable ||
@@ -271,7 +276,7 @@ internal class CivsCitizenRoutes(
         val territory = frame.territory
         val controls = territory.controls
         val mineBottom = citizenRouteMineBottom(routeMine)
-        val specialTraversal = publicTrip && gate == null && routeMine == null
+        val specialTraversal = publicTrip && gate == null && shelterEntrance == null && routeMine == null
         val policy = CitizenSnapshotPolicy({ point, material ->
             territory.allows(point, allowed, mineBottom, wallCrossing = specialTraversal) && controls.clear(point) &&
                 (!outsideWaitingMine || outsideSnapshot(requireNotNull(waitingMine), point.x, point.z)) &&
@@ -290,7 +295,7 @@ internal class CivsCitizenRoutes(
                 actor.attacker == null && actor.combatDestination == null) routeCosts.weights.roads::corridor else null,
             specialTraversal = specialTraversal,
             traversalAllowed = { point -> territory.allows(point, emptySet(), null, wallCrossing = specialTraversal) && controls.clear(point) },
-            earlyMovement = publicTrip && routeMine == null)
+            earlyMovement = publicTrip && routeMine == null && shelterEntrance == null)
         val pickup = pickupFoodTarget?.let { source ->
             CitizenContainerRouteGoal(source.container) { point -> foodPickupPointAllowed(actor, source, origin, allowed, point) }
         } ?: dropoff?.takeIf { waypoint == null }?.let { building ->
@@ -322,9 +327,9 @@ internal class CivsCitizenRoutes(
         val timeout = (10_000 + distance * 1_500).toLong().coerceAtMost(90_000)
         actor.route = CitizenRoute(from.point(), to, chunks, now, timeout,
             allowed, motion, trip, target, waypoint != null, idleAnchor).also {
-                it.gate = gate?.gate
+                it.entranceBuilding = gate?.gate ?: shelterEntrance?.first?.id
                 it.deferredGate = gateOption?.takeIf { option -> option.feet == null }?.approach
-                it.triedGates = attempted
+                it.triedEntrances = attempted
                 if (specialTraversal && trip == null) it.traversalTerritory = territory
             }
         workRuntime.bindMineAccess(actor, city, requireNotNull(actor.route))
@@ -358,10 +363,7 @@ internal class CivsCitizenRoutes(
         val frame = workFrame(city.id)?.takeIf { it.territory.matches(city) } ?: return
         val from = actor.npc.location
         val world = actor.npc.world
-        val departure = city.buildings.singleOrNull { building ->
-            building.phase == BuildingPhase.ACTIVE && !building.type.isInfrastructure && building.type != BuildingType.DECORATION &&
-                city.construction?.buildingId != building.id && building.bounds.contains(from.blockX, from.blockY, from.blockZ)
-        }
+        val departure = citizenDepartureBuilding(city, from)
         val short = needsWanderStop(actor, city)
         val walk = CitizenWanderWalk(home, outsideHome, frame.territory, actor.plan.token, now, actor.wander.legLimit(short),
             departure, CivPosition(from.blockX, from.blockY, from.blockZ), frame.roads)
@@ -409,7 +411,7 @@ internal class CivsCitizenRoutes(
         if (path.isEmpty()) walk.blockedAhead = true
         else {
             walk.legLimit += path.size
-            if (tail.isEmpty() && route.motion.appendWanderPath(path)) {
+            if (tail.isEmpty() && route.motion.appendWanderPath(path, actor.npc.location.point())) {
                 // Keep the accepted packet motion and the next step already under its feet.
                 installWanderRoute(actor, walk, route.motion, path.last(), now)
             } else tail.addAll(path)
@@ -986,18 +988,18 @@ internal class CivsCitizenRoutes(
             val feet = actor.npc.location
             cancelRoute(actor)
             if (CitizenChunks.between(feet.blockX, feet.blockZ, deferredGate.x, deferredGate.z).ready(actor.npc.world))
-                startRoute(actor, actor.npc.world, route.authored, now, route.idleAnchor, triedGates = route.triedGates)
+                startRoute(actor, actor.npc.world, route.authored, now, route.idleAnchor, triedEntrances = route.triedEntrances)
             else {
                 actor.pendingChunkTarget = deferredGate
-                actor.pendingGateRetry = CitizenGateRetry(actor.plan.token, route.authored, route.triedGates)
+                actor.pendingEntranceRetry = CitizenEntranceRetry(actor.plan.token, route.authored, route.triedEntrances)
             }
             return true
         }
-        val gate = route.gate
-        if (gate != null && (reason in setOf("no-path", "capture-budget", "search-budget", "chunk-unloaded") ||
+        val entrance = route.entranceBuilding
+        if (entrance != null && (reason in setOf("no-path", "capture-budget", "search-budget", "chunk-unloaded") ||
                 route.replanAttempts >= 2 && reason in setOf("movement-blocked", "path-changed", "no-progress", "turn-loop"))) {
             cancelRoute(actor)
-            startRoute(actor, actor.npc.world, route.authored, now, route.idleAnchor, triedGates = route.triedGates + gate)
+            startRoute(actor, actor.npc.world, route.authored, now, route.idleAnchor, triedEntrances = route.triedEntrances + entrance)
             return true
         }
         if (!runtime.entityCollisions && reason in setOf("player-blocked", "resident-blocked")) return false
@@ -1243,7 +1245,7 @@ internal class CivsCitizenRoutes(
                                   nightHome: CivBuilding? = null): Boolean {
         val failed = actor.route ?: return false
         if (actor.traversal != null) return false
-        if (failed.wanderWalk != null || failed.gate != null || actor.mineVisit != null) return false
+        if (failed.wanderWalk != null || failed.entranceBuilding != null || actor.mineVisit != null) return false
         // A container goal may have several disconnected sides. Only walking proves a usable handoff and return path.
         if (failed.motion.hasContainerGoal && actor.plan.courier?.carrying == true && failed.authored == actor.plan.storage) return false
         // Recovery relocates to a centered block. A fractional shelter must be reached on foot.
@@ -1500,7 +1502,7 @@ internal class CivsCitizenRoutes(
 
     fun cancelRoute(actor: CitizenActor, wakeDestination: Location? = null) {
         if (actor.traversal == CitizenRouteAction.GRAPPLE) runtime.traversal.clear(actor)
-        actor.pendingGateRetry = null
+        actor.pendingEntranceRetry = null
         actor.pendingChunkTarget = null
         actor.courierInboundPrefix = null
         actor.npc.isUsingMainHand = false

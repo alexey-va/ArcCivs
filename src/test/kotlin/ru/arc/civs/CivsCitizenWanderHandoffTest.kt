@@ -9,6 +9,69 @@ import org.bukkit.Material
 import java.util.UUID
 
 class CivsCitizenWanderHandoffTest : FunSpec({
+    test("the group-planned Auto3 turn moves while other walkers use both fresh search slots") {
+        val crusherId = UUID.fromString("75b6e318-70e7-49e4-9a69-c45244a3e6f3")
+        residentRuntime(workerId = crusherId) { h ->
+            h.background = true
+            h.world.time = 11_709
+            val center = CivPosition(12963, 79, 9341)
+            val hall = h.city.buildings.single().copy(anchor = center, entrance = center, control = center,
+                bounds = CivBox(CivPosition(12958, 77, 9307), CivPosition(12988, 102, 9341)))
+            val crusher = hall.copy(id = UUID(0, 7), type = BuildingType.CRUSHER, level = 3,
+                anchor = CivPosition(12921, 62, 9346), entrance = CivPosition(12921, 63, 9346),
+                bounds = CivBox(CivPosition(12912, 60, 9329), CivPosition(12927, 75, 9345)))
+            val warehouse = hall.copy(id = UUID(0, 8), type = BuildingType.WAREHOUSE,
+                bounds = CivBox(CivPosition(12911, 66, 9355), CivPosition(12931, 80, 9376)))
+            val neighbours = listOf(UUID(0, 9), UUID(0, 10))
+            h.city = h.city.copy(center = center, buildings = listOf(hall, crusher, warehouse),
+                autonomy = CivAutonomy(), inventory = CivInventory(CivStorageMode.PHYSICAL),
+                workers = listOf(h.city.workers.single().copy(assignment = crusher.id, completedCycles = 2189)) +
+                    neighbours.map { CivWorker(it, "Neighbour", null) })
+            h.owner.productionOrder = { _, _ -> null }
+            for (cx in 806..812) for (cz in 581..586) h.world.loadChunk(cx, cz)
+            for (x in 12909..12910) for (z in 9354..9361) h.world.getBlockAt(x, 67, z).type = Material.DIRT_PATH
+            for (z in 9355..9361) h.world.getBlockAt(12911, 67, z).type = Material.GRASS_BLOCK
+            val actor = h.actor()
+            val from = Location(h.world, 12910.446044921875, 67.9375, 9357.5, -90f, 0f)
+            actor.npc.teleport(from)
+            h.owner.pulse(2_000)
+            h.navigationNow = 5_000
+            h.owner.pulse(5_000)
+            actor.plan.idleReason shouldBe "waiting-orders"
+            val original = requireNotNull(actor.route)
+            val walk = requireNotNull(original.wanderWalk)
+            val end = from.clone().also { it.x = 12910.5 }
+            val motion = original.motion.replan(from, emptyList(), end)
+            motion.readyWanderPath(listOf(end.point())) { a, b -> walk.permitsStep(a, b, .3) && citizenPacketStepClear(h.world, a, b, false) }
+            actor.npc.teleport(requireNotNull(motion.move(from, .55) { true }))
+            motion.finished shouldBe true
+            walk.remaining.clear()
+            walk.legs = 1
+            walk.legLimit = 1
+            actor.route = CitizenRoute(from.point(), end, original.chunks, 5_000, 3_000, walk.allowedBuildings,
+                motion, null, walk.anchor, idleAnchor = walk.anchor, wanderWalk = walk)
+            h.owner.pulse(6_000)
+            (walk.legLimit > 1) shouldBe true // Its ordinary group has already selected the next stretch.
+            h.owner.collisionActors().last().uniqueId shouldBe crusherId
+            val competing = neighbours.mapIndexed { i, id ->
+                val other = h.actor(id)
+                val nextWalk = h.readyLocalWalk(other, 12932.5 + i * 4, 9350.5, legLimit = 1, continuous = true)
+                val next = requireNotNull(other.route).motion
+                while (!next.finished) other.npc.teleport(requireNotNull(next.move(other.npc.location, .55) { true }))
+                nextWalk.legs = 1
+                next
+            }
+            h.navigate()
+            neighbours.indices.all { h.actor(neighbours[it]).route?.motion !== competing[it] } shouldBe true
+            actor.npc.location.point() shouldBe end.point()
+            kotlin.math.abs(citizenAngleChange(from.yaw, actor.npc.bodyYaw)) shouldBe CITIZEN_TURN_PER_TICK
+            repeat(17) { h.navigate() }
+            (actor.npc.location.distance(end) > .1) shouldBe true
+            (actor.npc.location.blockX < warehouse.bounds.min.x) shouldBe true
+            h.deliveries shouldBe 0
+        }
+    }
+
     test("a resident at the Auto3 turn faces its next clear step before moving neighbours extend their routes") {
         residentRuntime(workerId = UUID(0, 42)) { h ->
             h.background = true
@@ -261,7 +324,7 @@ private fun ResidentRuntime.readyLocalWalk(actor: CitizenActor, x: Double, z: Do
     val from = Location(world, x, 64.0, z, 0f, 0f)
     actor.npc.teleport(from)
     val target = from.clone().add(0.0, 0.0, 1.0)
-    val home = city.buildings.single()
+    val home = city.buildings.first { it.type == BuildingType.TOWN_HALL }
     navigationNow = 2_000
     val walk = CitizenWanderWalk(home, true, CivRouteTerritory(city), actor.plan.token, 2_000, legLimit,
         null, CivPosition(from.blockX, from.blockY, from.blockZ), CivsPaths.RetainedRoads.EMPTY)

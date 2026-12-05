@@ -1381,3 +1381,37 @@ private fun checkTerrace(plan: CivTerraformPlan, draft: CivTerraformDraft, cells
         }
     }
 }
+
+class CivsRetainedRouteSupportTest : FunSpec({
+    test("an unpaid university goes around a retained road whose signed floor is now air") {
+        val original = terraceCity()
+        val hall = original.buildings.single().copy(phase = BuildingPhase.ACTIVE)
+        val city = original.copy(buildings = listOf(hall))
+        val site = terraceBuilder(city).copy(type = BuildingType.UNIVERSITY)
+        val shared = (0..13).map { z -> CivPosition(0, 65, z) }
+        val access = CivAutonomousAccess(routes = mapOf(hall.id to shared))
+        val unsupported = shared[8]
+        val surface = terraceSurface { x, z -> if (x == unsupported.x && z == unsupported.z) 63 else 64 }
+        val paidColumns = access.roadColumns(city)
+        val option = CivTerraformOption(site, 0)
+        val pin = shared + (14..18).map { z -> CivPosition(0, 65, z) }
+        val pinned = CivsAutonomousTerraform.draft(city, option, surface, access, reservedRoute = pin,
+            protectedRoadColumns = paidColumns)
+        shouldThrow<CivsRejection> {
+            CivsAutonomousTerraform.materialize(pinned, terraceCapture(pinned, surface))
+        }.reason shouldBe "autonomy-no-path"
+
+        val draft = CivsAutonomousTerraform.draft(city, option, surface, access,
+            preferredRoads = shared.mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) },
+            protectedRoadColumns = paidColumns)
+        val plan = CivsAutonomousTerraform.materialize(draft, terraceCapture(draft, surface))
+        plan.route.first() shouldBe hall.entrance
+        plan.route.last() shouldBe site.entrance
+        plan.route.none { it.x == unsupported.x && it.z == unsupported.z } shouldBe true
+        plan.blocks.none { civsTerrainKey(it.position.x, it.position.z) in paidColumns } shouldBe true
+        val restored = terraceSurface { _, _ -> 64 }
+        val reopened = CivsAutonomousTerraform.draft(city, option, restored, access,
+            preferredRoads = shared.mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }, protectedRoadColumns = paidColumns)
+        CivsAutonomousTerraform.materialize(reopened, terraceCapture(reopened, restored)).route.contains(unsupported) shouldBe true
+    }
+})

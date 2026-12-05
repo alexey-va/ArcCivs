@@ -290,10 +290,14 @@ internal class CitizenPacketRoute(
         preparationPhase = "local"
     }
 
-    internal fun appendWanderPath(points: List<CitizenPoint>): Boolean {
-        val from = path.peekLast()?.point ?: return false
-        if (admitLocalStep == null || finished || failure != null) return false
+    internal fun appendWanderPath(points: List<CitizenPoint>, feet: CitizenPoint): Boolean {
+        if (admitLocalStep == null || failure != null) return false
+        // The group can finish planning just after the last stride reached its endpoint.
+        val from = path.peekLast()?.point ?: feet.takeIf {
+            finished && preparationPhase == "local" && it.distanceSquared(target.point()) <= .000001
+        } ?: return false
         addWanderSteps(points, from, firstAdmitted = false)
+        finished = false
         val end = points.last()
         target = Location(world, end.x, end.y, end.z)
         return true

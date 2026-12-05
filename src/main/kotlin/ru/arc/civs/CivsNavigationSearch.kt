@@ -45,6 +45,7 @@ internal const val CITIZEN_CRAWL_STRIDE = .065
 internal const val CITIZEN_GRAPPLE_STRIDE = .035
 internal const val CITIZEN_GRAPPLE_CAST_TICKS = 12
 internal const val CITIZEN_GRAPPLE_MAX_RISE = 10
+internal const val CITIZEN_EARLY_WALK_DISTANCE_SQUARED = 16.0 * 16.0
 // Native working travel spends .215 × .8 blocks per tick before the surface multiplier.
 private const val CITIZEN_WORK_WALK_STRIDE = .215 * .8
 
@@ -126,7 +127,7 @@ internal class CitizenNavigationSearch(
     private val gateRequests = origin.distanceSquared(target) > settings.closeRouteDistance * settings.closeRouteDistance
     // Start after eight blocks of connected progress and extend the same branch in four-block batches.
     private var earlyThreshold = if (earlyMovement && gateRequests && avoiding.isEmpty() &&
-        origin.distanceSquared(target) >= 16.0 * 16.0) sqrt(origin.distanceSquared(target)) - 8.0 else -1.0
+        origin.distanceSquared(target) >= CITIZEN_EARLY_WALK_DISTANCE_SQUARED) sqrt(origin.distanceSquared(target)) - 8.0 else -1.0
     private var earlyTip = start
     private var earlyFeet: MutableSet<CitizenPoint>? = null
     private val open = PriorityQueue<Entry>(compareBy<Entry> { it.score }.thenBy { it.order })

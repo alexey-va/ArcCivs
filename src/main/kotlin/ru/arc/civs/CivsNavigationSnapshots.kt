@@ -11,6 +11,7 @@ import org.bukkit.block.data.Lightable
 import org.bukkit.util.BoundingBox
 import ru.arc.core.LifecycleTaskScope
 import ru.arc.core.ScheduledTask
+import java.lang.reflect.Method
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -187,7 +188,7 @@ internal class CivsNavigationSnapshots(
         var warmHits = 0L; var warmRejected = 0L
     }
     private val owner = Thread.currentThread()
-    private val contextFree = contextFree ?: CitizenNativeShapeCache::contextFree
+    private val contextFree = contextFree ?: CitizenNativeShapeCache.craft::contextFree
     private val fallbackMaximum = (maximumBlocks / 4096).coerceIn(1, 256)
     private val sections = LinkedHashMap<SectionKey, Cached>()
     private val cities = linkedMapOf<UUID?, City>()
@@ -368,7 +369,7 @@ internal class CivsNavigationSnapshots(
     fun state(world: World, data: BlockData, sample: CivPosition): CitizenSnapshotState {
         checkOwner()
         return palette.getOrPut(data) {
-            val liquid = CitizenNativeShapeCache.liquid(data) ?: world.getBlockAt(sample.x, sample.y, sample.z).let { block ->
+            val liquid = CitizenNativeShapeCache.craft.liquid(data) ?: world.getBlockAt(sample.x, sample.y, sample.z).let { block ->
                 if (block.blockData != data) throw CitizenSnapshotStateChanged()
                 block.isLiquid
             }
@@ -509,24 +510,21 @@ internal class CivsNavigationSnapshots(
     private fun checkOwner() = check(Thread.currentThread() === owner) { "Chunk snapshots require their owning thread" }
 }
 
-/** Pinned Paper/Purpur 1.21.11: a non-dynamic Block uses BlockStateBase's exact cached collision shape.
- * Public Craft/NMS methods only. Unknown implementations fall through to exact per-position Main capture. */
-private object CitizenNativeShapeCache {
-    private data class Access(val state: java.lang.reflect.Method, val block: java.lang.reflect.Method,
-        val dynamic: java.lang.reflect.Method, val liquid: java.lang.reflect.Method)
-    private val access by lazy {
-        runCatching {
-            check(org.bukkit.Bukkit.getMinecraftVersion() == "1.21.11")
-            val craft = Class.forName("org.bukkit.craftbukkit.block.data.CraftBlockData")
-            val state = craft.getMethod("getState")
-            val block = state.returnType.getMethod("getBlock")
-            Access(state, block, block.returnType.getMethod("hasDynamicShape"), state.returnType.getMethod("liquid"))
-        }.getOrNull()
-    }
-    fun contextFree(data: BlockData): Boolean = access?.let { methods ->
-        runCatching { methods.dynamic.invoke(methods.block.invoke(methods.state.invoke(data))) == false }.getOrDefault(false)
-    } ?: false
-    fun liquid(data: BlockData): Boolean? = access?.let { methods ->
-        runCatching { methods.liquid.invoke(methods.state.invoke(data)) as Boolean }.getOrNull()
+/** Craft's collision query returns the state's cached shape when Moonrise reports that its cache exists.
+ * Otherwise the owner thread resolves the shape at the requested position. */
+internal class CitizenNativeShapeCache(craftData: Class<*>?) {
+    private val state = runCatching { craftData?.getMethod("getState") }.getOrNull()
+    private val hasCache = flag("moonrise\$hasCache")
+    private val isLiquid = flag("liquid")
+
+    private fun flag(name: String): Method? = runCatching { state?.returnType?.getMethod(name) }.getOrNull()
+    private fun read(data: BlockData, flag: Method?): Boolean? =
+        flag?.let { runCatching { it.invoke(state?.invoke(data)) as? Boolean }.getOrNull() }
+
+    fun contextFree(data: BlockData): Boolean = read(data, hasCache) == true
+    fun liquid(data: BlockData): Boolean? = read(data, isLiquid)
+
+    companion object {
+        val craft = CitizenNativeShapeCache(runCatching { Class.forName("org.bukkit.craftbukkit.block.data.CraftBlockData") }.getOrNull())
     }
 }

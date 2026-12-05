@@ -473,9 +473,9 @@ internal class CitizenRoute(val from: CitizenPoint, val target: Location, val ch
     var reachedCargoControl: CivPosition? = null
     var crawlExitOnly = false
     var traversalTerritory: CivRouteTerritory? = null
-    var gate: UUID? = null
+    var entranceBuilding: UUID? = null
     var deferredGate: CivPosition? = null
-    var triedGates: Set<UUID> = emptySet()
+    var triedEntrances: Set<UUID> = emptySet()
     var planningReported = false
     var firstStepMillis: Long? = null
     private var waitingForMoreStepsSince = -1L

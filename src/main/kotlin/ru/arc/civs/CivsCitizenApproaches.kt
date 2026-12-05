@@ -55,7 +55,27 @@ private fun citizenControlBlocksStep(p: CivPosition, from: CitizenPoint, to: Cit
 }
 
 internal data class CitizenGateLeg(val gate: UUID, val approach: CivPosition, val feet: CitizenPoint?)
-internal data class CitizenGateRetry(val token: CitizenToken, val target: CivPosition, val attempted: Set<UUID>)
+internal data class CitizenEntranceRetry(val token: CitizenToken, val target: CivPosition, val attempted: Set<UUID>)
+
+/** Break a distant shelter trip at the actual doorway of the room being left or entered. */
+internal fun citizenShelterEntrance(city: Settlement, home: CivBuilding, from: Location, target: CivPosition,
+                                   tried: Set<UUID>): Pair<CivBuilding, CitizenPoint>? {
+    val origin = from.point()
+    if (origin.distanceSquared(target.point()) < CITIZEN_EARLY_WALK_DISTANCE_SQUARED ||
+        home.bounds.contains(from.blockX, from.blockY, from.blockZ)) return null
+    val world = from.world ?: return null
+    for (building in listOfNotNull(citizenDepartureBuilding(city, from), home)) {
+        if (building.id in tried || building.entrance == target || !citizenControlClear(city, building.entrance)) continue
+        val feet = CivsControlRouteProof.standing(world, building.entrance, allowDoors = true) ?: continue
+        if (!citizenNearEndpoint(origin, feet)) return building to feet
+    }
+    return null
+}
+
+internal fun citizenDepartureBuilding(city: Settlement, at: Location): CivBuilding? = city.buildings.singleOrNull { building ->
+    building.phase == BuildingPhase.ACTIVE && !building.type.isInfrastructure && building.type != BuildingType.DECORATION &&
+        city.construction?.buildingId != building.id && building.bounds.contains(at.blockX, at.blockY, at.blockZ)
+}
 
 /** Choose a loaded public exit if possible. An unobserved exit asks the chunk owner for its approach. */
 internal fun citizenGateLeg(world: World, territory: CivRouteTerritory, from: CitizenPoint, target: CivPosition,

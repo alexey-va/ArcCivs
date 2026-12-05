@@ -262,7 +262,7 @@ internal class CivsCitizenMotion(
             if (motion.finished) {
                 if (route.intermediate || motion.continuation) {
                     routes.cancelForContinuation(actor, city, route)
-                    routes.startRoute(actor, npc.world, route.authored, now, route.idleAnchor, triedGates = route.triedGates)
+                    routes.startRoute(actor, npc.world, route.authored, now, route.idleAnchor, triedEntrances = route.triedEntrances)
                     continue
                 }
                 if (waitForArrivalBody(actor, route)) continue
@@ -374,7 +374,7 @@ internal class CivsCitizenMotion(
             else if (motion.finished) {
                 if (route.intermediate || motion.continuation) {
                     routes.cancelForContinuation(actor, city, route)
-                    routes.startRoute(actor, npc.world, route.authored, now, route.idleAnchor, triedGates = route.triedGates)
+                    routes.startRoute(actor, npc.world, route.authored, now, route.idleAnchor, triedEntrances = route.triedEntrances)
                     continue
                 }
                 if (waitForArrivalBody(actor, route)) continue
@@ -515,7 +515,17 @@ internal class CivsCitizenMotion(
             routes.finishWander(actor, city, walk, now, null)
             return false
         }
-        if (!canContinue) return false
+        if (!canContinue) {
+            val stillTicks = runtime.navigationTick - route.progressTick
+            if (walk.continuous && stillTicks == 8L) CivsDiagnostics.event("citizen_wander_handoff",
+                "city" to city.id, "worker" to actor.workerId, "state" to "budget-deferred",
+                "next" to if (failure == null && walk.remaining.isNotEmpty()) "prepared" else "search",
+                "queued_steps" to walk.remaining.size, "remaining_nodes" to motion.remainingNodes, "failure" to failure,
+                "collision_wait" to motion.waitingForCollision, "blocking_resident" to actor.collisionResident,
+                "still_ticks" to stillTicks, "reached_ms" to walk.reachedAt?.let { now - it },
+                "actual" to npc.location.point().coordinates())
+            return false
+        }
         citizenRotateAfterAdmission(runtime.actors, actor.workerId)
         if (failure != null) walk.remaining.clear()
         if (!routes.nextWanderLeg(actor, city, walk, now)) {

@@ -873,7 +873,8 @@ internal class CivsAutonomousPlacement(
                     CivsSettlementPlans.portReservations(metadata.proof) }.orEmpty() })
             val roads = (hinted.routes - CivsWallApproachCleanup.retired(city, access.routes)).values.flatten()
                 .mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }
-            val planned = CivsAutonomousTerraform.draft(virtual, option, surface, hinted, intent.walls, preferredRoads = roads)
+            val planned = CivsAutonomousTerraform.draft(virtual, option, surface, hinted, intent.walls, preferredRoads = roads,
+                protectedRoadColumns = protectedRoadColumns)
             // Only this second draft reaches native capture: unpaid intent never claims an already-built road.
             val standing = hinted.standing(virtual, buildingId)
             val actual = CivsAutonomousTerraform.draft(city, option, surface, access,

@@ -11,6 +11,69 @@ import java.util.UUID
 import java.util.concurrent.Executor
 
 class CivsForestryPlantingFairnessTest : FunSpec({
+    test("an unpaid exact timber row uses the first viable giant plot during the ordinary search") {
+        forestryWorksite("forestry-waiting-house", autonomous = false, strict = true) { world, runtime, initial ->
+            var worker = CivsEquipment.collectSupplies(initial.workers.single(), mapOf("SPRUCE_SAPLING" to 3L))
+            var city = initial.withUnpaidSpruceRow().copy(workers = listOf(worker))
+            runtime.productionOrder = { _, w -> CivProductionOrder(requireNotNull(w.assignment), "OAK_LOG", "SPRUCE_LOG",
+                w.completedCycles, w.completedCycles + 1, 12) }
+            val columns = forestryTestColumns(city)
+            for (p in columns) world.getBlockAt(p.x, 63, p.z).type = Material.STONE
+            val isolated = CivPosition(-12, 64, -24)
+            world.getBlockAt(isolated.x, 63, isolated.z).type = Material.DIRT
+            val root = CivPosition(-7, 64, -20)
+            val roots = (0..1).flatMap { x -> (0..1).map { z -> root.copy(x = root.x + x, z = root.z + z) } }
+            roots.forEach { world.getBlockAt(it.x, 63, it.z).type = Material.GRASS_BLOCK }
+            fun search(): Map<*, *> = ((runtime.debug(setOf(worker.id))["entries"] as List<*>).single()
+                as Map<*, *>)["forestSearch"] as Map<*, *>
+
+            repeat(32) { forestryTestPulse(city, runtime) }
+            runtime.plan(city, worker) shouldBe null
+            val before = search()["column"] as Int
+            check(before in 1 until columns.size)
+            CivsEquipment.plainCount(worker, "SPRUCE_SAPLING") shouldBe 3
+            worker = CivsEquipment.collectSupplies(worker, mapOf("SPRUCE_SAPLING" to 1L))
+            city = city.copy(workers = listOf(worker))
+            repeat(32) { if (runtime.plan(city, worker) == null) forestryTestPulse(city, runtime) }
+            val work = requireNotNull(runtime.plan(city, worker)) { "No planting during the funded search: ${search()}" }
+            check((search()["column"] as Int) in before until columns.size)
+            work.status shouldBe "planting-tree"
+            work.inputs shouldBe mapOf("SPRUCE_SAPLING" to 4L)
+            CivsForestry.plantingRoots(work).toSet() shouldBe roots.toSet()
+            val after = forestryCommitTestWork(city, runtime, work, 1_000)
+            CivsEquipment.plainCount(after.workers.single(), "SPRUCE_SAPLING") shouldBe 0
+            for (p in roots) world.getBlockAt(p.x, p.y, p.z).type shouldBe Material.SPRUCE_SAPLING
+            world.getBlockAt(isolated.x, isolated.y, isolated.z).type shouldBe Material.AIR
+        }
+    }
+
+    test("an already observed mature requested spruce precedes a funded early planting site") {
+        forestryWorksite("forestry-waiting-house-mature", autonomous = false, strict = true) { world, runtime, initial ->
+            val worker = CivsEquipment.collectSupplies(initial.workers.single(), mapOf("SPRUCE_SAPLING" to 4L))
+            val city = initial.withUnpaidSpruceRow().copy(workers = listOf(worker))
+            val root = CivPosition(-10, 64, -25)
+            for (y in root.y..root.y + 2) world.getBlockAt(root.x, y, root.z).type = Material.SPRUCE_LOG
+            world.getBlockAt(root.x, root.y + 3, root.z).blockData =
+                Bukkit.createBlockData("minecraft:spruce_leaves[distance=1,persistent=false,waterlogged=false]")
+            var order: CivProductionOrder? = CivProductionOrder(requireNotNull(worker.assignment), "OAK_LOG", "OAK_LOG", 0, 1, 12)
+            runtime.productionOrder = { _, _ -> order }
+            repeat(16) { forestryTestPulse(city, runtime) }
+            runtime.plan(city, worker) shouldBe null
+            val entry = (runtime.debug(setOf(worker.id))["entries"] as List<*>).single() as Map<*, *>
+            val search = entry["forestSearch"] as Map<*, *>
+            check((search["mature"] as Int) > 0 && (search["planting"] as Int) > 0)
+            order = requireNotNull(order).copy(material = "SPRUCE_LOG")
+            repeat(32) { if (runtime.plan(city, worker) == null) forestryTestPulse(city, runtime) }
+            val work = requireNotNull(runtime.plan(city, worker))
+            work.status shouldBe "felling-tree"
+            work.focus shouldBe root
+            order = null
+            repeat(4) { forestryTestPulse(city, runtime) }
+            runtime.plan(city, worker) shouldBe work
+            runtime.validate(city, work)
+        }
+    }
+
     test("a planting turn with dense young crowns keeps native tree discovery bounded under the shared default quotas") {
         var nanos = 0L
         forestryWorksite("forestry-planting-fairness", strict = true,
@@ -293,6 +356,17 @@ class CivsForestryGrassPlantingTest : FunSpec({
             }
         }
 })
+
+private fun Settlement.withUnpaidSpruceRow(): Settlement {
+    val site = CivPosition(38, 63, -32)
+    val house = CivBuilding(UUID.randomUUID(), BuildingType.HOUSE, 1, site, 0, "fixture/house",
+        CivBox(site, site.copy(x = 42, y = 69, z = -28)), site.copy(y = 64), BuildingPhase.CONSTRUCTING)
+    val row = mapOf("SPRUCE_LOG" to 1L)
+    val order = CivConstruction(UUID.randomUUID(), house.id, 1, 629, 188, ConstructionPhase.WAITING_MATERIALS,
+        Stock(), plannedBuilding = house, batches = CivConstructionBatches(629, 16), materials = row,
+        payment = CivConstructionPayment(awaiting = row))
+    return copy(inventory = CivInventory(CivStorageMode.PHYSICAL), buildings = buildings + house, construction = order)
+}
 
 private fun forestryTestColumns(city: Settlement): List<CivPosition> {
     val building = requireNotNull(city.building(requireNotNull(city.workers.single().assignment)))
