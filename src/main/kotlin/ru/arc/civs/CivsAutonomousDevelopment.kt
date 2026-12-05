@@ -100,7 +100,7 @@ internal class CivsAutonomousDevelopment(
     private val pulseConstruction: () -> Unit,
     private val clock: () -> Long,
     private val developmentFinished: (UUID) -> Unit = {},
-    private val storageCapacityPressure: (Settlement) -> Boolean = { false },
+    private val storagePriority: (Settlement) -> BuildingType? = { null },
     private val developmentAdmission: (Settlement) -> Boolean = { true },
     private val acceleratedCity: () -> UUID? = { null },
     private val planningAdmission: (Settlement) -> Boolean = developmentAdmission,
@@ -158,7 +158,8 @@ internal class CivsAutonomousDevelopment(
     }
     private val autonomousAccessChecked = mutableMapOf<UUID, CheckedAccess>()
     private val accessRepairs = mutableMapOf<UUID, CompletableFuture<*>>()
-    private val infrastructureRebuildRetryAt = mutableMapOf<UUID, Long>()
+    // Both refits and deferred perimeters belong to one building. Ordinary work keeps its own retry clock.
+    private val infrastructureRetryAt = mutableMapOf<UUID, Long>()
     private val farmExpansionRetryAt = mutableMapOf<UUID, Long>()
     private val autonomyTurns = CivsCityTurns()
     private var nextMaintenanceAt = 0L
@@ -200,7 +201,7 @@ internal class CivsAutonomousDevelopment(
         deferredInitialPlans.clear()
         unpaidRecoveryCursors.clear()
         autonomousAccessChecked.clear()
-        infrastructureRebuildRetryAt.clear()
+        infrastructureRetryAt.clear()
         farmExpansionRetryAt.clear()
     }
 
@@ -324,7 +325,22 @@ internal class CivsAutonomousDevelopment(
         val city = (if (maintenanceDue) ordinaryTurn() ?: acceleratedTurn() else acceleratedTurn() ?: ordinaryTurn()) ?: return
         if (pulseInfrastructureRebuild(city)) return
         if (pulseFarmExpansion(city)) return
-        val capacity = if (storageCapacityPressure(city)) CivsAutonomy.capacityGoal(city, blueprints::maximumLevel) else null
+        val priority = storagePriority(city)
+        if (priority in CivsAutonomy.consumers && city.autonomy?.requestedWorkshop == null) {
+            runCatching { mutate(city.id) { current ->
+                val auto = current.autonomy
+                if (auto?.paused != false || auto.requestedWorkshop != null || current.construction != null ||
+                    !current.constructionQueue.isNullOrEmpty() || current.pendingDeletion != null ||
+                    current.buildings != city.buildings) current
+                else CivsRules.changed(current, current.copy(autonomy = auto.copy(requestedWorkshop = priority)))
+            } }.onSuccess { future -> future.whenCompleteSync(tasks) { saved, failure ->
+                if (failure != null) log("request workshop $priority", failure, city.id)
+                else if (saved?.autonomy?.requestedWorkshop == priority)
+                    CivsDiagnostics.event("autonomous_workshop_requested", "city" to city.id, "type" to priority)
+            } }.onFailure { log("request workshop $priority", it, city.id) }
+            return
+        }
+        val capacity = if (priority == BuildingType.WAREHOUSE) CivsAutonomy.capacityGoal(city, blueprints::maximumLevel) else null
         val ordinary = capacity ?: CivsAutonomy.nextGoal(city, blueprints::maximumLevel)
         val growthYield = failedGrowthYields[city.id]?.takeIf { capacity == null && it.matches(ordinary) }
         if (growthYield == null) failedGrowthYields.remove(city.id)
@@ -337,7 +353,8 @@ internal class CivsAutonomousDevelopment(
         // A refused extension may yield to unfinished work in the unchanged accepted layout.
         var infrastructure = capacity == null && layoutCheckDue && (CivsAutonomy.infrastructureDue(city, ordinary) ||
             adopted != null && growthYield != null && CivsAutonomy.infrastructureDue(city, null))
-        if (infrastructure && city.id in ordinaryTurnsOwed && ordinary?.ready == true &&
+        if (infrastructure && (city.id in ordinaryTurnsOwed || adopted?.deferredPerimeter != null && growthYield == null) &&
+            ordinary?.ready == true &&
             !searchFailures.blocked(city, ordinary, now(), ordinaryRecovery?.skipPrepared)) infrastructure = false
         if (!infrastructure && ordinary == null && adopted != null) { developmentFinished(city.id); return }
         var goal = if (infrastructure || ordinary == null) CivsAutonomy.goal(city, BuildingType.ROAD, 1, null) else requireNotNull(ordinary)
@@ -362,7 +379,9 @@ internal class CivsAutonomousDevelopment(
         // Legacy planless towns keep their ordinary one-goal search. New founding records its hall-sized quarter.
         val compactFounding = city.autonomy?.layoutHalfWidth == CivsSettlementGrowth.initialHalfWidth(city)
         val recoverPerimeter = infrastructure && adopted?.deferredPerimeter?.let { deferred ->
-            city.building(deferred.plotId)?.let { it.phase == BuildingPhase.ACTIVE && it.anchor == deferred.plotAnchor } == true
+            now() >= (infrastructureRetryAt[deferred.plotId] ?: 0L) && city.building(deferred.plotId)?.let {
+                it.phase == BuildingPhase.ACTIVE && it.anchor == deferred.plotAnchor
+            } == true
         } == true && now() >= (autonomyPlanRetryAt[city.id] ?: 0L)
         val extendPlan = recoverPerimeter ||
             ordinary != null && existing == null && !infrastructure && (adopted != null || compactFounding) &&
@@ -390,6 +409,7 @@ internal class CivsAutonomousDevelopment(
                     if (recoverPerimeter) {
                         val delay = if (rejection?.reason in setOf("world-busy", "chunks-unloaded", "stale-development"))
                             30_000L else 300_000L
+                        infrastructureRetryAt[requireNotNull(adopted?.deferredPerimeter).plotId] = now() + delay
                         autonomyLayoutChecked[city.id] = city.buildings.toList() to (now() + delay)
                         developmentFinished(city.id)
                         autonomyProgress.remove(city.id)
@@ -564,7 +584,7 @@ internal class CivsAutonomousDevelopment(
             runCatching { afterCityAvailable(city.id) {
                 val current = cities[city.id] ?: throw CivsRejection("no-city")
                 val latest = if (infrastructure) CivsAutonomy.goal(current, goal.type, 1, null)
-                    else (if (storageCapacityPressure(current)) CivsAutonomy.capacityGoal(current, blueprints::maximumLevel) else null)
+                    else (if (storagePriority(current) == BuildingType.WAREHOUSE) CivsAutonomy.capacityGoal(current, blueprints::maximumLevel) else null)
                         ?: CivsAutonomy.nextGoal(current, blueprints::maximumLevel)
                 rejectIf(infrastructure && (current.owner != city.owner ||
                     civsPlanBoardLayoutKey(current) != civsPlanBoardLayoutKey(city)), "stale-development")
@@ -612,7 +632,7 @@ internal class CivsAutonomousDevelopment(
         if (city.autonomy?.paused != false || !CivsAutoStorageMigration.ready(city) || city.pendingDeletion != null ||
             city.construction != null || city.constructionQueue.orEmpty().isNotEmpty() ||
             city.pendingControls.orEmpty().isNotEmpty() || CivsSettlementPlans.current(city) != plan ||
-            !CivsSettlementGrowth.covers(city, plan) || type !in CivsAutonomy.profile || type == BuildingType.TOWN_HALL ||
+            !CivsSettlementGrowth.covers(city, plan) || type !in CivsAutonomy.plotTypes || type == BuildingType.TOWN_HALL ||
             city.buildings.singleOrNull { it.type == BuildingType.TOWN_HALL } == null)
             return null
         val next = CivsAutonomy.nextGoal(city, blueprints::maximumLevel) ?: return null
@@ -770,8 +790,8 @@ internal class CivsAutonomousDevelopment(
     /** Optional small civic scenery follows the complete essential town and its paid infrastructure. */
     /** Replace one old fortification through the ordinary durable queue; failed pieces never starve growth. */
     private fun pulseInfrastructureRebuild(city: Settlement): Boolean {
-        infrastructureRebuildRetryAt.keys.retainAll(cities.values.flatMap { it.buildings }.mapTo(hashSetOf()) { it.id })
-        val available = city.buildings.filter { now() >= (infrastructureRebuildRetryAt[it.id] ?: 0L) }.mapTo(hashSetOf()) { it.id }
+        infrastructureRetryAt.keys.retainAll(cities.values.flatMap { it.buildings }.mapTo(hashSetOf()) { it.id })
+        val available = city.buildings.filter { now() >= (infrastructureRetryAt[it.id] ?: 0L) }.mapTo(hashSetOf()) { it.id }
         var building = city.buildings.filter { CivsInfrastructureRebuild.needsRefit(city, it) && it.id in available }
             .minWithOrNull(compareBy<CivBuilding> { if (it.type == BuildingType.GATE) 0 else 1 }
                 .thenBy { it.bounds.min.x }.thenBy { it.bounds.min.z }) ?: return false
@@ -801,10 +821,15 @@ internal class CivsAutonomousDevelopment(
                 developmentFinished(city.id)
                 if (closed) return
                 if (error != null) {
-                    infrastructureRebuildRetryAt[building.id] = now() + 300_000L
-                    autonomyFailed(city.id, CivsAutonomy.goal(city, building.type, building.level, building.id), error)
+                    infrastructureRetryAt[building.id] = now() + 300_000L
+                    val rejection = CivsDiagnostics.rejection(error)
+                    if (rejection?.reason in setOf("gate-refit-route-conflict", "gate-refit-unavailable")) {
+                        autonomyProgress.remove(city.id)
+                        CivsDiagnostics.event("autonomous_fortification_rebuild_deferred", "city" to city.id,
+                            "building" to building.id, "reason" to rejection?.reason)
+                    } else autonomyFailed(city.id, CivsAutonomy.goal(city, building.type, building.level, building.id), error)
                 } else {
-                    infrastructureRebuildRetryAt.remove(building.id)
+                    infrastructureRetryAt.remove(building.id)
                     autonomyProgress[city.id] = CivsAutonomyView("queued", building.type, building.level)
                     CivsDiagnostics.event("autonomous_fortification_rebuild_queued", "city" to city.id,
                         "building" to requireNotNull(design).blueprint.building.id, "type" to requireNotNull(design).blueprint.building.type,

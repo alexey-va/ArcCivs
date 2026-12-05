@@ -464,6 +464,31 @@ class CivsBuildingRequestsServiceTest : FunSpec({
         }
     }
 
+    for (replacedSource in listOf(false, true))
+    test("a queued automatic control move leaves a changed native container untouched, replacedSource=$replacedSource") {
+        serviceScenario { h ->
+            val queued = h.queuedUpgrade()
+            val source = CivPosition(11, 64, 0)
+            val target = requireNotNull(queued.design.building.control)
+            val old = queued.building.copy(control = source)
+            val city = queued.city.copy(autonomy = CivAutonomy(paused = true),
+                buildings = queued.city.buildings.map { if (it.id == old.id) old else it })
+            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(city))
+            val original = h.world.getBlockAt(source.x, source.y, source.z)
+            val marker = h.world.getBlockAt(target.x, target.y, target.z)
+            original.type = if (replacedSource) Material.CHEST else Material.BARREL
+            marker.type = if (replacedSource) Material.AIR else Material.BARREL
+            val changed = if (replacedSource) original else marker
+            val item = ItemStack(Material.DIAMOND, 7)
+            (changed.state as org.bukkit.block.Container).inventory.setItem(4, item)
+            h.start()
+            val failure = shouldThrow<CompletionException> { h.await(h.buildingRequests.activateBuilding(city, old)) }
+            CivsDiagnostics.rejection(failure)?.reason shouldBe if (replacedSource) "control-position-missing" else "autonomy-terrain"
+            h.saves shouldBe emptyList()
+            (changed.state as org.bukkit.block.Container).inventory.getItem(4) shouldBe item
+        }
+    }
+
     for (legacy in listOf(false, true)) test("a reloaded upgrade retries after a capture failure and a blocked second site legacy=$legacy") {
         serviceScenario { h ->
             val queued = h.queuedUpgrade(legacy)

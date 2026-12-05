@@ -14,6 +14,60 @@ class CivsAutoSuppliesTest : FunSpec({
     beforeEach { paper = MockBukkitTestRuntime.open() }
     afterEach { paper.close() }
 
+    test("local wheat feeds the public bread stock despite personal loaves, with or without a tavern") {
+        val base = supplyCity(BuildingType.BAKERY, "BREAD")
+        val hall = base.buildings.first()
+        val depot = base.buildings[1]
+        val bakery = base.buildings.last()
+        val tavern = physicalAutoFixture().buildings.single { it.type == BuildingType.FARM }.copy(type = BuildingType.TAVERN)
+        val workers = base.workers.map { worker -> if (worker.assignment == depot.id)
+            CivsEquipment.collectSupplies(worker, mapOf("BREAD" to 12L)) else worker.copy(hunger = 14) }
+        for (venue in listOf(tavern, hall)) {
+            val city = base.copy(buildings = if (venue == hall) base.buildings else base.buildings + tavern, workers = workers)
+            val stock = mapOf(depot.id to mapOf("WHEAT" to 3L))
+            fun snapshot(goods: Map<UUID, Map<String, Long>>) = supplyObservation(city, goods).copy(
+                requests = CivsLogistics.requests(city) { goods[it].orEmpty() })
+            fun orders(observed: CivSupplySnapshot) = CivsProductionOrders.allocate(
+                CivProductionSurvey(city, mapOf("WHEAT" to 3L), 1L, null), observed, emptyMap(), CivProductionBoard(), 1L)
+            val observed = snapshot(stock)
+            observed.requests.single { it.material == "BREAD" }.buildingId shouldBe venue.id
+            orders(observed).orders.getValue(workers.last().id).let { it.untilCycle - it.fromCycle } shouldBe 4L
+            CivsAutoSupplies.demands(city, null, CivsResidentFoods.BREAD_ONLY, observed)
+                .flatMap { it.required.keys } shouldBe emptyList()
+
+            val stocked = snapshot(stock + (venue.id to mapOf("BREAD" to CivsResidentFood.tavernStock(city))))
+            orders(stocked).orders.values.any { it.buildingId == bakery.id } shouldBe false
+            CivsAutoSupplies.demands(city, null, CivsResidentFoods.BREAD_ONLY, snapshot(emptyMap()))
+                .single { "BREAD" in it.required }.required["BREAD"] shouldBe 4L
+        }
+    }
+
+    test("an unstaffed bakery keeps hungry residents on the small emergency meal until a baker takes the job") {
+        val base = supplyCity(BuildingType.BAKERY, "BREAD")
+        val farm = physicalAutoFixture().buildings.single { it.type == BuildingType.FARM }
+        val tower = farm.copy(type = BuildingType.GUARD_TOWER)
+        val tavern = physicalAutoFixture().buildings.single { it.type == BuildingType.QUARRY }.copy(type = BuildingType.TAVERN)
+        val city = base.copy(buildings = base.buildings + listOf(tower, tavern), settings = CivSettlementSettings(garrisonSupplies = true),
+            workers = listOf(base.workers.first().copy(hunger = 14), base.workers.last().copy(assignment = tower.id)))
+        CivsVillageProvisions.tower(city)?.id shouldBe tower.id
+        for (town in listOf(city, city.copy(settings = null))) {
+            CivsAutoSupplies.demands(town, null, CivsResidentFoods.BREAD_ONLY, supplyObservation(town))
+                .single { "BREAD" in it.required } shouldBe CivAutoSupplyDemand(base.buildings.first().id, mapOf("BREAD" to 4L))
+        }
+    }
+
+    test("a staffed wheat farm supplies its baker between harvests while an unfed resident retains the small emergency meal") {
+        val base = supplyCity(BuildingType.BAKERY, "BREAD")
+        val farm = physicalAutoFixture().buildings.single { it.type == BuildingType.FARM }
+        val farmer = CivWorker(UUID.randomUUID(), "Farmer", farm.id, nextDeliveryAt = 1, hunger = 14)
+        val city = base.copy(buildings = base.buildings + farm, workers = base.workers + farmer)
+        fun grants(current: Settlement) = CivsAutoSupplies.demands(current, null, CivsResidentFoods.BREAD_ONLY, supplyObservation(current))
+        val local = grants(city)
+        local.none { it.buildingId == base.buildings.last().id && "WHEAT" in it.required } shouldBe true
+        local.single { "BREAD" in it.required }.required["BREAD"] shouldBe 4L
+        grants(city.copy(workers = base.workers)).single { it.buildingId == base.buildings.last().id }.required["WHEAT"] shouldBe 3L
+    }
+
     test("goods without an available courier cannot deadlock autonomous bootstrap") {
         val base = supplyCity(BuildingType.SMELTERY, "STONE")
         val city = base.copy(workers = base.workers.filterNot { it.assignment == base.buildings[1].id })
@@ -307,6 +361,22 @@ class CivsAutoSuppliesTest : FunSpec({
         val carried = city.copy(workers = city.workers.dropLast(1) + CivsEquipment.collectSupplies(worker, mapOf("COBBLESTONE" to 1L)))
         CivsAutoSupplies.demands(carried, null, CivsResidentFoods.BREAD_ONLY, supplyObservation(carried),
             selectedInputs = inputs) shouldBe emptyList()
+    }
+
+    test("one exact forester redirects four existing seed places and counts native spruce supplies") {
+        val base = supplyCity(BuildingType.FORESTER, "OAK_LOG")
+        val mill = base.buildings[2].copy(level = 3)
+        val forester = base.workers.last()
+        val city = base.copy(buildings = base.buildings.dropLast(1) + mill, workers = base.workers +
+            listOf(forester.copy(id = UUID(1, 21)), forester.copy(id = UUID(1, 22))))
+        val exact = CivProductionOrder(mill.id, "OAK_LOG", "SPRUCE_LOG", 0, 1, 12)
+        val selected = mapOf(forester.id to CivsForestry.orderedSaplings(city, forester, exact))
+        fun seeds(inputs: Map<UUID, Map<String, Long>>, stock: Map<UUID, Map<String, Long>> = emptyMap()) =
+            CivsAutoSupplies.demands(city, null, CivsResidentFoods.BREAD_ONLY, supplyObservation(city, stock), selectedInputs = inputs)
+                .filter { it.buildingId == mill.id }.flatMap { it.required.entries }.associate { it.toPair() }.filterKeys { it.endsWith("_SAPLING") }
+        seeds(emptyMap()) shouldBe mapOf("OAK_SAPLING" to 12L)
+        seeds(selected) shouldBe mapOf("OAK_SAPLING" to 8L, "SPRUCE_SAPLING" to 4L)
+        seeds(selected, mapOf(city.buildings[1].id to mapOf("SPRUCE_SAPLING" to 4L))) shouldBe mapOf("OAK_SAPLING" to 8L)
     }
 
     test("a one dirt construction row stocks a useful batch for subsequent rows") {

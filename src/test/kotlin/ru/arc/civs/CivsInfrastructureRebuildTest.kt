@@ -81,6 +81,39 @@ class CivsInfrastructureRebuildTest : FunSpec({
         }.reason shouldBe "gate-refit-route-conflict"
     }
 
+    test("a wall beside a quarry keeps its existing solid porch edge and leaves the paid approach open") {
+        val base = settlementPlanCity()
+        val hall = base.buildings.single().copy(level = 3)
+        val quarry = CivsSettlementPlans.at(settlementPlanTemplates().getValue(BuildingType.QUARRY).first,
+            CivPosition(11, 64, 21), 90, UUID(224, 40)).copy(phase = BuildingPhase.ACTIVE)
+        val bounds = CivBox(CivPosition(10, 64, 20), CivPosition(10, 70, 26))
+        val id = UUID(224, 41)
+        val wall = CivBuilding(id, BuildingType.WALL, 1, bounds.min, 0,
+            CivsInfrastructureRebuild.schematicId(BuildingType.WALL, 2, id), bounds, CivPosition(11, 65, 24),
+            BuildingPhase.ACTIVE)
+        val city = base.copy(style = "medievaloak", buildings = listOf(hall, quarry, wall))
+        val paid = (25 downTo 21).map { CivPosition(11, 65, it) }
+        val access = CivAutonomousAccess(routes = mapOf(quarry.id to paid))
+        val cells = (20..26).flatMap { z -> CivsInfrastructureRebuild.wallColumn(city.style, 2, 10, 64, z,
+            false, 10, 6).map { CivPlanBlock(it.position, "minecraft:air", it.after) } }
+        val source = CivPlacementPlan(id, city.id, city.worldId, wall.copy(phase = BuildingPhase.CONSTRUCTING),
+            cells, capturedSha256 = "a".repeat(64))
+        val edge = CivPosition(10, 65, 21)
+        CivsAutonomousGeometry.approach(quarry).contains(edge) shouldBe true
+        fun witnesses(routes: CivAutonomousAccess) = CivsInfrastructureRebuild.profileWitnesses(city, routes,
+            includePorches = false).filter { CivsAutonomousGeometry.horizontalContains(bounds, it) }
+        val proposal = CivsInfrastructureRebuild.proposal(city, source, witnesses(access))
+        CivsInfrastructureRebuild.stage(proposal.building) shouldBe 3
+        proposal.blocks.none { it.position in paid } shouldBe true
+        proposal.blocks.single { it.position == edge }.let { it.after shouldBe it.before }
+        val crossed = access.copy(routes = mapOf(quarry.id to listOf(edge, quarry.entrance)))
+        shouldThrow<CivsRejection> { CivsInfrastructureRebuild.proposal(city, source, witnesses(crossed)) }
+            .reason shouldBe "gate-refit-route-conflict"
+        val openPorch = source.copy(blocks = cells.map { if (it.position == edge) it.copy(after = "minecraft:air") else it })
+        shouldThrow<CivsRejection> { CivsInfrastructureRebuild.proposal(city, openPorch, witnesses(access)) }
+            .reason shouldBe "gate-refit-route-conflict"
+    }
+
     test("same level refits use the ordinary durable queue and stop repeating after completion") {
         MockBukkitTestRuntime.open().use {
             val (base, source) = legacyInfrastructureGate(7, false)

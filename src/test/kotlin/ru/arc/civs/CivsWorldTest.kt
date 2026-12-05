@@ -2783,6 +2783,63 @@ class CivsWarehouseRetainedContainersTest : FunSpec({
 })
 
 class CivsUpgradeStorageQueuedProposalTest : FunSpec({
+    for ((type, after) in listOf(BuildingType.HOUSE to "minecraft:oak_stairs[facing=south,half=top,shape=straight,waterlogged=false]",
+        BuildingType.WAREHOUSE to "minecraft:air"))
+    test("an occupied interior control can queue a $type upgrade before registration and exact evacuation") {
+        worldScenario { s ->
+            val source = CivPosition(1, 64, 0)
+            val marker = CivPosition(2, 64, 0)
+            val old = worldBuilding(worldBox(0, 2)).copy(type = type, level = if (type == BuildingType.HOUSE) 2 else 1,
+                phase = BuildingPhase.ACTIVE, control = source)
+            val city = worldCity(s.world.uid, old).copy(autonomy = CivAutonomy(), inventory = CivInventory(CivStorageMode.PHYSICAL))
+            s.cities += city
+            val next = old.copy(level = old.level + 1, phase = BuildingPhase.CONSTRUCTING, control = marker)
+            val cells = listOf(worldCell(0, 64, "minecraft:barrier"), worldCell(1, 64, after),
+                worldCell(2, 64, "minecraft:structure_void"))
+            val sourceBlock = s.world.getBlockAt(source.x, source.y, source.z).also { it.type = Material.BARREL }
+            val targetBlock = s.world.getBlockAt(marker.x, marker.y, marker.z).also { it.type = Material.AIR }
+            val item = ItemStack(Material.DIAMOND, 7)
+            (sourceBlock.state as Barrel).inventory.setItem(4, item)
+            val changing = CivPlanBlock(source, sourceBlock.blockData.asString, after)
+            val proposal = s.subject.captureSite(city.id, city.owner, city.worldId, next, cells, old)
+            s.scheduler.tick()
+            completed(proposal).blocks shouldBe listOf(changing)
+            fun capture(current: CivBuilding) = s.subject.capture(city.id, city.owner, city.worldId, next, cells, current,
+                constructionStorage = true, acceptedStorage = listOf(changing)).also { s.scheduler.tick() }
+            failureReason(capture(old)) shouldBe "container-not-empty"
+            targetBlock.type shouldBe Material.AIR
+            (sourceBlock.state as Barrel).inventory.getItem(4) shouldBe item
+
+            val moved = old.copy(control = marker)
+            targetBlock.type = Material.BARREL
+            s.cities[0] = city.copy(buildings = listOf(moved), inventory = city.inventory!!.copy(containers = listOf(source)))
+            val readyForEvacuation = completed(capture(moved))
+            readyForEvacuation.blocks shouldBe listOf(changing)
+            val write = s.subject.revalidate(readyForEvacuation, city.owner)
+            s.scheduler.tick()
+            failureReason(write) shouldBe "container-not-empty"
+            (sourceBlock.state as Barrel).inventory.getItem(4) shouldBe item
+        }
+    }
+
+    test("a different container at the recorded old control cannot be admitted as a moving barrel") {
+        worldScenario { s ->
+            val source = CivPosition(1, 64, 0)
+            val old = worldBuilding(worldBox(0, 2)).copy(type = BuildingType.WAREHOUSE, phase = BuildingPhase.ACTIVE, control = source)
+            val city = worldCity(s.world.uid, old).copy(autonomy = CivAutonomy(), inventory = CivInventory(CivStorageMode.PHYSICAL))
+            s.cities += city
+            val block = s.world.getBlockAt(source.x, source.y, source.z).also { it.type = Material.CHEST }
+            val item = ItemStack(Material.EMERALD, 5)
+            (block.state as Chest).blockInventory.setItem(3, item)
+            val next = old.copy(level = 2, phase = BuildingPhase.CONSTRUCTING, control = CivPosition(2, 64, 0))
+            val proposal = s.subject.captureSite(city.id, city.owner, city.worldId, next,
+                listOf(worldCell(0, 64, "minecraft:barrier"), worldCell(1, 64, "minecraft:air"), worldCell(2, 64, "minecraft:structure_void")), old)
+            s.scheduler.tick()
+            failureReason(proposal) shouldBe "container-not-empty"
+            (block.state as Chest).blockInventory.getItem(3) shouldBe item
+        }
+    }
+
     for (after in listOf("minecraft:air", "minecraft:barrel[facing=north,open=false]",
         "minecraft:chest[facing=east,type=single,waterlogged=false]"))
     test("an owned queued upgrade proposes $after without touching a filled changing source") {

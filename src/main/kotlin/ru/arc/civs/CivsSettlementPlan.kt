@@ -37,7 +37,7 @@ internal object CivsSettlementPlans {
     const val VERSION = 1
     internal const val HOUSING_PERIMETER = "housing-perimeter"
     internal const val CIVIC_PERIMETER = "civic-perimeter"
-    private val civicPerimeterTypes = CivsIndustry.processorTypes + BuildingType.UNIVERSITY + BuildingType.PLAN_BOARD
+    private val ordinaryParcelTypes = CivsAutonomy.plotTypes - setOf(BuildingType.TOWN_HALL, BuildingType.HOUSE)
     private val deferredPerimeterStages = setOf("no-dry-perimeter", "gate-junction", "infrastructure", HOUSING_PERIMETER, CIVIC_PERIMETER)
 
     internal fun protectsPaidApproach(stage: String?): Boolean = stage == HOUSING_PERIMETER || stage == CIVIC_PERIMETER
@@ -209,7 +209,7 @@ internal object CivsSettlementPlans {
         plan.deferredPerimeter?.let { deferred ->
             require(deferred.stage in deferredPerimeterStages && plan.plots.any {
                 it.building.id == deferred.plotId && it.building.anchor == deferred.plotAnchor && it.fortification == null &&
-                    (deferred.stage != CIVIC_PERIMETER || it.building.type in civicPerimeterTypes)
+                    (deferred.stage != CIVIC_PERIMETER || it.building.type in ordinaryParcelTypes)
             })
             require(deferred.crossing?.let { city.contains(it.x, it.z) } != false)
         }
@@ -586,7 +586,7 @@ internal object CivsSettlementPlans {
         val target = profile.lastOrNull() ?: return null
         val stage = when (target) {
             BuildingType.HOUSE -> HOUSING_PERIMETER
-            in civicPerimeterTypes -> CIVIC_PERIMETER
+            in ordinaryParcelTypes -> CIVIC_PERIMETER
             else -> return null
         }
         val prior = current(city) ?: return null
@@ -594,12 +594,14 @@ internal object CivsSettlementPlans {
         return stage.takeIf {
             city.autonomy?.paused == false && city.pendingDeletion == null &&
                 city.inventory?.mode == CivStorageMode.PHYSICAL && profile.dropLast(1) == ordinary.map { it.type } &&
-                (stage != CIVIC_PERIMETER || CivsAutonomy.nextGoal(city)?.let {
-                    it.type == target && it.targetLevel == 1 && it.buildingId == null
+                (stage != CIVIC_PERIMETER || CivsAutonomy.nextGoal(city)?.let { goal ->
+                    goal.targetLevel == 1 && goal.buildingId == null &&
+                        (target == goal.type || target in CivsAutonomy.laterGrowthTypes(city, goal.type))
                 } == true) &&
                 city.construction == null && city.constructionQueue.orEmpty().isEmpty() && city.pendingControls.orEmpty().isEmpty() &&
                 city.buildings.all { it.phase == BuildingPhase.ACTIVE && !it.schematicId.startsWith("civs/fortifications/v1/") } &&
-                prior.plots.none { it.fortification != null } &&
+                prior.perimeterEntrances == null && prior.completedPerimeters.isNullOrEmpty() &&
+                prior.plots.all { it.fortification == null && city.building(it.building.id) != null } &&
                 city.buildings.filter { it.type.isInfrastructure }.mapTo(hashSetOf()) { it.id } ==
                     retained.infrastructure.mapTo(hashSetOf()) { it.id } && fullyLoadedSurvey(city, surface)
         }
@@ -616,8 +618,6 @@ internal object CivsSettlementPlans {
             failure.values["frontage_candidates"] == "0" && failure.values["frontage_options"] == "0" &&
             failure.values["infill_candidates"] == "0" && failure.values["infill_options"] == "0" &&
             failure.values["samples"] == "" && failure.values["draft_samples"] == "" && civicObstruction(failure) &&
-            // The deferred forecast has no authority to replace a pinned ring or its history.
-            current(city)?.let { it.perimeterEntrances == null && it.completedPerimeters.isNullOrEmpty() } == true &&
             paidCivicStage(city, surface, retained, profile) == CIVIC_PERIMETER
 
     internal fun deferCivicParcel(city: Settlement, templates: Map<BuildingType, Pair<CivBuilding, CivBuilding>>,

@@ -377,6 +377,12 @@ internal class CivsResidentSupplies(
         }.onFailure { authority.log("issue testing construction supplies ${city.id}", it, city.id) }
     }
 
+    private fun autoWorkInputs(city: Settlement): Map<UUID, Map<String, Long>> = authority.upkeepRequirements(city) +
+        city.workers.mapNotNull { worker ->
+            val saplings = CivsForestry.orderedSaplings(city, worker, productionOrder(city, worker))
+            if (saplings.isEmpty()) null else worker.id to saplings
+        }.toMap()
+
     fun pulseAutoSupplies() {
         autoSupplies.retain(records.cities.values.filter { it.autonomy != null }.mapTo(hashSetOf(), Settlement::id))
         val city = autoSupplyTurns.next(records.cities, authority.now(), 1_000L) {
@@ -389,13 +395,13 @@ internal class CivsResidentSupplies(
             return
         }
         val need = runCatching { construction.supplyNeed(city) }.getOrNull()
-        val demand = autoSupplies.next(city, need, residentFoods, observation, supply.craftJobs(city.id), authority.upkeepRequirements(city)) ?: return
+        val demand = autoSupplies.next(city, need, residentFoods, observation, supply.craftJobs(city.id), autoWorkInputs(city)) ?: return
         // A cached shortage only nominates a grant. Fresh native evidence is required before reservation and at commit.
         if (autoSupplyObservation(city) == null) return
         runCatching { authority.inventoryMutation(city.id, { current ->
             val fresh = autoSupplyObservation(current) ?: throw CivsRejection("storage-observation-stale")
             rejectIf(demand !in CivsAutoSupplies.demands(current, construction.supplyNeed(current), residentFoods,
-                fresh, supply.craftJobs(current.id), authority.upkeepRequirements(current)), "stale-delivery")
+                fresh, supply.craftJobs(current.id), autoWorkInputs(current)), "stale-delivery")
             val nativeWorld = plugin.server.getWorld(current.worldId) ?: throw CivsRejection("world-unavailable")
             storage.prepareAutoSupply(current, demand) { point ->
                 world.canModify(current.owner, nativeWorld.getBlockAt(point.x, point.y, point.z))

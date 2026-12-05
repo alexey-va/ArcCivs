@@ -43,7 +43,8 @@ internal class CivsCitizenPlanning(
             worker.pendingStock == pending && actor.plan.token ==
                 CitizenToken(worker.assignment, worker.completedCycles, worker.nextDeliveryAt, null) &&
             city.buildings.any { CivsRules.isDepot(it) && it.entrance == actor.plan.storage }) return actor.plan
-        val outputPaused = workRuntime.outputFullPause(actor, city, worker) != null
+        val outputPaused = workRuntime.outputFullPause(actor, city, worker) != null &&
+            fullFarmWork(city, worker, actor.plan.type) == null
         val acceptedDetour = (actor.workDetour != null || actor.mealVisit != null || actor.tavernService != null ||
             actor.outputReturn != null || actor.foodSource != null || outputPaused) &&
             worker.assignment == actor.plan.token.assignmentId && worker.completedCycles == actor.plan.token.completedCycles
@@ -130,8 +131,9 @@ internal class CivsCitizenPlanning(
         val building = worker.assignment?.let(city::building)
         val actor = runtime.actors[worker.id]
         // A full output holder is a known pause, not a request for another mine/worksite search.
-        if (actor != null && workRuntime.outputFullPause(actor, city, worker) != null)
-            return base.copy(idleReason = "storage-full")
+        val outputPaused = actor != null && workRuntime.outputFullPause(actor, city, worker) != null
+        val farmWork = if (outputPaused) fullFarmWork(city, worker, base.type) else null
+        if (outputPaused && farmWork == null) return base.copy(idleReason = "storage-full")
         val nativeAuto = building?.let { CivsAutonomousWorksites.supports(city, it) } == true && base.autonomousWork != null
         val session = if (nativeAuto && actor != null) {
             val required = CivsResidents.workDuration(worker, base.workMillis)
@@ -201,7 +203,7 @@ internal class CivsCitizenPlanning(
         val admitted = if (base.idleReason == null && !productionReady(city, worker)) base.copy(idleReason = "waiting-inputs") else base
         val planned = if (CivsAutonomy.legacyStock(city) && admitted.type != BuildingType.FORESTER && !nativeAuto || admitted.courier != null ||
             admitted.type !in CivsWorksites.TYPES || admitted.idleReason != null) admitted else {
-            val work = workPlan(city, worker)
+            val work = farmWork ?: workPlan(city, worker)
             if (work == null) {
                 val reason = workIdleReason(city, worker)
                 if (nativeAuto && reason == "waiting-growth") base else base.copy(idleReason = reason)
@@ -216,4 +218,8 @@ internal class CivsCitizenPlanning(
             session.remainingMillis else CivsResidents.workDuration(worker, baseMillis),
             suppliesNeeded = !workInputsReady(city, worker))
     }
+
+    private fun fullFarmWork(city: Settlement, worker: CivWorker, type: BuildingType?): CivWorldWork? =
+        if (type == BuildingType.FARM && city.inventory?.mode == CivStorageMode.PHYSICAL)
+            workPlan(city, worker)?.takeIf { it.worksWithFullFarmStore } else null
 }

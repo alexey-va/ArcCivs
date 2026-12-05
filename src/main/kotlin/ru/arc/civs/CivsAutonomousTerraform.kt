@@ -210,7 +210,7 @@ internal object CivsAutonomousTerraform {
     }
 
     private fun unpaidTerrace(city: Settlement, building: CivBuilding): Boolean =
-        city.autonomy != null && building.type in CivsAutonomy.profile && building.type != BuildingType.TOWN_HALL &&
+        city.autonomy != null && building.type in CivsAutonomy.plotTypes && building.type != BuildingType.TOWN_HALL &&
             city.building(building.id) == null
 
     /** A median terrace minimises earthworks; nearby levels can avoid filling or ease the connection. */

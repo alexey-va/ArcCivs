@@ -1,0 +1,299 @@
+{
+  "version": 1,
+  "title": "ArcCivs physical farm surplus seed compost",
+  "assumptions": [
+    "Before implementation. Participants 1/1/1 mean one illustrative physical wheat farm, not player activity estimates.",
+    "Assumed 1/4/16 accepted actions in 0.25/1/4 active hours per day. Subject to actual surplus, suitable crops, arrival and successful receipt. Four seconds of base observed work per action; routing, discoveries, and crop stage availability bound realized frequency.",
+    "A successful receipt costs 16 real plain wheat seeds above the corresponding sowing reserve and gives one extra crop stage. It never gives bone meal or pays currency. Ordinary watering and bone meal keep their existing behavior.",
+    "Farm bags keep their established field-size sowing reserve. Native holdings retain at least a full field of seeds or the existing local logistics minimum, whichever is greater. Bag and native balances are distinct physical sources.",
+    "The opening evidence supplied by operations is 110/172 carried seeds and 1472/1088 native seeds in Auto4/Auto5, with 25/27 barrel slots occupied. These are point-in-time stocks, not weekly inflow.",
+    "No player XP or currency API, price, seed grant, or SELL-to-contract policy changes. A working crop cycle may indirectly change wheat, resident input, courier and trade activity. No exchange rate or production throughput is inferred."
+  ],
+  "participants": [
+    1,
+    1,
+    1
+  ],
+  "currencies": {
+    "vault": {
+      "minor_per_unit": 100,
+      "flows": [
+        {
+          "id": "direct_vault",
+          "kind": "mint",
+          "source": "ArcCivs physical farm crop-care receipt",
+          "basis": "One actual additional crop stage from a committed compost action",
+          "before": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "0",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          },
+          "after": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "0",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          }
+        }
+      ]
+    },
+    "tokens": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "direct_tokens",
+          "kind": "mint",
+          "source": "ArcCivs physical farm crop-care receipt",
+          "basis": "One actual additional crop stage from a committed compost action",
+          "before": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "0",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          },
+          "after": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "0",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          }
+        }
+      ]
+    },
+    "player_xp": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "direct_player_xp",
+          "kind": "mint",
+          "source": "ArcCivs physical farm crop-care receipt",
+          "basis": "One actual additional crop stage from a committed compost action",
+          "before": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "0",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          },
+          "after": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "0",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          }
+        }
+      ]
+    },
+    "emerald": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "direct_physical_emerald",
+          "kind": "mint",
+          "source": "ArcCivs physical farm crop-care receipt",
+          "basis": "One actual additional crop stage from a committed compost action",
+          "before": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "0",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          },
+          "after": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "0",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          }
+        }
+      ]
+    },
+    "elite_mob_crystals": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "direct_elite_mob_crystals",
+          "kind": "mint",
+          "source": "ArcCivs physical farm crop-care receipt",
+          "basis": "One actual additional crop stage from a committed compost action",
+          "before": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "0",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          },
+          "after": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "0",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          }
+        }
+      ]
+    },
+    "wheat_seeds": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "surplus_seeds_composted",
+          "kind": "burn",
+          "source": "ArcCivs physical farm crop-care receipt",
+          "basis": "One actual additional crop stage from a committed compost action",
+          "before": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "0",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          },
+          "after": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "16",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          }
+        }
+      ]
+    },
+    "bone_meal": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "bone_meal_produced",
+          "kind": "mint",
+          "source": "ArcCivs physical farm crop-care receipt",
+          "basis": "One actual additional crop stage from a committed compost action",
+          "before": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "0",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          },
+          "after": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "0",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          }
+        }
+      ]
+    },
+    "crop_stages": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "extra_crop_stages",
+          "kind": "item",
+          "source": "ArcCivs physical farm crop-care receipt",
+          "basis": "One actual additional crop stage from a committed compost action",
+          "before": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "0",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          },
+          "after": {
+            "enabled": true,
+            "amount_per_event": {
+              "value": "1",
+              "unit": "major"
+            },
+            "events_per_player_day": [
+              1,
+              4,
+              16
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -621,11 +621,7 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
     val evacuated = snapshot.retained.values.filter { it.carrying && it.cargo.redistribution }
         .mapTo(hashSetOf()) { it.cargo.sourceBuildingId }
     val requests = snapshot.workRequests(crafts.requests)
-    val missingWorkTools = requests.values.filter { request ->
-        val target = stores[request.buildingId] ?: return@filter false
-        !request.construction && request.needed > request.inTransit && target.type in CivsWorksites.TYPES &&
-            target.type?.let(CivsResidents::tool) == request.material && (target.stock[request.material] ?: 0L) == 0L
-    }.mapTo(hashSetOf()) { it.buildingId to it.material }
+    val missingWorkTools = requests.values.filter(snapshot::missingWorkTool).mapTo(hashSetOf()) { it.buildingId to it.material }
     val demand = requests.mapValues { (_, value) -> (value.needed - value.inTransit).coerceAtLeast(0) }.toMutableMap()
     val seen = requests.filterValues { it.needed > it.inTransit }.keys.toMutableSet()
     val served = hashSetOf<CivSupplyTask>()

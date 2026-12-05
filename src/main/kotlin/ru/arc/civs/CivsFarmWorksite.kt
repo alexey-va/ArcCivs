@@ -5,6 +5,10 @@ import org.bukkit.World
 import org.bukkit.block.Block
 import org.bukkit.block.data.Ageable
 
+internal val CivWorldWork.seedCompost: Boolean get() = status == "fertilizing" && "WHEAT_SEEDS" in inputs
+internal val CivWorldWork.worksWithFullFarmStore: Boolean get() = !autonomousVisual &&
+    (cropCare || status == "working-field" && (outputs["WHEAT"] ?: 0L) > 0L)
+
 /** Retained knowledge and native action selection for one worker's authored field. */
 internal class CivsFarmWorksite(val building: CivBuilding) {
     val plots = CivsWorksiteLayouts.field(building)
@@ -21,11 +25,12 @@ internal class CivsFarmWorksite(val building: CivBuilding) {
     private val ripe = linkedSetOf<CivPosition>()
     // The value records whether this unplanted plot is already farmland.
     private val unplanted = linkedMapOf<CivPosition, Boolean>()
-    private val immature = linkedSetOf<CivPosition>()
+    private val careable = linkedSetOf<CivPosition>()
+    private val immature = linkedMapOf<CivPosition, Boolean>()
     private val dirty = linkedSetOf<CivPosition>()
     val harvest: Set<CivPosition> get() = ripe
     val field: Set<CivPosition> get() = unplanted.keys
-    val care: Set<CivPosition> get() = immature
+    val care: Set<CivPosition> get() = careable
 
     data class Attempt(val finish: ((CivWorkAction) -> CivWorldWork)?, val pending: Boolean)
     sealed interface Selection {
@@ -44,6 +49,8 @@ internal class CivsFarmWorksite(val building: CivBuilding) {
     fun needsExpansionRefresh(): Boolean = addedColumns.isNotEmpty() &&
         (examined < plots.size || dirty.any { it in addedColumns })
 
+    fun needsCompostRefresh(): Boolean = examined < plots.size || dirty.isNotEmpty()
+
     /** The caller admits every column against the pulse shared with the other worksite types. */
     fun refresh(world: World, autonomous: Boolean, available: () -> Map<String, Long>, maximumColumns: Int,
         admitColumn: () -> Boolean, read: (CivPosition) -> Block?) {
@@ -57,17 +64,41 @@ internal class CivsFarmWorksite(val building: CivBuilding) {
                 next = (next + 1) % plots.size
                 examined = minOf(examined + 1, plots.size)
             }
-            ripe.remove(point); unplanted.remove(point); immature.remove(point)
+            ripe.remove(point); unplanted.remove(point); careable.remove(point); immature.remove(point)
             val soil = read(point) ?: return@repeat
             val top = read(point.copy(y = point.y + 1)) ?: return@repeat
             if (soil.type !in SOILS || top.type != crop && !top.type.isAir && top.type !in WEEDS) return@repeat
             if (soil.type == Material.FARMLAND && top.type == crop) {
                 val age = top.blockData as? Ageable ?: return@repeat
                 if (age.age == age.maximumAge) ripe += point
-                else if (cropCareChanges(world, top, soil, age,
-                        autonomous || (supplies["BONE_MEAL"] ?: 0) > 0).isNotEmpty()) immature += point
+                else {
+                    // A dry plot must have room for both the ordinary watering stage and the extra stage.
+                    immature[point] = age.age + 2 <= age.maximumAge
+                    if (cropCareChanges(world, top, soil, age,
+                            autonomous || (supplies["BONE_MEAL"] ?: 0) > 0).isNotEmpty()) careable += point
+                }
             } else if (top.type != crop) unplanted[point] = soil.type == Material.FARMLAND
         }
+    }
+
+    fun compost(world: World, pending: CivPosition?, claimed: (CivPosition) -> Boolean,
+        read: (CivPosition, Boolean) -> Block?, admit: (CivPosition) -> Attempt): Selection? {
+        if (immature.isEmpty()) return null
+        val irrigation = CivsWorksiteLayouts.irrigation(building)
+        val water = irrigation.filter { read(it, false)?.type == Material.WATER }
+        val expanded = building.farmFieldVersion == CivsFarmFields.VERSION
+        if (!expanded && water.size != irrigation.size) return null
+        val pendingSoil = pending?.let { it.copy(y = it.y - 1) }
+        val raining = world.hasStorm()
+        val candidates = (listOfNotNull(pendingSoil?.takeIf { it in immature }).asSequence() +
+            immature.keys.asSequence().filter { it != pendingSoil })
+            .filter { (raining || immature.getValue(it)) && !claimed(it) }
+        for (ground in candidates.take(16)) {
+            if (expanded && water.none { CivsFarmFields.hydrates(it, ground) }) continue
+            val focus = ground.copy(y = ground.y + 1)
+            careCrop(world, focus, emptyMap(), autonomous = false, read, admit, compost = true)?.let { return it }
+        }
+        return null
     }
 
     /** Read/claim/admission keep their existing owners; drops are captured only after the shared stance admission succeeds. */
@@ -145,7 +176,7 @@ internal class CivsFarmWorksite(val building: CivBuilding) {
             // Visit the next authored plot instead of repeatedly boosting the plant we just left.
             val after = plots.indexOfFirst { it == lastFocus || it.copy(y = it.y + 1) == lastFocus } + 1
             val care = plots.indices.map { plots[(after + it) % plots.size] }
-                .filter { it in immature && watered(it) }
+                .filter { it in careable && watered(it) }
                 .sortedBy { if (pending == it || pending == it.copy(y = it.y + 1)) 0 else 1 }
             yieldAll(ground.asSequence().filter { it != firstAdded })
             yieldAll(care)
@@ -155,7 +186,7 @@ internal class CivsFarmWorksite(val building: CivBuilding) {
             if (claimed(soilPoint)) continue
             if (checked++ == 16) return need(CivWorkNeed("searching-work"))
             val wasHarvest = soilPoint in ripe
-            ripe.remove(soilPoint); unplanted.remove(soilPoint); immature.remove(soilPoint)
+            ripe.remove(soilPoint); unplanted.remove(soilPoint); careable.remove(soilPoint)
             val soil = read(soilPoint, false) ?: continue
             val top = read(soilPoint.copy(y = soilPoint.y + 1), false) ?: continue
             if (soil.type !in SOILS || top.type != crop && !top.type.isAir && top.type !in WEEDS) continue
@@ -165,7 +196,7 @@ internal class CivsFarmWorksite(val building: CivBuilding) {
                     if (harvestOnly || wasHarvest) continue
                     val care = careCrop(world, position(top), supplies, autonomous, read, admit)
                     if (care != null) {
-                        immature += soilPoint
+                        careable += soilPoint
                         return care
                     }
                     continue
@@ -208,21 +239,38 @@ internal class CivsFarmWorksite(val building: CivBuilding) {
     }
 
     private fun careCrop(world: World, focus: CivPosition, available: Map<String, Long>, autonomous: Boolean,
-        read: (CivPosition, Boolean) -> Block?, admit: (CivPosition) -> Attempt): Selection? {
+        read: (CivPosition, Boolean) -> Block?, admit: (CivPosition) -> Attempt, compost: Boolean = false): Selection? {
         val crop = read(focus, false) ?: return null
         val soil = read(focus.copy(y = focus.y - 1), false) ?: return null
         val age = crop.blockData as? Ageable ?: return null
         if (soil.type != Material.FARMLAND || crop.type != cropAndSeed(building).first || age.age == age.maximumAge) return null
-        val fertilizing = autonomous || (available["BONE_MEAL"] ?: 0) > 0
-        val changes = cropCareChanges(world, crop, soil, age, fertilizing)
+        val fertilizing = compost || autonomous || (available["BONE_MEAL"] ?: 0) > 0
+        val changes = cropCareChanges(world, crop, soil, age, fertilizing, compost)
         if (changes.isEmpty()) return null
         val attempt = admit(focus)
         val finish = attempt.finish ?: return if (attempt.pending) Selection.Pending else null
-        return Selection.Ready(finish(CivWorkAction(changes, if (fertilizing && !autonomous) mapOf("BONE_MEAL" to 1L) else emptyMap(),
+        val inputs = when {
+            compost -> COMPOST_INPUTS
+            fertilizing && !autonomous -> mapOf("BONE_MEAL" to 1L)
+            else -> emptyMap()
+        }
+        return Selection.Ready(finish(CivWorkAction(changes, inputs,
             status = if (fertilizing) "fertilizing" else "watering", duration = 4_000, focus = focus)))
     }
 
     companion object {
+        private const val COMPOST_SEEDS = 16L
+        val COMPOST_INPUTS = mapOf("WHEAT_SEEDS" to COMPOST_SEEDS)
+
+        fun bagCanCompost(city: Settlement, worker: CivWorker): Boolean =
+            CivsEquipment.usableCount(worker, "WHEAT_SEEDS") >= sowingReserve(city, worker) + COMPOST_SEEDS
+
+        fun nativeCompostMinimum(city: Settlement, worker: CivWorker, building: CivBuilding): Long =
+            maxOf(sowingReserve(city, worker), CivsLogistics.desiredStock(city, building)["WHEAT_SEEDS"] ?: 0L) + COMPOST_SEEDS
+
+        private fun sowingReserve(city: Settlement, worker: CivWorker): Long =
+            CivsLogistics.workerWorkReserve(city, worker).getValue("WHEAT_SEEDS")
+
         fun cropAndSeed(building: CivBuilding): Pair<Material, String> = when (CivsProduction.material(building)) {
             "CARROT" -> Material.CARROTS to "CARROT"
             "POTATO" -> Material.POTATOES to "POTATO"
@@ -236,13 +284,17 @@ internal class CivsFarmWorksite(val building: CivBuilding) {
             return body.filter { it.type in WEEDS }.map { change(it, "minecraft:air") }
         }
 
-        private fun cropCareChanges(world: World, crop: Block, soil: Block, age: Ageable, fertilizing: Boolean): List<CivPlanBlock> = buildList {
+        fun cropCareChanges(world: World, crop: Block, soil: Block, age: Ageable, fertilizing: Boolean,
+            compost: Boolean = false): List<CivPlanBlock> = buildList {
             val rainExposed = world.hasStorm() && world.getHighestBlockYAt(crop.x, crop.z) <= crop.y
+            // Compost pays for one stage beyond ordinary watering, and is only spent if that stage fits.
+            val stages = if (compost && !rainExposed) 2 else 1
+            if (compost && age.age + stages > age.maximumAge) return@buildList
             if (!rainExposed && soil.blockData.asString != "minecraft:farmland[moisture=7]")
                 add(change(soil, "minecraft:farmland[moisture=7]"))
             // Exposed rain needs no watering; accepted fertilizer still advances exactly one immature stage.
             if (!rainExposed || fertilizing)
-                add(change(crop, (age.clone() as Ageable).also { it.age++ }.asString))
+                add(change(crop, (age.clone() as Ageable).also { it.age += stages }.asString))
         }
 
         private fun drops(block: Block, worker: CivWorker): Map<String, Long> = block.getDrops(

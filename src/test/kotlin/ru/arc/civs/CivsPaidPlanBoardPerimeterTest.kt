@@ -6,8 +6,8 @@ import io.kotest.matchers.shouldBe
 import java.util.UUID
 
 class CivsPaidPlanBoardPerimeterTest : FunSpec({
-    test("a buildable noticeboard defers an obstructed perimeter while retaining a paid gate and roads") {
-        val type = BuildingType.PLAN_BOARD
+    for (type in listOf(BuildingType.PLAN_BOARD, BuildingType.TAVERN, BuildingType.FORESTER, BuildingType.BAKERY))
+    test("a buildable $type defers an obstructed perimeter while retaining a paid gate and roads") {
         val seed = settlementPlanCity()
         val hall = seed.buildings.single().copy(level = 2)
         val base = seed.copy(style = "nordic", radius = 56, buildings = listOf(hall), autonomy = CivAutonomy(layoutHalfWidth = 32))
@@ -18,7 +18,7 @@ class CivsPaidPlanBoardPerimeterTest : FunSpec({
                 bounds = CivBox(relative(authored.bounds.min), relative(authored.bounds.max)),
                 entrance = relative(authored.entrance), control = relative(requireNotNull(authored.control)))
         }
-        val templates = settlementPlanTemplates() + (type to (board to board))
+        val templates = settlementPlanTemplates(CivsAutonomy.plotTypes) + (BuildingType.PLAN_BOARD to (board to board))
         val frame = CivsSettlementLayout.frame(base)
         val gate = CivsSettlementLayout.infrastructure(base, frame, flat, emptyList()).pieces.first { it.type == BuildingType.GATE }
         val gateBuilding = CivsInfrastructure.building(gate)
@@ -28,7 +28,9 @@ class CivsPaidPlanBoardPerimeterTest : FunSpec({
         val warehouse = parcel(BuildingType.WAREHOUSE, 21, -2, CivPosition(20, 65, 0)).copy(rotation = 90)
         val actual = listOf(hall, parcel(BuildingType.BUILDER_HUT, -23, -10), parcel(BuildingType.FORESTER, -44, 6),
             parcel(BuildingType.QUARRY, 42, 6), parcel(BuildingType.FARM, 0, 42), warehouse,
-            parcel(BuildingType.HOUSE, -22, 10).copy(level = 2))
+            parcel(BuildingType.HOUSE, -22, 10).copy(level = 2)).filterNot { it.type == type } +
+            if (type == BuildingType.TAVERN) listOf(CivsSettlementPlans.at(board, CivPosition(12, 64, -16), 0,
+                UUID(801, 99)).copy(phase = BuildingPhase.ACTIVE)) else emptyList()
         val warehouseRoad = (0..20).map { x -> CivPosition(x, 65, 0) }
         val prior = CivSettlementPlan(CivsSettlementPlans.VERSION, 1, frame.halfWidth,
             actual.map { CivSettlementPlot(it.copy(phase = BuildingPhase.SITE), it.bounds) },
@@ -36,7 +38,8 @@ class CivsPaidPlanBoardPerimeterTest : FunSpec({
             frame.gates.map { it.passage }, frame.gates.map { it.side })
         val city = base.copy(buildings = actual + gateBuilding.copy(phase = BuildingPhase.ACTIVE),
             inventory = CivInventory(CivStorageMode.PHYSICAL),
-            autonomy = requireNotNull(base.autonomy).copy(plan = prior))
+            autonomy = requireNotNull(base.autonomy).copy(plan = prior,
+                requestedWorkshop = type.takeIf { it == BuildingType.BAKERY }))
         val gateReceipt = CivPlacementPlan(gate.id, city.id, city.worldId, gateBuilding,
             gate.blocks.map { CivPlanBlock(it.position, "minecraft:air", it.after) }, "a".repeat(64))
         val roadReceipts = prior.routes.map { (id, route) ->
@@ -72,7 +75,7 @@ class CivsPaidPlanBoardPerimeterTest : FunSpec({
         CivsSettlementPlans.validate(city, grown)
         val plot = grown.plots.single { city.building(it.building.id) == null }
         plot.building.type shouldBe type
-        plot.building.schematicId shouldBe CivsPlanBoardBlueprint.SCHEMATIC_ID
+        plot.building.schematicId shouldBe templates.getValue(type).first.schematicId
         grown.deferredPerimeter shouldBe CivDeferredPerimeter(CivsSettlementPlans.CIVIC_PERIMETER, plot.building.id, plot.building.anchor)
         grown.gates shouldBe prior.gates
         grown.walls shouldBe prior.walls
@@ -95,8 +98,12 @@ class CivsPaidPlanBoardPerimeterTest : FunSpec({
         materialized.route shouldBe route
         materialized.blocks.none { civsTerrainKey(it.position.x, it.position.z) in paidRoadColumns } shouldBe true
         materialized.blocks.none { gate.bounds.contains(it.position.x, it.position.y, it.position.z) } shouldBe true
-        shouldThrow<CivsRejection> {
-            CivsSettlementPlans.prepareGrowth(city, templates, surface, access.copy(infrastructure = emptyList()), profile)
-        }.reason shouldBe "autonomy-layout-obstructed"
+        val missingGate = access.copy(infrastructure = emptyList())
+        CivsSettlementPlans.deferCivicParcel(city, templates, surface, missingGate, profile, refusal) shouldBe null
+        val rejected = shouldThrow<CivsRejection> {
+            CivsSettlementPlans.prepareGrowth(city, templates, surface, missingGate, profile)
+        }
+        // The exterior forester loses its approach before the full perimeter check.
+        rejected.reason shouldBe if (type == BuildingType.FORESTER) "autonomy-no-path" else "autonomy-layout-obstructed"
     }
 })

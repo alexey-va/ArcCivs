@@ -146,6 +146,57 @@ class CivsAutonomyTest : FunSpec({
         CivsAutonomy.nextGoal(capped) shouldBe upgrade
     }
 
+    test("full grain and stone producers grow paying customers before adding warehouse space") {
+        val buildings = listOf(BuildingType.TOWN_HALL, BuildingType.BUILDER_HUT, BuildingType.FORESTER,
+            BuildingType.QUARRY, BuildingType.FARM, BuildingType.HOUSE, BuildingType.WAREHOUSE).map { type ->
+            autonomyBuilding(type, if (type == BuildingType.TOWN_HALL) 2 else 1, BuildingPhase.ACTIVE)
+        }
+        val city = CivsRules.validate(autonomyCity().copy(stock = Stock(), inventory = CivInventory(CivStorageMode.PHYSICAL), buildings = buildings))
+        fun observe(type: BuildingType, stock: Map<String, Long>, outputRoom: Int): CivSupplySnapshot {
+            val producer = buildings.single { it.type == type }
+            val store = CivSupplyStore(producer.id, producer.entrance, requireNotNull(producer.control),
+                stock, emptyMap(), CivsProduction.material(producer), CivSupplyCapacity(outputRoom + 2, emptyMap(),
+                    outputEmptySlots = outputRoom), type)
+            return CivSupplySnapshot(city.id, Unit, mapOf(store.id to store), emptyList(), emptyList(), emptyList(),
+                emptyMap(), emptyMap())
+        }
+        val farm = observe(BuildingType.FARM, mapOf("WHEAT_SEEDS" to 1472L, "WHEAT" to 54L), 0)
+        val mine = observe(BuildingType.QUARRY, mapOf("COBBLESTONE" to 1408L), 0)
+        CivsAutonomy.missingConsumer(city, observe(BuildingType.FARM, mapOf("WHEAT_SEEDS" to 1472L), 0)) shouldBe null
+        CivsAutonomy.missingConsumer(city, observe(BuildingType.FARM, mapOf("WHEAT" to 54L), 1)) shouldBe null
+        CivsAutonomy.missingConsumer(city.copy(autonomy = CivAutonomy(paused = true)), farm) shouldBe null
+        CivsAutonomy.missingConsumer(city.copy(constructionQueue = listOf(buildings.last().id)), farm) shouldBe null
+        val reserved = farm.copy(stores = farm.stores.mapValues { (_, store) -> store.copy(
+            stock = mapOf("WHEAT" to 10L), desiredStock = mapOf("WHEAT" to 4L), bufferedStock = mapOf("WHEAT" to 4L)) })
+        CivsAutonomy.missingConsumer(city, reserved) shouldBe null
+        CivsAutonomy.missingConsumer(city, farm) shouldBe BuildingType.BAKERY
+        CivsAutonomy.missingConsumer(city, observe(BuildingType.FORESTER, mapOf("BIRCH_LOG" to 64L), 0)) shouldBe BuildingType.SAWMILL
+        CivsAutonomy.missingConsumer(city, observe(BuildingType.QUARRY, mapOf("STONE" to 64L), 0)) shouldBe BuildingType.STONEMASON
+        val requested = CivsRules.changed(city, city.copy(autonomy = city.autonomy!!.copy(requestedWorkshop = BuildingType.BAKERY)))
+        val directory = java.nio.file.Files.createTempDirectory("civs-workshop")
+        try {
+            val store = CivsStore(directory, Runnable::run)
+            store.save(city).join()
+            CivsStore(directory, Runnable::run).load().join().single().autonomy?.requestedWorkshop shouldBe null
+            store.save(requested).join()
+            CivsStore(directory, Runnable::run).load().join().single() shouldBe requested
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+        CivsAutonomy.nextGoal(requested)?.type shouldBe BuildingType.BAKERY
+        CivsSettlementGrowth.profile(civsPlanBoardCapture(requested)).last() shouldBe BuildingType.BAKERY
+        CivsAutonomy.capacityGoal(requested) { 3 } shouldBe null
+        CivsAutonomy.infrastructureDue(requested, CivsAutonomy.nextGoal(requested)) shouldBe false
+        CivsAutonomy.missingConsumer(requested, mine) shouldBe null
+        val bakery = autonomyBuilding(BuildingType.BAKERY, phase = BuildingPhase.ACTIVE)
+        val served = city.copy(buildings = buildings + bakery)
+        CivsAutonomy.missingConsumer(served, farm) shouldBe null
+        CivsAutonomy.missingConsumer(served, mine) shouldBe BuildingType.CRUSHER
+        val stone = served.copy(autonomy = city.autonomy.copy(requestedWorkshop = BuildingType.CRUSHER))
+        CivsAutonomy.nextGoal(stone)?.type shouldBe BuildingType.UNIVERSITY
+        CivsAutonomy.nextGoal(stone.copy(research = CivResearchState(setOf(CivResearchId.MATERIALS))))?.type shouldBe BuildingType.CRUSHER
+    }
+
     test("physical capacity pressure can select the next supported existing warehouse upgrade") {
         val warehouse = autonomyBuilding(BuildingType.WAREHOUSE, level = 2, phase = BuildingPhase.ACTIVE)
         val hall = autonomyBuilding(BuildingType.TOWN_HALL, level = 3, phase = BuildingPhase.ACTIVE)

@@ -48,7 +48,7 @@ internal class CivsAutonomousPlacement(
         captureVolume: Boolean = false, initialPlan: CivSettlementPlan? = null,
         skipPrepared: Int = 0): CompletableFuture<CivAutonomousDesign> {
         if (skipPrepared !in 0..MAXIMUM_OPTIONS || skipPrepared > 0 && initialPlan == null ||
-            initialPlan != null && (!captureVolume || type !in CivsAutonomy.profile || type == BuildingType.TOWN_HALL || level != 1 ||
+            initialPlan != null && (!captureVolume || type !in CivsAutonomy.plotTypes || type == BuildingType.TOWN_HALL || level != 1 ||
             CivsSettlementPlans.current(city) != initialPlan || !CivsSettlementGrowth.covers(city, initialPlan) ||
             city.building(buildingId) != null || CivsSettlementPlans.next(city, type)?.building?.id != buildingId ||
             CivsAutonomy.nextGoal(city, blueprints::maximumLevel)?.let {
@@ -75,11 +75,10 @@ internal class CivsAutonomousPlacement(
     fun rebuildInfrastructure(city: Settlement, source: CivPlacementPlan, plans: List<CivPlacementPlan>,
         survivor: CivBuilding? = null): CompletableFuture<CivAutonomousDesign> =
         blueprints.recover(source).thenComposeAsync({
-            val access = CivAutonomousAccess.from(city, plans)
             val box = source.building.bounds
             val routes = if (survivor != null) CivsInfrastructureRebuild.witnesses(city, plans)
-                else (access.routes.values.flatten() + city.buildings.flatMap(CivsAutonomousGeometry::approach) +
-                    city.buildings.filter { it.type == BuildingType.ROAD }.flatMap { it.transit.orEmpty() })
+                else CivsInfrastructureRebuild.profileWitnesses(city, CivAutonomousAccess.from(city, plans),
+                    includePorches = source.building.type != BuildingType.WALL)
             val witnesses = routes.filter { it.x in box.min.x..box.max.x && it.z in box.min.z..box.max.z }.distinct()
             val proposal = CivsInfrastructureRebuild.proposal(city, source, witnesses, survivor)
             val piece = CivSettlementPiece(proposal.building.id, proposal.building.type, box, proposal.building.entrance,
@@ -137,7 +136,7 @@ internal class CivsAutonomousPlacement(
             }
             val seed = unpaidSite?.blueprint?.building?.copy(phase = BuildingPhase.SITE)
             val seedRoute = unpaidSite?.terrain?.route?.toList()
-            if (seed != null && (seed.type !in CivsAutonomy.profile || seed.type == BuildingType.TOWN_HALL ||
+            if (seed != null && (seed.type !in CivsAutonomy.plotTypes || seed.type == BuildingType.TOWN_HALL ||
                 seed.level != 1 || city.building(seed.id) != null || CivsSettlementPlans.next(city, seed.type)?.building?.id != seed.id ||
                 CivsAutonomy.nextGoal(city, blueprints::maximumLevel)?.let {
                     it.type == seed.type && it.targetLevel == 1 && it.buildingId == null
@@ -156,7 +155,10 @@ internal class CivsAutonomousPlacement(
             val surveyCity = if (seed == null) city else city.copy(buildings = city.buildings + seed,
                 autonomy = requireNotNull(city.autonomy).copy(plan = sameSlotPlan, layoutHalfWidth = requireNotNull(oldPlan).halfWidth))
             val hall = city.buildings.first { it.type == BuildingType.TOWN_HALL }
-            val templates = CivsAutonomy.profile.associateWith { type ->
+            val profile = if (seed == null) CivsSettlementGrowth.profile(city) else requireNotNull(oldPlan).plots
+                .filter { !it.building.type.isInfrastructure && it.building.type != BuildingType.DECORATION }
+                .map { it.building.type }
+            val templates = (profile + laterGrowth).distinct().associateWith { type ->
                 val entry = seed?.takeIf { type == it.type }?.schematicId?.takeIf { it.startsWith("civs/v2/") }
                     ?: blueprints.autonomousSource(city.style, type)
                 planTemplate(city, type, entry)
@@ -191,9 +193,6 @@ internal class CivsAutonomousPlacement(
                 val access = if (seed == null) retained else retained.copy(
                     routes = retained.routes + (seed.id to requireNotNull(seedRoute)), reservedFortificationPorts = emptyList())
                 // Replacing one declined reservation preserves its existing forecast and sibling plots.
-                val profile = if (seed == null) CivsSettlementGrowth.profile(city) else requireNotNull(oldPlan).plots
-                    .filter { !it.building.type.isInfrastructure && it.building.type != BuildingType.DECORATION }
-                    .map { it.building.type }
                 if (seed == null) {
                     return@thenCombineAsync try {
                         CompletableFuture.completedFuture(CivsSettlementPlans.prepareDevelopmentGrowth(projected, loaded, input.second,
@@ -284,7 +283,8 @@ internal class CivsAutonomousPlacement(
             access.infrastructure.isEmpty()
 
     private fun deferredExteriorParcel(type: BuildingType, deferred: CivDeferredPerimeter): Boolean =
-        deferred.stage == "infrastructure" && type in CivsSettlementLayout.exteriorTypes
+        type in CivsSettlementLayout.exteriorTypes &&
+            (deferred.stage == "infrastructure" || deferred.stage == CivsSettlementPlans.CIVIC_PERIMETER)
 
     /** Replace only the unpaid parcel and its approach. Recovered perimeter membership stays pinned. */
     private fun replaceDeferredParcel(city: Settlement, plan: CivSettlementPlan, seed: CivBuilding, envelope: CivBox,
@@ -294,7 +294,7 @@ internal class CivsAutonomousPlacement(
         val inside = if (exterior) emptySet() else CivsSettlementGrowth.interior(CivsSettlementLayout.frame(city))
         val standing = access.standing(city, seed.id)
         val paid = access.routes.filterKeys { city.building(it)?.type?.isInfrastructure == false }
-        val paidRoads = if (exterior) access.roadColumns(city) else emptySet()
+        val paidRoads = access.roadColumns(city)
         val fits = compatibleSlot(city, seed, terrain, plan, envelope) &&
             (exterior || (envelope.min.x..envelope.max.x).all { x ->
                 (envelope.min.z..envelope.max.z).all { z -> civsTerrainKey(x, z) in inside }
@@ -473,6 +473,7 @@ internal class CivsAutonomousPlacement(
                 access.roadColumns(nativeCity) else emptySet()
         }
         private var pieces = emptyMap<UUID, CivSettlementPiece>()
+        private val roadApproaches = mutableMapOf<UUID, Iterator<CivPosition>>()
         private var templates: Pair<CivBuilding, CivBuilding>? = null
         private var fortificationTemplate: CivFortificationTemplate? = null
         @Volatile private var infillTried = false
@@ -548,7 +549,8 @@ internal class CivsAutonomousPlacement(
                     val plan = CivsSettlementLayout.infrastructure(reservedCity, frame(), field,
                         (access.routes.values + pavingRoutes).distinct(), access.infrastructure, pavingRoutes, access.routes.values,
                         acceptedFortifications = access.acceptedFortifications, retainedAccess = access,
-                        protectPaidGateFloors = protectPaidGateFloors)
+                        protectPaidGateFloors = protectPaidGateFloors,
+                        roadApproaches = { id, entries -> roadApproaches[id] = entries.iterator() })
                     rejections.putAll(plan.rejected)
                     blockers = plan.blockers
                     val unplaced = plan.pieces.filter { city.building(it.id) == null }
@@ -773,7 +775,9 @@ internal class CivsAutonomousPlacement(
             if (preferredTerrace) preferredAttempts++
             selected = option.building
             phase = "grading"
-            val piece = pieces[option.building.id]
+            val piece = pieces[option.building.id]?.let {
+                if (it.entrance == option.building.entrance) it else it.copy(entrance = option.building.entrance)
+            }
             val futureObstacles = adopted?.plots.orEmpty().filter {
                 it.building.id != option.building.id && city.building(it.building.id) == null
             }.map { it.envelope }
@@ -894,6 +898,13 @@ internal class CivsAutonomousPlacement(
                 return
             }
             rejections.merge(cause.reason, 1, Int::plus)
+            // All primary pieces get their turn before another proven stance for the same unpaid road.
+            val road = selected
+            if (cause.reason == "autonomy-no-path" && road?.type == BuildingType.ROAD && options.size < MAXIMUM_OPTIONS) {
+                roadApproaches[road.id]?.takeIf { it.hasNext() }?.let {
+                    options = options + CivTerraformOption(road.copy(entrance = it.next()), 0)
+                }
+            }
             if (!routeRefreshed && pinned != null && previous?.phase == BuildingPhase.SITE && pinnedRoute != null &&
                 cause.reason == "autonomy-no-path") {
                 // A SITE owns its geometry, not an obsolete approach. Retry this same fixed

@@ -92,10 +92,10 @@ internal object CivsProductionOrders {
         val jobs = snapshot.craftJobs.filter { (id, job) ->
             city.workers.firstOrNull { it.id == id }?.let { CivsCarpentry.valid(city, it, job) } == true
         } + plannedCrafts
-        val tavernBread = if (city.autonomy == null && inventory.mode == CivStorageMode.PHYSICAL &&
+        val residentBread = if (inventory.mode == CivStorageMode.PHYSICAL &&
             snapshot.stores.values.any { it.type == BuildingType.BAKERY } &&
-            snapshot.stores.values.any { it.type == BuildingType.TAVERN && observed(it.id) })
-            TavernBread(survey, snapshot, cargo, roomFor) else null
+            snapshot.stores.values.any { it.servesBread() && observed(it.id) })
+            ResidentBread(survey, snapshot, cargo, roomFor) else null
         val selectedInputs = jobs.values.groupBy(CivCraftJob::buildingId)
         val requests = snapshot.requests.filterNot(CivSupplyRequest::construction).groupBy(CivSupplyRequest::buildingId)
         for (store in snapshot.stores.values) {
@@ -112,7 +112,7 @@ internal object CivsProductionOrders {
             }
             accepted.forEach { (material, count) -> local.merge(material, count, Math::max) }
             local.forEach { (material, count) ->
-                if (tavernBread == null || store.type != BuildingType.TAVERN || material != "BREAD")
+                if (residentBread == null || !store.servesBread() || material != "BREAD")
                     add(required, material, count)
             }
         }
@@ -141,7 +141,7 @@ internal object CivsProductionOrders {
         jobs.values.forEach { job ->
             add(promised, job.material, job.amount)
             add(craftOutputs, job.material, job.amount)
-            if (job.material == "BREAD") tavernBread?.cover(job.buildingId, job.amount)
+            if (job.material == "BREAD") residentBread?.cover(job.buildingId, job.amount)
         }
         // A forester wants saplings to replant. That prerequisite cannot itself authorize another tree.
         val timber = CivsForestrySurplus.decide(holdings, required.filterKeys { !it.endsWith("_SAPLING") },
@@ -155,11 +155,50 @@ internal object CivsProductionOrders {
             allocated[worker.id] = batch
             // A family lot may return another local species. Only exact commitments cover an exact bill.
             if (!batch.anyTimber) add(promised, batch.material, units)
-            if (batch.material == "BREAD") tavernBread?.cover(batch.buildingId, units)
+            if (batch.material == "BREAD") residentBread?.cover(batch.buildingId, units)
             if (CivsCarpentry.timberFamily(batch.material)) familyNeed -= units
         }
+        // A paid row waiting for a raw log needs one forester seeking that exact tree. Other foresters
+        // keep their replacement and family lots, and any already selected native action can finish.
+        if (bill != null && order?.phase == ConstructionPhase.WAITING_MATERIALS && order.payment?.reservedBatch == null) {
+            val row = order.payment?.awaiting.orEmpty().filterKeys(CivsForestry::supportedTimber)
+            val builderStores = CivsRules.constructionStores(city, order.buildingId).mapTo(hashSetOf()) { it.id }
+            for ((material, count) in CivsRules.constructionStorageInputs(city, order.buildingId, row)) {
+                // An unpaid row can use a builder's holdings, public surplus, or its real shipment.
+                // Other residents keep their own reserves, including timber set aside for mine supports.
+                val stock = snapshot.stores.values.sumOf { store ->
+                    val held = store.stock[material] ?: 0L
+                    when {
+                        !observed(store.id) -> 0L
+                        store.id in builderStores || store.type == BuildingType.WAREHOUSE -> held
+                        store.outputMaterial != null -> (held - (store.desiredStock[material] ?: 0L)).coerceAtLeast(0L)
+                        else -> 0L
+                    }
+                }
+                val loose = snapshot.workerSources.sumOf { it.excess[material] ?: 0L }
+                val incoming = cargo.filter { it.carrying && it.cargo.material == material &&
+                    (it.destinationBuildingId in builderStores || snapshot.stores[it.destinationBuildingId]?.type == BuildingType.WAREHOUSE)
+                }.distinctBy { it.cargo.id }.sumOf { it.cargo.amount }
+                if (count <= stock + loose + incoming + (promised[material] ?: 0L)) continue
+                val worker = workers.values.filter { worker ->
+                    val building = buildings.getValue(requireNotNull(worker.assignment))
+                    building.type == BuildingType.FORESTER && observed(building.id) && worker.id !in allocated &&
+                        worker.id !in jobs && worker.completedCycles < Long.MAX_VALUE && building.id.toString() !in city.forestryJobs.orEmpty()
+                }.minWithOrNull(compareBy<CivWorker> { worker ->
+                    val previousOrder = previous.orders[worker.id]?.takeIf { it.matches(worker) }
+                    when {
+                        previousOrder?.material == material && !previousOrder.anyTimber -> 0
+                        previousOrder == null || previousOrder.anyTimber -> 1
+                        else -> 2
+                    }
+                }.thenBy(CivWorker::completedCycles)) ?: continue
+                val building = buildings.getValue(requireNotNull(worker.assignment))
+                reserve(worker, CivProductionOrder(building.id, requireNotNull(CivsProduction.material(building)), material,
+                    worker.completedCycles, worker.completedCycles + 1, CivsRules.deliveryAmount(building)))
+            }
+        }
         previous.orders.forEach { (id, batch) ->
-            val worker = workers[id] ?: return@forEach
+            val worker = workers[id]?.takeUnless { id in allocated } ?: return@forEach
             val building = buildings.getValue(requireNotNull(worker.assignment))
             if (id !in jobs && batch.matches(worker) && batch.matches(building)) {
                 // A new family shortage also admits local timber while the original species remains outstanding.
@@ -213,7 +252,7 @@ internal object CivsProductionOrders {
                 anyTimber = false
                 val reserve = if (building.type.isWorldWork) rawReserve else amount
                 val cityNeed = maxOf(required[material] ?: 0L, reserve) - (holdings[material] ?: 0L) - (promised[material] ?: 0L)
-                need = if (material == "BREAD") maxOf(cityNeed, tavernBread?.missing(building.id) ?: 0L) else cityNeed
+                need = if (material == "BREAD") maxOf(cityNeed, residentBread?.missing(building.id) ?: 0L) else cityNeed
             }
             val missing = maxOf(need, (replacement[material] ?: 0L) - (promised[material] ?: 0L))
             if (missing <= 0) continue
@@ -227,8 +266,11 @@ internal object CivsProductionOrders {
     }
 }
 
-/** Personal taverns can use their own bread and surplus delivered via a staffed depot. */
-private class TavernBread(survey: CivProductionSurvey, snapshot: CivSupplySnapshot, cargoPlans: Collection<CivCourierPlan>,
+private fun CivSupplyStore.servesBread(): Boolean =
+    (type == BuildingType.TAVERN || type == BuildingType.TOWN_HALL) && "BREAD" in desiredStock
+
+/** Residents can eat stored loaves and surplus delivered via a staffed depot. */
+private class ResidentBread(survey: CivProductionSurvey, snapshot: CivSupplySnapshot, cargoPlans: Collection<CivCourierPlan>,
     roomFor: (CivSupplyStore, String) -> Long) {
     private val needed: MutableMap<UUID, Long>
     private val routes: Map<UUID, List<UUID>>
@@ -238,7 +280,7 @@ private class TavernBread(survey: CivProductionSurvey, snapshot: CivSupplySnapsh
         val stores = snapshot.stores.filterKeys { survey.knownStores?.contains(it) != false }
         val requests = snapshot.requests.filter { !it.construction && it.material == "BREAD" && it.needed > 0L }
             .mapTo(hashSetOf(), CivSupplyRequest::buildingId)
-        val taverns = stores.values.filter { it.type == BuildingType.TAVERN && it.id in requests && "BREAD" in it.desiredStock }
+        val taverns = stores.values.filter { it.servesBread() && it.id in requests }
         needed = taverns.associate { it.id to it.desiredStock.getValue("BREAD") }.toMutableMap()
         val staffed = city.workers.filterNot(CivsResidents::isChild).mapNotNullTo(hashSetOf(), CivWorker::assignment)
         val depots = stores.values.filter { it.type == BuildingType.WAREHOUSE && it.id in staffed &&

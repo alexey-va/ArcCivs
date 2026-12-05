@@ -483,8 +483,8 @@ class CivsStorage(private val plugin: Plugin,
         if (receiptBootstrap || claim.city !== before || claim.sealed !== tx || !tx.localInventoryEndpoints()) return false
         if (tx.worldChanges.isNullOrEmpty()) return claim.itemOnly && before.inventory == tx.after.inventory &&
             before.workers != tx.after.workers && (tx.changes.isNotEmpty() || !tx.collected?.containers.isNullOrEmpty())
-        // These world cells were authorized by the farm worksite and the resident's actual arrival.
-        return field != null && field.outputs.isNotEmpty() && !field.autonomousVisual && tx.worldChanges == field.changes &&
+        // Compost's native planting reserve is proved during preparation and spent in the same Main turn.
+        return field != null && (field.outputs.isNotEmpty() || field.seedCompost) && !field.autonomousVisual && tx.worldChanges == field.changes &&
             before.building(field.buildingId)?.type == BuildingType.FARM &&
             tx.after.copy(workers = before.workers, revision = before.revision) == before
     }

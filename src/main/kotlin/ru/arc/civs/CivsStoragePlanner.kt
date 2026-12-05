@@ -502,6 +502,17 @@ internal class CivsStoragePlanner(
                 yield(next)
             }
         }
+        if (work?.seedCompostFromStorage == true) {
+            require(building.type == BuildingType.FARM && work.seedCompost && inputs == CivsFarmWorksite.COMPOST_INPUTS)
+            val worker = city.workers.single { it.id == work.workerId }
+            // The async stock view could predate a withdrawal. Prove the sowing reserve in the same native claim as the debit.
+            var needed = CivsFarmWorksite.nativeCompostMinimum(city, worker, building)
+            val enough = snapshots().any { holder ->
+                needed -= holder.before.sumOf { plain(it)?.takeIf { item -> item.material == "WHEAT_SEEDS" }?.amount?.toLong() ?: 0L }
+                needed <= 0
+            }
+            reject(!enough, "materials-missing")
+        }
         val missing = inputs.toSortedMap()
         debit(snapshots(), missing)
         if (missing.isNotEmpty()) throw CivsRejection("materials-missing", mapOf(

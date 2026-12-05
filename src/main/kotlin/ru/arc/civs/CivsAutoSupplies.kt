@@ -62,7 +62,17 @@ internal class CivsAutoSupplies {
             val relays = city.workers.filterNot(CivsResidents::isChild).mapNotNull { worker ->
                 worker.assignment?.let(snapshot.stores::get)?.takeIf { it.type == BuildingType.WAREHOUSE && it.id in active }
             }.distinctBy(CivSupplyStore::id)
-            val dining = CivsResidentFood.tavern(city)
+            val bakery = CivsResidentFood.localBakery(city)
+            val importsBread = snapshot.stores.values.none { it.type == BuildingType.BAKERY && it.id in active }
+            val growsWheat = bakery?.control?.let { oven ->
+                val nearby = relays.filter { reachable(it.control, oven) }
+                snapshot.stores.values.any { farm -> farm.type == BuildingType.FARM && farm.outputMaterial == "WHEAT" &&
+                    farm.id in active && snapshot.canSupply(farm, nearby) &&
+                    city.workers.any { it.assignment == farm.id && !CivsResidents.isChild(it) } }
+            } == true
+            val dining = CivsResidentFood.tavern(city) ?: bakery?.let {
+                city.buildings.firstOrNull { it.type == BuildingType.TOWN_HALL && it.id in active && it.control != null }
+            }
             val suppliedDining = dining?.control?.let { target -> relays.any { reachable(it.control, target) &&
                 ((it.stock["BREAD"] ?: 0L) > 0 || CivSupplyRoom(it.capacity, snapshot.stackSizes).fits("BREAD") > 0) } } == true
             val crafts = jobs.filter { (id, job) -> city.workers.firstOrNull { it.id == id }
@@ -83,7 +93,10 @@ internal class CivsAutoSupplies {
             fun require(buildingId: UUID, materials: Map<String, Long>) {
                 if (buildingId == garrison || !CivsResearch.automaticGrantAllowed(city, buildingId)) return
                 val target = desired.getOrPut(buildingId, ::linkedMapOf)
-                materials.filterValues { it > 0 }.forEach { (material, count) -> target.merge(material, count, Math::max) }
+                materials.forEach { (material, count) ->
+                    if (count > 0 && !(growsWheat && buildingId == bakery?.id && material == "WHEAT"))
+                        target.merge(material, count, Math::max)
+                }
             }
             city.construction?.takeIf { it.payment != null }?.let { order ->
                 val payment = requireNotNull(order.payment)
@@ -103,7 +116,9 @@ internal class CivsAutoSupplies {
             city.buildings.filter { it.phase == BuildingPhase.ACTIVE && it.control != null && !CivsRules.isBuilder(city, it) }
                 .forEach { building ->
                     val workers = city.workers.filter { it.assignment == building.id && it.cargo == null && !CivsResidents.isChild(it) }
-                    if (building.type == BuildingType.TAVERN) require(building.id, CivsLogistics.desiredStock(city, building))
+                    if (building.type == BuildingType.TAVERN) {
+                        if (importsBread) require(building.id, CivsLogistics.desiredStock(city, building))
+                    }
                     else if (building.type == BuildingType.UNIVERSITY) require(building.id, CivsResearch.inputs(city, building))
                     else if (workers.isNotEmpty() && building.type in CivsCarpentry.workshops) {
                         val required = linkedMapOf<String, Long>()
@@ -118,7 +133,16 @@ internal class CivsAutoSupplies {
                         craftReserves[building.id] = required
                         require(building.id, required)
                     } else if (workers.isNotEmpty()) {
-                        require(building.id, CivsLogistics.desiredStock(city, building).mapValues { (material, count) ->
+                        val needs = CivsLogistics.desiredStock(city, building).toMutableMap()
+                        if (building.type == BuildingType.FORESTER) {
+                            val configured = CivsForestry.sapling(requireNotNull(CivsProduction.material(building)))
+                            // An exact species uses the worker's existing seed allowance at this mill.
+                            val redirected = workers.sumOf { worker -> selectedInputs[worker.id].orEmpty()
+                                .filterKeys { it != configured && it.endsWith("_SAPLING") }.values.sum() }
+                            needs[configured] = (needs.getValue(configured) - redirected).coerceAtLeast(0)
+                        }
+                        val inputs = if (bakery != null && building.type == BuildingType.TOWN_HALL) needs - "BREAD" else needs
+                        require(building.id, inputs.mapValues { (material, count) ->
                             (count - workers.sumOf { carried(it, material) }).coerceAtLeast(0)
                         })
                     }
@@ -135,11 +159,6 @@ internal class CivsAutoSupplies {
                 }
             }
             selected.forEach { (id, inputs) -> require(id, inputs) }
-            city.workers.filter { !suppliedDining && CivsResidents.hunger(it) <= 14 && foods.carried(city, it) == null }.forEach { worker ->
-                val home = worker.homeId?.let(city::building)?.takeIf { it.control != null }
-                    ?: city.buildings.firstOrNull { it.type == BuildingType.TOWN_HALL && it.control != null }
-                if (home != null) require(home.id, mapOf("BREAD" to CivsResidentFood.BATCH.toLong()))
-            }
             val incoming = linkedMapOf<UUID, MutableMap<String, Long>>()
             city.workers.mapNotNull { it.cargo }.filter { it.stockResource == null && it.inventoryBacked }
                 .distinctBy(CivCargo::id).forEach { cargo ->
@@ -162,6 +181,29 @@ internal class CivsAutoSupplies {
                     (incoming[source.id]?.get(material) ?: 0L) - reserve).coerceAtLeast(0) + (returning[source.id]?.get(material) ?: 0L)
                 snapshot.exportableAmount(source, material, surplus, relays, outstanding)
             }
+            fun availableAt(target: CivSupplyStore, material: String): Long {
+                val nearby = relays.filter { reachable(it.control, target.control) }
+                val sources = exporters.filter { it.id != target.id && (it.type == BuildingType.WAREHOUSE || it.produces(material)) &&
+                    snapshot.canSupply(it, nearby) }
+                return target.stock.getOrDefault(material, 0L) + pending(target.id, material) +
+                    (incoming[target.id]?.get(material) ?: 0L) + elsewhere(sources, material, nearby)
+            }
+            val mealsAvailable = if (importsBread) suppliedDining else {
+                val pantry = dining?.id?.let(snapshot.stores::get)
+                val oven = bakery?.id?.let(snapshot.stores::get)
+                pantry != null && (availableAt(pantry, "BREAD") > 0L || oven != null &&
+                    snapshot.canSupply(oven, relays.filter { reachable(it.control, pantry.control) }) &&
+                    CivSupplyRoom(oven.capacity, snapshot.stackSizes, outputHeadroom = true).fits("BREAD") > 0 &&
+                    CivsProduction.inputs(city, bakery).all { (material, count) ->
+                        availableAt(oven, material) + (city.workers.filter { it.assignment == oven.id && it.cargo == null }
+                            .maxOfOrNull { carried(it, material) } ?: 0L) >= count
+                    })
+            }
+            city.workers.filter { !mealsAvailable && CivsResidents.hunger(it) <= 14 && foods.carried(city, it) == null }.forEach { worker ->
+                val home = worker.homeId?.let(city::building)?.takeIf { it.control != null }
+                    ?: city.buildings.firstOrNull { it.type == BuildingType.TOWN_HALL && it.control != null }
+                if (home != null) require(home.id, mapOf("BREAD" to CivsResidentFood.BATCH.toLong()))
+            }
             val grants = linkedMapOf<UUID, MutableMap<String, Long>>()
             desired.forEach { (buildingId, materials) ->
                 val building = city.building(buildingId) ?: return@forEach
@@ -173,7 +215,7 @@ internal class CivsAutoSupplies {
                     val required = (count - (incoming[buildingId]?.get(material) ?: 0L) - elsewhere(sources, material, targetRelays))
                         .coerceIn(0, BUFFER_PER_MATERIAL)
                     val shortage = required - (local?.stock?.get(material) ?: 0L) - pending(buildingId, material)
-                    if (shortage <= 0 || material in localProducts) return@material
+                    if (shortage <= 0 || material != "BREAD" && material in localProducts) return@material
                     // Food enters a real depot; the ordinary tavern request owns its physical courier delivery.
                     val depot = if (building.type == BuildingType.TAVERN && material == "BREAD") targetRelays.filter {
                         CivSupplyRoom(it.capacity, snapshot.stackSizes).fits(material) > 0

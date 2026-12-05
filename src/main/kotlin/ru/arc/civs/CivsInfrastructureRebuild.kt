@@ -318,6 +318,16 @@ internal object CivsInfrastructureRebuild {
         requireGate(witnesses.all { p -> (0..1).all { dy -> after[p.copy(y = p.y + dy)] == "minecraft:air" } },
             "gate-refit-route-conflict")
         val before = source.blocks.associate { it.position to it.after }
+        if (old.type == BuildingType.WALL) {
+            // An older wall can already occupy the edge of a nominal porch. Keep its exact clearance there.
+            // Actual entrances and routes above still require two open cells.
+            val porches = city.buildings.flatMap(CivsAutonomousGeometry::approach)
+                .filter { CivsAutonomousGeometry.horizontalContains(old.bounds, it) }
+            requireGate(porches.all { feet -> (0..1).all { dy ->
+                val cell = feet.copy(y = feet.y + dy)
+                after[cell] == "minecraft:air" || after[cell] == before[cell]
+            } }, "gate-refit-route-conflict")
+        }
         val protected = civsPaidGateFloorCells(target, paidGateFloors)
         return source.copy(id = capture, building = target, blocks = piece.blocks.filterNot { it.position in protected }.map {
             CivPlanBlock(it.position, before[it.position] ?: "minecraft:air", it.after)
@@ -376,6 +386,13 @@ internal object CivsInfrastructureRebuild {
             (if (pair.alongX) it.bounds.max.z - it.bounds.min.z else it.bounds.max.x - it.bounds.min.x) in 0..4
     }.sortedBy { low(it, pair.alongX) }
 
+    internal fun profileWitnesses(city: Settlement, access: CivAutonomousAccess, includePorches: Boolean): List<CivPosition> {
+        val entries = if (includePorches) city.buildings.flatMap(CivsAutonomousGeometry::approach)
+            else city.buildings.map { it.entrance }
+        return entries + access.routes.values.flatten() + CivsSettlementPlans.current(city)?.routes.orEmpty().values.flatten() +
+            city.buildings.filter { it.type == BuildingType.ROAD }.flatMap { it.transit.orEmpty() }
+    }
+
     internal fun witnesses(city: Settlement, plans: List<CivPlacementPlan>): List<CivPosition> {
         val access = CivAutonomousAccess.from(city, plans)
         for (b in city.buildings.filter { it.phase == BuildingPhase.ACTIVE }) {
@@ -386,9 +403,7 @@ internal object CivsInfrastructureRebuild {
                 "gate-refit-source-missing")
             requireGate(p!!.terrain?.route.isNullOrEmpty() || b.id in access.routes, "gate-refit-source-missing")
         }
-        return (access.routes.values.flatten() + city.buildings.flatMap(CivsAutonomousGeometry::approach) +
-            city.buildings.filter { it.type == BuildingType.ROAD }.flatMap { it.transit.orEmpty() } +
-            CivsSettlementPlans.current(city)?.routes.orEmpty().values.flatten()).distinct()
+        return profileWitnesses(city, access, includePorches = true).distinct()
     }
 
     internal fun next(city: Settlement, plans: List<CivPlacementPlan>, available: Set<UUID>): Work? {

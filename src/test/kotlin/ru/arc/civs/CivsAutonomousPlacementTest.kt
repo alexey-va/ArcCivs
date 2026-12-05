@@ -405,6 +405,35 @@ class CivsAutonomousPlacementTest : FunSpec({
             spatialFailure(s.planner.infrastructure(s.city)) shouldBe "test-selected-infrastructure-draft"
 
             s.drafts.single().building.type shouldBe BuildingType.ROAD
+
+            val attempts = mutableMapOf<UUID, MutableList<CivBuilding>>()
+            every { s.world.captureTerraform(any(), any(), any(), any()) } answers {
+                val draft = arg<CivTerraformDraft>(1)
+                CompletableFuture.completedFuture(CivTerraformPlan(draft.building.bounds, emptyList(), draft.route,
+                    draft.building.anchor.y, 0, 0))
+            }
+            every { s.world.autonomousRoute(any(), any(), any(), any(), any(), any()) } answers {
+                val road = arg<CivBuilding>(1)
+                val tried = attempts.getOrPut(road.id) { mutableListOf() }
+                tried += road
+                if (tried.size == 1) CompletableFuture.failedFuture(CivsRejection("autonomy-no-path"))
+                else CompletableFuture.completedFuture(Unit)
+            }
+            every { s.blueprints.prepareInfrastructure(any(), any(), any(), any()) } answers {
+                val road = CivsInfrastructure.building(firstArg<CivSettlementPiece>())
+                CompletableFuture.completedFuture(mockk<CivBlueprint>().also { every { it.building } returns road })
+            }
+            CivsAutonomousPlacement(s.blueprints, s.world, Executor(Runnable::run), { CompletableFuture.completedFuture(s.access) },
+                writeCapture = { _, _ -> CompletableFuture.completedFuture(Unit) }, dataVersion = 4671).use { planner ->
+                val design = planner.infrastructure(s.city).join()
+                val chosen = design.blueprint.building
+                val first = attempts.getValue(chosen.id).first()
+                chosen.type shouldBe BuildingType.ROAD
+                (chosen.entrance != first.entrance) shouldBe true
+                chosen shouldBe first.copy(entrance = chosen.entrance)
+                design.terrain?.route?.last() shouldBe chosen.entrance
+                attempts.values.sumOf { it.size }.let { it in 2..64 } shouldBe true
+            }
         }
     }
 

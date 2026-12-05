@@ -383,7 +383,8 @@ internal object CivsSettlementLayout {
         forecastFortifications: Set<UUID> = emptySet(),
         wallProfileStage: Int? = null, wallFloors: Map<Long, Int> = emptyMap(),
         retainedAccess: CivAutonomousAccess = CivAutonomousAccess(),
-        protectPaidGateFloors: Boolean = false): CivSettlementInfrastructure {
+        protectPaidGateFloors: Boolean = false,
+        roadApproaches: ((UUID, List<CivPosition>) -> Unit)? = null): CivSettlementInfrastructure {
         val rejected = sortedMapOf<String, Int>()
         val samples = linkedMapOf<String, MutableList<CivPosition>>()
         fun reject(reason: String, at: CivPosition? = null) {
@@ -550,8 +551,9 @@ internal object CivsSettlementLayout {
                 val normalZ = Math.floorMod(gate.side + frame.rotation / 90, 2) == 0
                 approaches.filter { p -> (if (normalZ) p.x == gate.center.x else p.z == gate.center.z) && p in paidCenterline }
             }
-            val entrance = paidCenter.ifEmpty { approaches }.minWithOrNull(compareBy<CivPosition> { manhattan(it, frame.origin) }
-                .thenBy { manhattan(it, hint) }.thenBy { it.x }.thenBy { it.z })
+            val preference = compareBy<CivPosition> { manhattan(it, frame.origin) }
+                .thenBy { manhattan(it, hint) }.thenBy { it.x }.thenBy { it.z }
+            val entrance = paidCenter.ifEmpty { approaches }.minWithOrNull(preference)
             if (entrance == null) {
                 if (reportRejection) reject("infrastructure-no-approach", bounds.min)
                 return false
@@ -564,7 +566,10 @@ internal object CivsSettlementLayout {
                 val bottom = c.waterBottomY ?: return@mapNotNull null
                 CivWaterFoundation(x, z, floor, top, bottom)
             }
-            pieces += CivSettlementPiece(UUID.nameUUIDFromBytes(identity.toByteArray(StandardCharsets.UTF_8)),
+            val id = UUID.nameUUIDFromBytes(identity.toByteArray(StandardCharsets.UTF_8))
+            if (type == BuildingType.ROAD && roadApproaches != null)
+                roadApproaches(id, approaches.filterNot { it == entrance }.sortedWith(preference))
+            pieces += CivSettlementPiece(id,
                 type, bounds, entrance, cells, transit, waterFoundations,
                 (if (type == BuildingType.WALL) wallProfileStage ?: fortificationStage else fortificationStage)
                     .takeIf { it > 0 && type in setOf(BuildingType.WALL, BuildingType.GATE) },

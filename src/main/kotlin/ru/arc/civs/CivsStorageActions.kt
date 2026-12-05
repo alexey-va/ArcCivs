@@ -375,15 +375,21 @@ internal class CivsStorageActions(
             result
         }
 
-    fun relocateControl(current: Settlement, building: CivBuilding, point: CivPosition): CompletableFuture<Settlement> {
+    fun relocateControl(current: Settlement, building: CivBuilding, point: CivPosition,
+        autonomousUpgrade: Boolean = false): CompletableFuture<Settlement> {
         rejectIf(current.pendingControls.orEmpty().any { it.buildingId == building.id && it.retire != null }, "city-busy")
-        if (point == building.control) controlInstallations.requirePresent(current.worldId, building)
+        val old = building.control
+        if (point == old || autonomousUpgrade && old != null) controlInstallations.requirePresent(current.worldId, building)
         val placement = controlInstallations.prepare(current.id, current.worldId, current.owner, building.copy(control = point))
         val nativeWorld = requireNotNull(plugin.server.getWorld(current.worldId))
-        rejectIf(!world.canModify(current.owner, nativeWorld.getBlockAt(point.x, point.y, point.z), Material.BARREL), "lands-denied")
+        val target = nativeWorld.getBlockAt(point.x, point.y, point.z)
+        if (autonomousUpgrade) {
+            rejectIf(point in current.inventory?.containers.orEmpty(), "registered-container")
+            CivsTerrainPolicy.checkAutonomousTerrain(target, building.anchor.y)
+        }
+        rejectIf(!world.canModify(current.owner, target, Material.BARREL), "lands-denied")
         rejectIf(civsProtectedBuildings(current).any { it.id != building.id &&
             (it.control == point || it.bounds.contains(point.x, point.y, point.z)) }, "building-overlap")
-        val old = building.control
         val retained = old?.takeIf { it != point }?.let {
             rejectIf(!nativeWorld.isChunkLoaded(it.x shr 4, it.z shr 4), "chunk-unloaded")
             val block = nativeWorld.getBlockAt(it.x, it.y, it.z)

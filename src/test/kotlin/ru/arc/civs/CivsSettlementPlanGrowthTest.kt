@@ -347,7 +347,7 @@ class CivsSettlementPlanGrowthTest : FunSpec({
         }
     }
 
-    test("a geometric expansion refusal yields to needed housing on the same survey and the reservation survives reload") {
+    test("a geometric refusal admits the next buildable profile project and its reservation survives reload") {
         val prior = requireNotNull(CivsSettlementPlans.current(legacy))
         val gateBounds = prior.gates.first()
         val gate = CivSettlementPiece(UUID(94, 902), BuildingType.GATE, gateBounds, gateBounds.min, emptyList())
@@ -366,8 +366,12 @@ class CivsSettlementPlanGrowthTest : FunSpec({
         primary shouldBe BuildingType.WAREHOUSE
         val attempted = mutableListOf<BuildingType>()
         var refusal = CivsRejection("autonomy-layout-obstructed", mapOf("stage" to "infrastructure", "protected-terrain" to "1"))
+        var available = BuildingType.HOUSE
         mockkObject(CivsSettlementPlans)
         try {
+            // All preceding projects have no safe individual parcel after the shared perimeter fails.
+            every { CivsSettlementPlans.deferCivicParcel(any(), any(), any(), any(),
+                match { it.last() != available }, any()) } returns null
             every { CivsSettlementPlans.prepare(any(), any(), any(), any(), any(), any(), any(), any(), any()) } answers {
                 val type = arg<List<BuildingType>>(5).last()
                 if (attempted.lastOrNull() != type) attempted += type
@@ -398,6 +402,17 @@ class CivsSettlementPlanGrowthTest : FunSpec({
             attempted.clear()
             shouldThrow<CivsRejection> { plan(city.copy(workers = city.workers.dropLast(1))) }.reason shouldBe refusal.reason
             attempted shouldBe listOf(primary, BuildingType.FORESTER, BuildingType.QUARRY, BuildingType.FARM)
+
+            attempted.clear()
+            available = BuildingType.QUARRY
+            val quarry = plan()
+            attempted shouldBe listOf(primary, BuildingType.FORESTER, BuildingType.QUARRY)
+            val quarryCity = city.copy(autonomy = requireNotNull(city.autonomy).copy(plan = quarry))
+            val quarryPlot = quarry.plots.single { city.building(it.building.id) == null }
+            quarryPlot.building.type shouldBe BuildingType.QUARRY
+            quarry.deferredPerimeter?.plotId shouldBe quarryPlot.building.id
+            CivsAutonomy.nextGoal(quarryCity)?.type shouldBe BuildingType.QUARRY
+            CivsSettlementPlans.next(quarryCity, BuildingType.QUARRY) shouldBe quarryPlot
 
             attempted.clear()
             refusal = CivsRejection("chunks-unloaded")

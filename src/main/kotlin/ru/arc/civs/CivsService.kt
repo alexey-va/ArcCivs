@@ -82,7 +82,7 @@ class CivsService(
         { id, transform -> afterCityAvailable(id) { mutate(id, transform = transform) } },
         { city, design -> admitRoadDevelopment(city) { buildingRequests.commitAutonomousDesign(city, design) } }, { construction.pulse() }, clock,
         developmentFinished = roadMaintenance::developmentFinished,
-        storageCapacityPressure = ::storageCapacityPressure,
+        storagePriority = ::storagePriority,
         developmentAdmission = roadMaintenance::admitDevelopment,
         planningAdmission = { city -> roadMaintenance.admitPlanning(city) { citizens.canReassign(city.id, it) } },
         acceleratedCity = { labGrowth.cityId()?.let(cities::get)?.takeIf(::labGrowthActive)?.id })
@@ -1751,23 +1751,24 @@ class CivsService(
     internal fun workStatusInputs(city: Settlement, worker: CivWorker): List<String> = residentSupplies.workStatusInputs(city, worker)
 
     /** Fresh accepted native capacity, never inferred from an empty/stale supply result. */
-    private fun storageCapacityPressure(city: Settlement): Boolean {
+    private fun storagePriority(city: Settlement): BuildingType? {
+        if (city.autonomy?.requestedWorkshop != null) return null
         val snapshot = supply.observation(city.id)
         val capture = (snapshot?.inputKey as? CivSupplyObservation)?.capture
-        if (!CivsAutoSupplies.observed(city, snapshot) || capture?.complete != true) {
+        if (snapshot == null || !CivsAutoSupplies.observed(city, snapshot) || capture?.complete != true) {
             requestSupplyEvidence(city.id)
-            return false
+            return null
         }
-        val warehouses = city.buildings.filter { it.type == BuildingType.WAREHOUSE && it.phase == BuildingPhase.ACTIVE }
-            .mapTo(hashSetOf()) { it.id }
-        if (warehouses.isEmpty() || warehouses.any { id ->
-                capture.stores[id]?.let { it.unavailable != 0 || it.capacity.emptySlots > 2 } != false
-            }) return false
+        val priority = CivsAutonomy.missingConsumer(city, snapshot) ?: run {
+            val warehouses = city.buildings.filter { it.type == BuildingType.WAREHOUSE && it.phase == BuildingPhase.ACTIVE }
+            if (warehouses.isEmpty() || warehouses.any { (capture.stores[it.id]?.capacity?.emptySlots ?: Int.MAX_VALUE) > 2 })
+                return null
+            BuildingType.WAREHOUSE
+        }
         val age = capture.startedAtMillis?.let { now() - it }
-        return (age != null && age in 0..10_000L &&
-            storage.supplyCaptureCurrent(city, capture, warehouses, requireComplete = true)).also { current ->
-            if (!current) requestSupplyEvidence(city.id)
-        }
+        if (age != null && age in 0L..10_000L && storage.supplyCaptureCurrent(city, capture, requireComplete = true)) return priority
+        requestSupplyEvidence(city.id)
+        return null
     }
 
     internal fun requireAutonomousStorage(city: Settlement, buildingId: UUID? = null) = residentSupplies.requireAutonomousStorage(city, buildingId)

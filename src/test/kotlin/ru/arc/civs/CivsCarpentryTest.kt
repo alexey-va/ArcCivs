@@ -223,6 +223,53 @@ class CivsCarpentryTest : FunSpec({
         craft(picked) shouldBe first.crafts
     }
 
+    test("an empty forester uses the paid axe chain before an unfunded outpost charcoal batch") {
+        val base = carpenterSnapshot()
+        val tower = UUID(0, 0)
+        val smith = UUID(0, 4)
+        val smithWorker = UUID(0, 11)
+        val smelter = base.craftWorkers.single().copy(type = BuildingType.SMELTERY)
+        val smithResident = smelter.copy(workerId = smithWorker, buildingId = smith, type = BuildingType.BLACKSMITH)
+        val target = base.stores.getValue(CONSUMER)
+        val stores = base.stores + mapOf(
+            CARPENTER to base.stores.getValue(CARPENTER).copy(type = BuildingType.SMELTERY, outputMaterial = "CHARCOAL"),
+            smith to target.copy(id = smith, type = BuildingType.BLACKSMITH, outputMaterial = "IRON_SHOVEL"),
+            tower to target.copy(id = tower, type = BuildingType.GUARD_TOWER),
+            CONSUMER to target.copy(type = BuildingType.FORESTER, outputMaterial = "OAK_LOG"),
+            WAREHOUSE to base.stores.getValue(WAREHOUSE).copy(stock = mapOf("RAW_IRON" to 8, "CHARCOAL" to 1, "STICK" to 2)))
+        val outpost = base.copy(stores = stores, craftWorkers = listOf(smelter, smithResident),
+            requests = listOf(CivSupplyRequest(tower, "CHARCOAL", 8, 0)))
+        val initial = craft(outpost)
+        val restock = initial.getValue(smelter.workerId)
+        restock.material shouldBe "CHARCOAL"
+        val axe = CivSupplyRequest(CONSUMER, "IRON_AXE", 3, 0)
+        val waiting = outpost.copy(requests = outpost.requests + axe, craftJobs = initial)
+        val kilnInputs = mapOf("OAK_LOG" to 8L, "OAK_PLANKS" to 6L)
+        val kiln = stores.getValue(CARPENTER).copy(stock = mapOf("OAK_LOG" to 6L, "OAK_PLANKS" to 6L),
+            desiredStock = kilnInputs)
+        val birch = stores.getValue(WAREHOUSE).copy(stock = mapOf("BIRCH_LOG" to 400L, "COAL" to 419L))
+        val allocation = CivsCarpentry.allocate(waiting.copy(stores = stores + mapOf(CARPENTER to kiln, WAREHOUSE to birch)), AtomicBoolean())
+        val bootstrap = allocation.jobs.getValue(smelter.workerId)
+        bootstrap.material shouldBe "CHARCOAL"
+        bootstrap.inputs shouldBe mapOf("OAK_LOG" to 6L, "BIRCH_LOG" to 2L, "OAK_PLANKS" to 6L)
+        allocation.requests.filter { it.buildingId == CARPENTER } shouldBe listOf(CivSupplyRequest(CARPENTER, "BIRCH_LOG", 2L, 0L))
+        CivsCarpentry.recipe(bootstrap)?.inputs shouldBe bootstrap.inputs
+        CivsCarpentry.recipe(bootstrap.copy(inputs = bootstrap.inputs - "BIRCH_LOG" + ("WARPED_STEM" to 2L))) shouldBe null
+        val ore = craft(waiting).getValue(smelter.workerId)
+        ore.material shouldBe "IRON_INGOT"
+        ore.inputs shouldBe mapOf("RAW_IRON" to 8L, "CHARCOAL" to 1L)
+        ore.demandMaterial shouldBe "IRON_AXE"
+        val metal = waiting.copy(stores = stores + (WAREHOUSE to stores.getValue(WAREHOUSE)
+            .copy(stock = mapOf("IRON_INGOT" to 8L, "STICK" to 2L))), craftJobs = emptyMap())
+        craft(metal).getValue(smithWorker).let { job ->
+            job.material shouldBe "IRON_AXE"
+            job.inputs shouldBe mapOf("IRON_INGOT" to 3L, "STICK" to 2L)
+        }
+        craft(waiting.copy(craftWorkers = listOf(smelter.copy(carried = restock.inputs), smithResident)))
+            .getValue(smelter.workerId) shouldBe restock
+        craft(waiting.copy(requests = outpost.requests + axe.copy(inTransit = 3))).getValue(smelter.workerId) shouldBe restock
+    }
+
     test("reserved native slots release a blocked blacksmith intent without consuming its carried inputs") {
         val inputs = mapOf("IRON_INGOT" to 3L, "STICK" to 2L)
         val ready = carpenterSnapshot("IRON_AXE", 1).let { it.copy(

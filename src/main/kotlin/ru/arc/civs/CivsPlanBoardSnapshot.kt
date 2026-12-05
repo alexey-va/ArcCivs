@@ -40,6 +40,7 @@ internal fun civsPlanBoardLayoutKey(city: Settlement): String {
     }
     field(city.id); field(city.name); field(city.worldId); field(city.center); field(city.radius)
     field(city.style); field(city.autonomy != null); field(city.autonomy?.layoutHalfWidth)
+    city.autonomy?.requestedWorkshop?.let { field("requested-workshop"); field(it) }
     city.research?.completed.orEmpty().sortedBy { it.ordinal }.forEach(::field)
     field(city.buildings.size)
     city.buildings.forEach(::building)

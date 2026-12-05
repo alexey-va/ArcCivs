@@ -219,18 +219,19 @@ internal fun citizenPacketCampfireClear(world: World, point: CitizenPoint, from:
 }
 
 /**
- * Path/farmland support is 1/16 below a full block. Its edge to the next full
- * level spans 17/16, including the centre of a bottom stair. Admit only that
- * extra height class; a few thousandths account for observed rounded feet Y.
+ * A lowered path to a full block, or a full block to the next carpeted level,
+ * spans 17/16. A few thousandths account for observed rounded feet Y.
  * Native support, full-body sweeps and permissions remain separate checks.
  */
 internal fun citizenStepHeightAllowed(fromY: Double, toY: Double): Boolean {
     val lower = min(fromY, toY)
     val upper = max(fromY, toY)
     if (upper - lower <= 1.01) return true
-    return upper - lower <= 17.0 / 16.0 + .005 &&
-        abs(lower - (floor(lower) + 15.0 / 16.0)) <= .005 &&
-        abs(upper - kotlin.math.round(upper)) <= .005
+    if (upper - lower > 17.0 / 16.0 + .005) return false
+    val lowerOffset = lower - kotlin.math.round(lower)
+    val upperOffset = upper - kotlin.math.round(upper)
+    return abs(lowerOffset + 1.0 / 16.0) <= .005 && abs(upperOffset) <= .005 ||
+        abs(lowerOffset) <= .005 && abs(upperOffset - 1.0 / 16.0) <= .005
 }
 
 internal fun citizenPacketStepClear(world: World, from: CitizenPoint, to: CitizenPoint, allowDoors: Boolean,

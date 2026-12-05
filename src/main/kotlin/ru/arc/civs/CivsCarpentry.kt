@@ -101,7 +101,11 @@ internal object CivsCarpentry {
 
     private val generic = setOf("STICK", "CRAFTING_TABLE", "CHEST", "BARREL", "CAMPFIRE", "TRIPWIRE_HOOK",
         "BOOKSHELF", "CHISELED_BOOKSHELF", "LECTERN", "SMITHING_TABLE")
+    private val charcoalLogs = CivsProduction.options(BuildingType.FORESTER).toSet()
+    private val charcoalPlanks = CivsProduction.options(BuildingType.SAWMILL).toSet()
     private fun group(recipe: CivCraftRecipe, input: String): Set<String> = when {
+        recipe.material == "CHARCOAL" && input == "OAK_LOG" -> charcoalLogs
+        recipe.material == "CHARCOAL" && input == "OAK_PLANKS" -> charcoalPlanks
         recipe.material !in generic -> setOf(input)
         input.endsWith("_PLANKS") -> planks
         input.endsWith("_SLAB") -> slabs
@@ -194,7 +198,8 @@ internal object CivsCarpentry {
                 (!selected || worker.selected == null || recipe.material == worker.selected)
         val available = recipes.filter { recipe -> workers.values.any { canMake(it, recipe) } }.groupBy(CivCraftRecipe::material)
         val roots = snapshot.requests.filter { it.needed > it.inTransit && it.material in byMaterial }
-            .sortedWith(compareByDescending<CivSupplyRequest> { it.construction }.thenBy { it.buildingId.toString() }.thenBy { it.material }) + snapshot.stockTargets.toSortedMap(compareBy(UUID::toString)).flatMap { (target, desired) ->
+            .sortedWith(compareByDescending<CivSupplyRequest> { it.construction }.thenByDescending(snapshot::missingWorkTool)
+                .thenBy { it.buildingId.toString() }.thenBy { it.material }) + snapshot.stockTargets.toSortedMap(compareBy(UUID::toString)).flatMap { (target, desired) ->
                 desired.map { (material, count) -> CivSupplyRequest(target, material, count, 0) }
             }
         val stock = linkedMapOf<String, Long>()
@@ -256,7 +261,15 @@ internal object CivsCarpentry {
         }
         fun find(worker: CivCraftWorker, accepted: Collection<CivCraftJob>, only: CivCraftJob? = null): Pair<CivSupplyRequest, CivCraftRecipe>? {
             val actual = stock.toMutableMap()
+            // Wood reserved in this kiln can pay its own batch. The shared ledger holds only exportable stock.
+            if (worker.type == BuildingType.SMELTERY) snapshot.stores[worker.buildingId]?.let { kiln ->
+                CivsProduction.inputs(BuildingType.SMELTERY, "CHARCOAL").keys.forEach { input ->
+                    add(actual, input, minOf(kiln.stock[input] ?: 0L, kiln.desiredStock[input] ?: 0L))
+                }
+            }
             val promised = mutableMapOf<String, Long>()
+            val waitingForOutpostInputs = only != null && snapshot.stores[only.targetBuildingId]?.type == BuildingType.GUARD_TOWER &&
+                only.inputs.any { (material, count) -> (worker.carried[material] ?: 0L) < count }
             accepted.forEach { job ->
                 job.inputs.forEach { (material, count) -> actual[material] = ((actual[material] ?: 0) - count).coerceAtLeast(0) }
                 add(promised, job.material, job.amount)
@@ -323,11 +336,14 @@ internal object CivsCarpentry {
                     if (room.fits(root.material) <= 0) continue
                 }
                 val bufferInputs = actual.toMap().takeIf { root.buildingId in snapshot.stockTargets }
-                val next = need(root.material, root.needed - root.inTransit, oneBatch = bufferInputs != null).first
+                val missingTool = snapshot.missingWorkTool(root)
+                // One equipped worker can restart raw production before the whole crew is supplied.
+                val next = need(root.material, root.needed - root.inTransit, oneBatch = bufferInputs != null || missingTool).first
                 if (next != null && bufferInputs != null && next.inputs.any { (material, count) ->
                         (bufferInputs[material] ?: 0L) < count }) continue
                 if (next != null && only?.targetBuildingId in snapshot.stockTargets && root.buildingId !in snapshot.stockTargets)
                     return null
+                if (next != null && waitingForOutpostInputs && missingTool) return null
                 if (next != null && (only == null || root.buildingId == only.targetBuildingId && root.material == only.demandMaterial &&
                         next.id == only.recipeId)) return root to next
             }

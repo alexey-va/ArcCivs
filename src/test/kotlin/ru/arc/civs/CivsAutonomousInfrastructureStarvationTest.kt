@@ -324,7 +324,7 @@ private class InfrastructureStarvationHarness(hallLevel: Int = 1) : AutoCloseabl
             city = CivsRules.enqueue(CivsRules.placeSite(current, current.owner, building), current.owner, building.id)
             committed += building.id
             CompletableFuture.completedFuture(Unit)
-        }, {}, { time }, storageCapacityPressure = { capacityPressure }, developmentAdmission = { admitted })
+        }, {}, { time }, storagePriority = { BuildingType.WAREHOUSE.takeIf { capacityPressure } }, developmentAdmission = { admitted })
 
     fun start() {
         CivsSettlementPlans.current(city) shouldBe adopted

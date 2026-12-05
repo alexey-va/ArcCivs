@@ -69,6 +69,14 @@ internal object CivsResidentFood {
 
     fun tavernStock(city: Settlement): Long = (city.workers.size.toLong() * BATCH).coerceIn(BATCH.toLong(), 64L)
 
+    fun localBakery(city: Settlement): CivBuilding? {
+        if (city.autonomy?.paused != false || city.inventory?.mode != CivStorageMode.PHYSICAL) return null
+        return city.buildings.firstOrNull { bakery ->
+            bakery.type == BuildingType.BAKERY && bakery.control != null && CivsRules.productionAvailable(city, bakery) &&
+                city.workers.any { it.assignment == bakery.id && !CivsResidents.isChild(it) }
+        }
+    }
+
     fun reserveBuilding(city: Settlement, building: CivBuilding): Boolean = building.phase == BuildingPhase.ACTIVE &&
         building.type in setOf(BuildingType.TOWN_HALL, BuildingType.WAREHOUSE, BuildingType.TAVERN)
 

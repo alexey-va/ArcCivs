@@ -52,6 +52,34 @@ class CivsAutonomousPlanExtensionTest : FunSpec({
         }
     }
 
+    test("a deferred boundary yields to growth and a failed dry cut keeps its own deadline through terrain edits") {
+        ExtensionHarness(old).use { h ->
+            val prior = requireNotNull(h.city.autonomy?.plan)
+            val house = h.city.buildings.first { it.type == BuildingType.HOUSE }
+            val deferred = CivDeferredPerimeter(CivsSettlementPlans.HOUSING_PERIMETER, house.id, house.anchor)
+            h.city = h.city.copy(autonomy = requireNotNull(h.city.autonomy).copy(plan = prior.copy(deferredPerimeter = deferred)))
+            val noCut = CivsRejection("autonomy-layout-obstructed", mapOf("stage" to "no-dry-perimeter"))
+            every { h.placement.plan(any(), recoverPerimeter = true) } returns CompletableFuture.failedFuture(noCut)
+            h.development.pulseAccessRepair(); h.drain()
+            h.development.pulse(); h.drain()
+            verify(exactly = 1) { h.placement.plan(any(), laterGrowth = h.laterProjects) }
+            verify(exactly = 0) { h.placement.plan(any(), recoverPerimeter = true) }
+
+            h.planned.completeExceptionally(CivsRejection("autonomy-no-site")); h.drain()
+            val edit = h.city.center.copy(x = h.city.center.x + h.city.radius)
+            h.development.terrainChanged(h.city.worldId, edit)
+            h.time = 30_001; h.development.pulse(); h.drain()
+            verify(exactly = 1) { h.placement.plan(any(), recoverPerimeter = true) }
+
+            h.time = 35_002; h.development.pulse(); h.drain()
+            h.development.terrainChanged(h.city.worldId, edit)
+            h.time = 65_003; h.development.pulse(); h.drain()
+            verify(exactly = 1) { h.placement.plan(any(), recoverPerimeter = true) }
+            verify(exactly = 1) { h.placement.infrastructure(any()) }
+            h.saves shouldBe 0
+        }
+    }
+
     test("a rejected perimeter owes the ready quarry upgrade one turn through terrain edits and busy admission") {
         ExtensionHarness(old).use { h ->
             val quarry = requireNotNull(old.autonomy?.plan).plots.single { it.building.type == BuildingType.QUARRY }

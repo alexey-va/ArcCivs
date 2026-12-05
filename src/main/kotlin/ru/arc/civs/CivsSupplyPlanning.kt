@@ -17,6 +17,12 @@ internal fun civSupplyInputs(city: Settlement): Any = listOf(
 /** Owner metadata is stripped before dispatch; no native inventory or callback enters the worker. */
 internal data class CivSupplyObservation(val inputs: Any, val capture: CivSupplyCaptureResult, val itemReceipt: UUID? = null)
 
+internal fun CivSupplySnapshot.missingWorkTool(request: CivSupplyRequest): Boolean {
+    val target = stores[request.buildingId] ?: return false
+    return !request.construction && request.needed > request.inTransit && target.type in CivsWorksites.TYPES &&
+        target.type?.let(CivsResidents::tool) == request.material && (target.stock[request.material] ?: 0L) == 0L
+}
+
 /** Stock estimates include a staffed depot even while its courier is finishing another job. */
 internal fun CivSupplySnapshot.canSupply(source: CivSupplyStore, relaysInReachOfTarget: List<CivSupplyStore>): Boolean {
     fun reachable(relay: CivSupplyStore) = CivsLogistics.withinRoute(maximumTransferDistance, source.control, relay.control)

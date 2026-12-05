@@ -24,15 +24,29 @@ internal class CivsFarmWorksites(context: CivsWorksiteContext, approaches: CivsW
 
     override fun propose(city: Settlement, worker: CivWorker, building: CivBuilding, world: World,
         current: CivWorldWork?, order: CivProductionOrder?): CivWorksiteDiscovery {
+        if (current?.seedCompost == true) return CivWorksiteDiscovery.Retained
+        val compostFromStorage = if (current == null || current.cropCare) compostSource(city, worker, building) else null
         val known = scans[worker.id]?.takeIf { it.building == building }
         val scan = if (current == null && known != null && !known.needsExpansionRefresh() &&
+            (compostFromStorage == null || !known.needsCompostRefresh()) &&
             known.harvest.any { !farmClaimed(city, worker, building, it) }) known
             else scanFarm(city, worker, building, world)
+        // A stock refresh may give newly proven surplus after watering was selected. In-flight care is fenced by the shared receipt owner.
+        val compost = compostFromStorage?.let { compost(city, worker, building, world, scan, it) }
+        if (compost != null || context.spotSearchPending) return result(compost, current)
         if (current != null && (!current.cropCare || scan.harvest.none { !farmClaimed(city, worker, building, it) }))
             return CivWorksiteDiscovery.Retained
         return result(toolWork(city, worker, building, world, current)
             ?: farm(city, worker, building, world, scan, harvestOnly = current != null), current)
     }
+
+    override fun continuePaidWork(city: Settlement, worker: CivWorker, building: CivBuilding, world: World): CivWorldWork? {
+        val fromStorage = compostSource(city, worker, building) ?: return null
+        val scan = scans[worker.id]?.takeIf { it.building == building && !it.needsCompostRefresh() }
+            ?: scanFarm(city, worker, building, world)
+        return compost(city, worker, building, world, scan, fromStorage)
+    }
+
     override fun selected(workerId: UUID, work: CivWorldWork) { scans[workerId]?.selected(work.focus) }
     override fun validatePlan(city: Settlement, worker: CivWorker, building: CivBuilding, world: World, work: CivWorldWork) {
         super.validatePlan(city, worker, building, world, work)
@@ -67,6 +81,13 @@ internal class CivsFarmWorksites(context: CivsWorksiteContext, approaches: CivsW
             val age = crop.blockData as? Ageable
             requireCivs(soil.type == Material.FARMLAND && crop.type == CivsFarmWorksite.cropAndSeed(building).first &&
                 age != null && age.age < age.maximumAge, "stale-worksite")
+            if (work.seedCompost) {
+                requireCivs(city.inventory?.mode == CivStorageMode.PHYSICAL && crop.type == Material.WHEAT &&
+                    work.inputs == CivsFarmWorksite.COMPOST_INPUTS && work.outputs.isEmpty() &&
+                    (work.seedCompostFromStorage || CivsFarmWorksite.bagCanCompost(city, worker)) &&
+                    work.changes == CivsFarmWorksite.cropCareChanges(world, crop, soil, requireNotNull(age),
+                        fertilizing = true, compost = true), "stale-worksite")
+            }
             requireCivs(work.status != "watering" || !world.hasStorm() || world.getHighestBlockYAt(focus.x, focus.z) > focus.y,
                 "stale-worksite")
             val irrigation = CivsWorksiteLayouts.irrigation(building)
@@ -116,6 +137,23 @@ internal class CivsFarmWorksites(context: CivsWorksiteContext, approaches: CivsW
         return scan
     }
 
+    private fun compostSource(city: Settlement, worker: CivWorker, building: CivBuilding): Boolean? {
+        if (city.inventory?.mode != CivStorageMode.PHYSICAL || worker.cargo != null ||
+            CivsFarmWorksite.cropAndSeed(building).first != Material.WHEAT) return null
+        if (CivsFarmWorksite.bagCanCompost(city, worker)) return false
+        val nativeSeeds = context.stock(city, building.id)["WHEAT_SEEDS"] ?: return null
+        return if (nativeSeeds >= CivsFarmWorksite.nativeCompostMinimum(city, worker, building)) true else null
+    }
+
+    private fun compost(city: Settlement, worker: CivWorker, building: CivBuilding, world: World,
+        scan: CivsFarmWorksite, fromStorage: Boolean): CivWorldWork? {
+        val selection = scan.compost(world, approaches.workSpots[worker.id]?.target,
+            claimed = { farmClaimed(city, worker, building, it) },
+            read = { point, _ -> context.read(city, building, world, point) },
+            admit = { point -> admit(city, worker, building, world, point, fromStorage) })
+        return (selection as? CivsFarmWorksite.Selection.Ready)?.work
+    }
+
     /** Every farmer can harvest the whole field; admitted targets keep coworkers from duplicating it. */
     fun farmClaimed(city: Settlement, worker: CivWorker, building: CivBuilding, soil: CivPosition): Boolean = city.workers.any { other ->
         other.id != worker.id && other.assignment == building.id && context.plan(city, other)?.focus?.let { focus ->
@@ -134,13 +172,7 @@ internal class CivsFarmWorksites(context: CivsWorksiteContext, approaches: CivsW
             read = { point, report -> context.read(city, building, world, point, worker = worker.takeIf { report }) },
             blocked = { need -> context.blocked(worker, need.status, need.material, point = need.point,
                 reason = need.reason, blockMaterial = need.blockMaterial) },
-            admit = { point ->
-                val standing = approaches.beside(city, worker, building, world, point)
-                CivsFarmWorksite.Attempt(standing?.let { approach -> { action ->
-                    context.work(worker, building, approach, action.changes, action.inputs, action.outputs,
-                        action.status, action.duration, focus = action.focus)
-                } }, context.spotSearchPending)
-            })
+            admit = { point -> admit(city, worker, building, world, point) })
         return when (selection) {
             is CivsFarmWorksite.Selection.Ready -> selection.work
             CivsFarmWorksite.Selection.Exhausted -> {
@@ -151,4 +183,12 @@ internal class CivsFarmWorksites(context: CivsWorksiteContext, approaches: CivsW
         }
     }
 
+    private fun admit(city: Settlement, worker: CivWorker, building: CivBuilding, world: World, point: CivPosition,
+        compostFromStorage: Boolean = false): CivsFarmWorksite.Attempt {
+        val standing = approaches.beside(city, worker, building, world, point)
+        return CivsFarmWorksite.Attempt(standing?.let { approach -> { action ->
+            context.work(worker, building, approach, action.changes, action.inputs, action.outputs,
+                action.status, action.duration, focus = action.focus).copy(seedCompostFromStorage = compostFromStorage)
+        } }, context.spotSearchPending)
+    }
 }

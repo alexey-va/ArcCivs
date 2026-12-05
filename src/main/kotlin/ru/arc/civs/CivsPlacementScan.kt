@@ -332,8 +332,13 @@ internal sealed class CivsPlacementScan<T>(
                 val evacuated = custody != null && civsSameBuildingGeometry(custody.owner.target, building) &&
                     custody.parts.any { it.cell == captured }
                 val acceptedEmpty = (accepted || evacuated) && !civsContainerHasItems(state)
-                city != null && civsStorageChangingCell(captured) && civsConstructionStorageOwns(city, previous, building,
-                    position, acceptedEmpty) && (previous?.phase != BuildingPhase.SITE || acceptedHolders == null || accepted)
+                // Queue activation installs the new control and registers this barrel before recapture and evacuation.
+                val movingControl = upgradeProposal && city?.inventory?.mode == CivStorageMode.PHYSICAL &&
+                    previous?.phase == BuildingPhase.ACTIVE && previous.type == building.type && building.level == previous.level + 1 &&
+                    previous.control == position && building.control != null && building.control != position && block.type == Material.BARREL
+                city != null && civsStorageChangingCell(captured) && (movingControl ||
+                    civsConstructionStorageOwns(city, previous, building, position, acceptedEmpty)) &&
+                    (previous?.phase != BuildingPhase.SITE || acceptedHolders == null || accepted)
             } else false
             if (!holder && strictAutonomous && waterFoundation == null && position !in terrainOverlay && (previous?.phase != BuildingPhase.ACTIVE ||
                     !previous.bounds.contains(position.x, position.y, position.z)))

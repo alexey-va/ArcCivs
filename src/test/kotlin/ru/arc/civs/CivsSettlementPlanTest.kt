@@ -276,7 +276,7 @@ internal fun settlementPlanCity(): Settlement {
         "fixture", Stock(), listOf(hall), emptyList(), autonomy = CivAutonomy())
 }
 
-internal fun settlementPlanTemplates(): Map<BuildingType, Pair<CivBuilding, CivBuilding>> = CivsAutonomy.profile.associateWith { type ->
+internal fun settlementPlanTemplates(types: Collection<BuildingType> = CivsAutonomy.profile): Map<BuildingType, Pair<CivBuilding, CivBuilding>> = types.associateWith { type ->
     val template = CivBuilding(UUID(94, type.ordinal.toLong() + 100), type, 1, CivPosition(0, 0, 0), 0, "fixture/$type",
         CivBox(CivPosition(-3, 0, -7), CivPosition(3, 7, -1)), CivPosition(0, 1, 0), BuildingPhase.CONSTRUCTING)
     template to template.copy(level = type.maxLevel, bounds = CivBox(CivPosition(-4, 0, -9), CivPosition(4, 12, -1)))

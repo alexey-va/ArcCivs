@@ -659,7 +659,8 @@ object CivsRules {
         check(!CivsAutonomy.legacyStock(city) || autonomousForestry && city.autonomy?.paused == false, "invalid-assignment")
         if (forestry) try { CivsForestry.validateWork(city, work) } catch (_: IllegalArgumentException) { reject("stale-worksite") }
         val equipped = work.equipmentAfter?.let { CivsEquipment.replace(worker, it) } ?: worker
-        val supplied = if (autonomousForestry || work.equipmentAfter != null && work.changes.isEmpty()) equipped else CivsEquipment.consumeInputs(equipped, work.inputs)
+        val supplied = if (autonomousForestry || work.seedCompostFromStorage || work.equipmentAfter != null && work.changes.isEmpty())
+            equipped else CivsEquipment.consumeInputs(equipped, work.inputs)
         val produced = if (work.outputs.isNotEmpty())
             CivsEquipment.collectSupplies(supplied, work.outputs) else supplied
         val progressed = produced.copy(completedCycles = add(worker.completedCycles, 1), nextDeliveryAt = add(now, 1_000))

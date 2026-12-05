@@ -389,6 +389,10 @@ internal class CivsCitizenWork(
             if (actor.outputReturn != null) { actor.outputReturn = null; routes.cancelRoute(actor) }
             return false
         }
+        val work = actor.plan.worldWork
+        if (building.type == BuildingType.FARM && city.inventory.mode == CivStorageMode.PHYSICAL &&
+            (work?.seedCompost == true || fullOutput != null && actor.outputReturn == null &&
+                work?.worksWithFullFarmStore == true && citizenHasCapacity(city, actor.plan))) return false
         // Only a definite full-barrel rejection releases outputReturn in drainSupplies.
         // An uncertain accepted transfer keeps its existing pin and never enters leisure.
         if (!couriers.sourceOffersCargo(actor, city, worker)) {

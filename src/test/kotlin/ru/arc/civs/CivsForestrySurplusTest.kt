@@ -151,6 +151,56 @@ class CivsForestrySurplusTest : FunSpec({
         restored.forestryJobs shouldBe city.forestryJobs
     }
 
+    test("a waiting paid log row keeps one exact forester while the family and garrison still need oak") {
+        val base = surplusCity()
+        val forest = base.buildings.last().copy(level = 3, production = "OAK_LOG")
+        val foresters = List(3) { i -> base.workers.single().copy(id = UUID(0, i + 1L), assignment = forest.id) }
+        val quarry = forest.copy(id = UUID(0, 40), type = BuildingType.QUARRY, production = null)
+        val miner = foresters.first().copy(id = UUID(0, 41), assignment = quarry.id,
+            items = MutableList<CivResidentItem?>(CivsEquipment.SLOTS) { null }.also {
+                it[CivsEquipment.BAG] = CivResidentItem("SPRUCE_LOG", 32)
+            })
+        val city = surplusDemand(base.copy(buildings = listOf(base.buildings.first(), forest, quarry),
+            workers = foresters + miner, autonomy = CivAutonomy(), settings = CivSettlementSettings(
+                garrisonSupplies = true, garrisonReplacement = mapOf("OAK_LOG" to 16L))), mapOf("SPRUCE_LOG" to 139L))
+        val pausedRow = requireNotNull(city.construction).copy(payment = CivConstructionPayment(awaiting = mapOf("SPRUCE_LOG" to 1L)))
+        val waiting = city.copy(construction = pausedRow)
+        val stock = mapOf("OAK_LOG" to 406L)
+        val before = city.review(stock)
+        val old = foresters.map { before.orders.getValue(it.id) }
+        old.count { it.material == "OAK_LOG" && !it.anyTimber } shouldBe 2
+        old.count(CivProductionOrder::anyTimber) shouldBe 1
+        val after = waiting.review(stock, before)
+        val lots = foresters.map { after.orders.getValue(it.id) }
+        lots.filter { it.material == "OAK_LOG" } shouldBe old.filterNot(CivProductionOrder::anyTimber)
+        lots.single { it.material == "SPRUCE_LOG" }.anyTimber shouldBe false
+        waiting.review(stock, after).orders shouldBe after.orders
+        val funded = waiting.copy(construction = pausedRow.copy(payment = CivConstructionPayment(reservedBatch = 0)))
+        foresters.map { funded.review(stock, before).orders.getValue(it.id) } shouldBe old
+        val enough = waiting.review(stock + ("SPRUCE_LOG" to 300L), before)
+        foresters.map { enough.orders.getValue(it.id) } shouldBe old
+
+        val hut = forest.copy(id = UUID(0, 42), type = BuildingType.BUILDER_HUT, production = null)
+        val depot = forest.copy(id = UUID(0, 43), type = BuildingType.WAREHOUSE, production = null)
+        val last = waiting.copy(buildings = waiting.buildings + hut + depot,
+            workers = waiting.workers + foresters.first().copy(id = UUID(0, 44), assignment = depot.id),
+            construction = pausedRow.copy(materials = mapOf("SPRUCE_LOG" to 1L)))
+        fun lastLots(depotStock: Long = 0, cargo: List<CivCourierPlan> = emptyList()): List<CivProductionOrder> {
+            val observation = surplusSnapshot(last, stock + ("SPRUCE_LOG" to depotStock)).let { snapshot ->
+                val hall = snapshot.stores.getValue(last.buildings.first().id)
+                snapshot.copy(stores = snapshot.stores + (hall.id to hall.copy(stock = stock)) + (depot.id to snapshot.stores.getValue(depot.id)
+                    .copy(stock = mapOf("SPRUCE_LOG" to depotStock))))
+            }
+            val board = CivsProductionOrders.allocate(CivsProductionOrders.survey(last, observation, SURPLUS_NOW),
+                observation, emptyMap(), before, SURPLUS_NOW, cargo)
+            return foresters.map { board.orders.getValue(it.id) }
+        }
+        lastLots().single { it.material == "SPRUCE_LOG" }.anyTimber shouldBe false
+        lastLots(depotStock = 1) shouldBe old
+        val shipment = CivCargo(UUID(0, 45), depot.id, depot.id, hut.id, depot.entrance, "SPRUCE_LOG", 1, inventoryBacked = true)
+        lastLots(cargo = listOf(CivCourierPlan(shipment, hut.id, hut.entrance, true))) shouldBe old
+    }
+
     test("plain carried goods are counted once and historical pre-bag cargo remains owned") {
         val base = surplusCity()
         val source = base.buildings.last()

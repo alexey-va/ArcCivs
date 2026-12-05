@@ -476,7 +476,9 @@ internal class CivsBuildingRequests(
                 if (target.control != building.control) {
                     ownsReservation = false
                     authority.releaseCity(city.id)
-                    storageActions.relocateControl(city, building, requireNotNull(target.control)).whenCompleteSync(tasks) { relocated, relocationFailure ->
+                    val automaticUpgrade = city.autonomy != null && !sitePlan.adminPlacement && target.level == building.level + 1
+                    storageActions.relocateControl(city, building, requireNotNull(target.control),
+                        autonomousUpgrade = automaticUpgrade).whenCompleteSync(tasks) { relocated, relocationFailure ->
                         if (relocationFailure != null) completeActivation(relocationFailure)
                         else runCatching { activateBuilding(requireNotNull(relocated), requireNotNull(relocated.building(buildingId)), player, selectedQueuedBuilding) }
                             .onSuccess { activated -> activated.whenCompleteSync(tasks) { _, activationFailure ->

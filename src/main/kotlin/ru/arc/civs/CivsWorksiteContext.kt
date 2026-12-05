@@ -42,11 +42,13 @@ data class CivWorldWork(
     val miningExcavation: CivPosition? = null,
     /** Exact untouched reachable rock face for an authorized one-cell adjacent lava clearance. */
     val miningFrontierBefore: String? = null,
+    /** A farm may use native surplus while preserving the separately held sowing reserve in the bag. */
+    val seedCompostFromStorage: Boolean = false,
 ) {
     val cropCare: Boolean get() = status == "watering" || status == "fertilizing"
 
-    // Equipment-only actions explicitly pick up goods from storage; ordinary work uses carried supplies first.
-    fun storageInputs(worker: CivWorker): Map<String, Long> = if (equipmentAfter != null && changes.isEmpty()) inputs
+    // Explicit native inputs and equipment pickups use storage; other work uses carried supplies first.
+    fun storageInputs(worker: CivWorker): Map<String, Long> = if (seedCompostFromStorage || equipmentAfter != null && changes.isEmpty()) inputs
         else CivsEquipment.storageInputs(worker, inputs)
 }
 

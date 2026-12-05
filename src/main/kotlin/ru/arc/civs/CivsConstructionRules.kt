@@ -255,6 +255,7 @@ internal object CivsConstructionRules {
         CivsRules.check(city.radius <= Int.MAX_VALUE - growth, "arithmetic-overflow")
         return CivsRules.changed(city, city.copy(radius = city.radius + growth,
             buildings = city.buildings.map { if (it.id == finished.id) finished else it }, construction = null,
+            autonomy = city.autonomy?.let { if (it.requestedWorkshop == finished.type) it.copy(requestedWorkshop = null) else it },
             roadRouteOverrides = CivsInfrastructureRebuild.finishedRoutes(city, previous, finished),
             mineProgress = if (mineUpgrade)
                 city.mineProgress.orEmpty() - finished.id.toString() else city.mineProgress,

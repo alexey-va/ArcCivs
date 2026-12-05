@@ -145,10 +145,13 @@ object CivsLogistics {
         if (building.type == BuildingType.TAVERN) return if (building.phase == BuildingPhase.ACTIVE && building.control != null)
             mapOf("BREAD" to CivsResidentFood.tavernStock(city)) else emptyMap()
         if (building.type == BuildingType.UNIVERSITY) return CivsProduction.inputs(city, building)
+        val pantry = if (building.type == BuildingType.TOWN_HALL && building.phase == BuildingPhase.ACTIVE &&
+            building.control != null && CivsResidentFood.tavern(city) == null && CivsResidentFood.localBakery(city) != null)
+            mapOf("BREAD" to CivsResidentFood.tavernStock(city)) else emptyMap()
         // Automatic carpentry reserves only an accepted batch, in the supply allocator.
         if (building.type == BuildingType.SAWMILL) return emptyMap()
         val workers = city.workers.count { it.assignment == building.id && it.cargo == null }
-        if (workers == 0) return emptyMap()
+        if (workers == 0) return pantry
         return (CivsProduction.inputs(city, building) + when (building.type) {
             BuildingType.FARM -> mapOf((when (CivsProduction.material(building)) { "CARROT" -> "CARROT"; "POTATO" -> "POTATO"; else -> "WHEAT_SEEDS" }) to 16L, "BONE_MEAL" to 16L, "IRON_HOE" to 1L)
             BuildingType.FORESTER -> mapOf(requireNotNull(CivsProduction.material(building)).removeSuffix("_LOG") + "_SAPLING" to 4L, "DIRT" to 4L, "IRON_AXE" to 1L)
@@ -156,7 +159,7 @@ object CivsLogistics {
             else -> emptyMap()
         }).filterValues { it > 0 }.mapValues { (_, amount) ->
             Math.multiplyExact(amount, workers.toLong())
-        }
+        } + pantry
     }
 
     private fun withMinimumStock(stock: Map<String, Long>, reserve: Map<String, Long>?): Map<String, Long> {

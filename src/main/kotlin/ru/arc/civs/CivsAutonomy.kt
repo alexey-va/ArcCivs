@@ -10,7 +10,9 @@ data class CivAutonomy(val paused: Boolean = false, val recruitmentMinutes: Int 
     /** Adopted geometry only; unpaid plots are not sites, stock, workers or construction receipts. */
     val plan: CivSettlementPlan? = null,
     /** Legacy capacity observation; physical Auto reads ordinary native storage. */
-    val storage: Map<String, CivAutonomousStore>? = null)
+    val storage: Map<String, CivAutonomousStore>? = null,
+    /** A local consumer selected from a full native workplace. Keep its parcel choice across restarts. */
+    val requestedWorkshop: BuildingType? = null)
 
 data class CivAutonomyGoal(
     val type: BuildingType,
@@ -36,7 +38,10 @@ object CivsAutonomy {
         BuildingType.FARM, BuildingType.FARM)
     val profile = baseProfile + industryProfile
     val completeProfile = baseProfile + List(HOUSE_COUNT - 1) { BuildingType.HOUSE } + industryProfile + expansionProfile
-    val allowedTypes = profile.toSet() + setOf(BuildingType.WALL, BuildingType.GATE, BuildingType.ROAD, BuildingType.PLAN_BOARD, BuildingType.DECORATION)
+    internal val consumers = listOf(BuildingType.BAKERY, BuildingType.CRUSHER, BuildingType.SAWMILL,
+        BuildingType.STONEMASON, BuildingType.SMELTERY, BuildingType.BLACKSMITH, BuildingType.LIBRARY)
+    val plotTypes = profile.toSet() + consumers
+    val allowedTypes = plotTypes + setOf(BuildingType.WALL, BuildingType.GATE, BuildingType.ROAD, BuildingType.PLAN_BOARD, BuildingType.DECORATION)
     private val upgrades = listOf(BuildingType.FORESTER, BuildingType.QUARRY, BuildingType.FARM,
         BuildingType.WAREHOUSE, BuildingType.HOUSE, BuildingType.BUILDER_HUT, BuildingType.TAVERN, BuildingType.GUARD_TOWER)
 
@@ -95,6 +100,7 @@ object CivsAutonomy {
             it.type == BuildingType.TOWN_HALL && it.phase == BuildingPhase.SITE
         }?.let { return goal(it) }
         val hall = city.buildings.first { it.type == BuildingType.TOWN_HALL }
+        workshopGoal(city)?.let { return it }
         var hallUpgrade: CivAutonomyGoal? = null
         for (type in baseProfile) {
             val existing = city.buildings.firstOrNull { it.type == type }
@@ -198,11 +204,42 @@ object CivsAutonomy {
     internal fun pendingFortifications(city: Settlement): List<CivSettlementPlot> = CivsSettlementPlans.current(city)?.plots
         .orEmpty().filter { it.fortification != null && city.building(it.building.id)?.phase != BuildingPhase.ACTIVE }
 
+    internal fun workshopGoal(city: Settlement): CivAutonomyGoal? {
+        val type = city.autonomy?.requestedWorkshop ?: return null
+        if (city.inventory?.mode != CivStorageMode.PHYSICAL || city.level() < 2 ||
+            CivsRules.buildingCount(city) >= CivsRules.MAX_BUILDINGS || city.buildings.any { it.type == type }) return null
+        val required = if (type == BuildingType.BLACKSMITH) CivResearchId.METALLURGY else CivsResearch.required(type, 1)
+        val next = if (required == null || CivsResearch.has(city, required)) type else BuildingType.UNIVERSITY
+        return if (city.buildings.any { it.type == next }) null else goal(city, next, 1, null)
+    }
+
+    /** A full producer or depot can fund a local customer from its actual unreserved ingredients. */
+    internal fun missingConsumer(city: Settlement, snapshot: CivSupplySnapshot): BuildingType? {
+        if (city.autonomy?.paused != false || city.autonomy.requestedWorkshop != null ||
+            city.inventory?.mode != CivStorageMode.PHYSICAL || city.level() < 2 || city.pendingDeletion != null ||
+            city.construction != null || !city.constructionQueue.isNullOrEmpty() ||
+            city.buildings.any { it.phase != BuildingPhase.ACTIVE } || CivsRules.buildingCount(city) >= CivsRules.MAX_BUILDINGS) return null
+        val full = snapshot.stores.values.filter { store ->
+            store.type == BuildingType.WAREHOUSE && store.capacity.emptySlots == 0 ||
+                store.outputMaterial != null && store.capacity.outputEmptySlots == 0
+        }
+        if (full.isEmpty()) return null
+        fun surplus(store: CivSupplyStore, material: String): Long = ((store.stock[material] ?: 0L) -
+            (store.bufferedStock[material] ?: 0L) - (store.desiredStock[material] ?: 0L)).coerceAtLeast(0)
+        return consumers.firstOrNull { type ->
+            city.buildings.none { it.type == type } && CivsProduction.options(type).any { output ->
+                val inputs = CivsProduction.inputs(type, output)
+                inputs.isNotEmpty() && inputs.any { (material, count) -> full.any { surplus(it, material) >= count } } &&
+                    inputs.all { (material, count) -> snapshot.stores.values.any { surplus(it, material) >= count } }
+            }
+        }
+    }
+
     /** Caller supplies fresh capacity pressure; an accepted site or order keeps its existing priority. */
     internal fun capacityGoal(city: Settlement, maximumLevel: (CivBuilding) -> Int): CivAutonomyGoal? {
         if (city.autonomy?.paused != false || city.inventory?.mode != CivStorageMode.PHYSICAL || city.pendingDeletion != null ||
             city.construction != null || city.constructionQueue.orEmpty().isNotEmpty() ||
-            city.buildings.any { it.phase == BuildingPhase.SITE }) return null
+            city.buildings.any { it.phase == BuildingPhase.SITE } || city.autonomy.requestedWorkshop != null) return null
         val warehouse = city.buildings.firstOrNull { it.type == BuildingType.WAREHOUSE && it.phase == BuildingPhase.ACTIVE &&
             it.level < minOf(it.type.maxLevel, maximumLevel(it), city.level()) } ?: return null
         return goal(city, warehouse.type, warehouse.level + 1, warehouse.id)
@@ -248,6 +285,7 @@ object CivsAutonomy {
 
     internal fun infrastructureDue(city: Settlement, ordinary: CivAutonomyGoal?): Boolean {
         if (ordinary?.ready == true) {
+            if (city.autonomy?.requestedWorkshop != null && ordinary == workshopGoal(city)) return false
             val housingPriority = when (ordinary.type) {
                 BuildingType.HOUSE -> if (ordinary.targetLevel == 1)
                     city.buildings.none { it.type == BuildingType.HOUSE && it.phase == BuildingPhase.ACTIVE }
