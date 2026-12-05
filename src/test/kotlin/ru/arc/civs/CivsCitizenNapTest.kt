@@ -44,7 +44,7 @@ class CivsCitizenNapTest : FunSpec({
         }
     }
 
-    test("a viewer who comes closer after a missed attempt can see a nap at a completed local walk") {
+    test("a viewer who comes closer after a missed attempt can see a walker take a safe nap") {
         residentRuntime(workerId = UUID(0, 42)) { h ->
             h.background = true
             val visual = NapVisualProbe(h)
@@ -64,7 +64,7 @@ class CivsCitizenNapTest : FunSpec({
                     if (tick % 20 == 0) h.owner.pulse(requireNotNull(h.navigationNow))
                 }
             }
-            walk.legs shouldBe walk.legLimit
+            (walk.legs > 0) shouldBe true
             visual.opened shouldBe 1
             h.actor().npc.isSeated shouldBe true
             h.routeIdentity() shouldBe null

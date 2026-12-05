@@ -24,6 +24,8 @@ internal data class CivSupplyStore(val id: UUID, val entrance: CivPosition, val 
     val redistributionDepot: Boolean = false, val bufferedStock: Map<String, Long> = emptyMap(),
     val alternateOutputs: Set<String> = emptySet()) {
     fun produces(material: String): Boolean = outputMaterial == material || material in alternateOutputs
+    fun suppliesInput(target: BuildingType?, material: String): Boolean =
+        produces(material) || CivsLogistics.minedIronInput(type, target, material)
 
     fun canEvacuate(): Boolean = redistributionDepot && type == BuildingType.WAREHOUSE &&
         capacity.virtualRoom == null && capacity.emptySlots == 0
@@ -431,15 +433,24 @@ internal class CivsSupplyDispatcher(
                             CivsProductionOrders.allocate(survey, data, emptyMap(), previousProduction, now))
                     }
                     // A selected ordinary lot and a catalogue craft cannot spend the same worker cycle.
-                    val craftWorkers = data.craftWorkers.filter { candidate ->
+                    val missingTools = data.requests.filter(data::missingWorkTool).mapTo(hashSetOf()) { it.material }
+                    val craftWorkers = data.craftWorkers.mapNotNull { candidate ->
                         val batch = previousProduction.orders[candidate.workerId]
                         val craft = data.craftJobs[candidate.workerId]
-                        craft?.cycle == candidate.cycle && craft.buildingId == candidate.buildingId ||
+                        if (craft?.cycle == candidate.cycle && craft.buildingId == candidate.buildingId ||
                             batch == null || batch.buildingId != candidate.buildingId ||
                             candidate.cycle !in batch.fromCycle until batch.untilCycle ||
-                            batch.configured != data.stores[candidate.buildingId]?.outputMaterial
+                            batch.configured != data.stores[candidate.buildingId]?.outputMaterial) return@mapNotNull candidate
+                        if (candidate.type != BuildingType.BLACKSMITH || missingTools.isEmpty()) return@mapNotNull null
+                        // Loose stock can pay for a missing work tool. Finish the current kit once its inputs are carried.
+                        val incoming = data.retained.values.filter { it.carrying && it.destinationBuildingId == candidate.buildingId }
+                        val funded = CivsProduction.inputs(candidate.type, batch.material).all { (material, count) ->
+                            (candidate.carried[material] ?: 0L) + incoming.filter { it.cargo.material == material }
+                                .sumOf { it.cargo.amount } >= count
+                        }
+                        if (funded) null else candidate.copy(outputs = candidate.outputs?.intersect(missingTools) ?: missingTools)
                     }
-                    val available = if (craftWorkers.size == data.craftWorkers.size) data else data.copy(craftWorkers = craftWorkers)
+                    val available = if (craftWorkers == data.craftWorkers) data else data.copy(craftWorkers = craftWorkers)
                     allocateCivSupplies(available, ages, lastAssigned, workers, trips, now, cancelled, previousProduction)
                 }, executor)
             }
@@ -472,6 +483,8 @@ internal class CivsSupplyDispatcher(
                     city.lastAssigned[worker] = now
                 city.plans = result.plans.toMap()
                 city.crafts = result.crafts.toMap()
+                if (city.crafts.keys.any(city.production.orders::containsKey))
+                    city.production = city.production.copy(orders = city.production.orders - city.crafts.keys)
                 city.provisionStaffing = if (!city.requested && (result.production == null || production != null))
                     result.provisionStaffing else emptyMap()
                 city.observation = if (snapshot.productionSurvey == null && snapshot.provisions == null) snapshot
@@ -716,7 +729,7 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
             cargo.sourceWorkerId in busySources || !cargo.redistribution && key != null && (demand[key] ?: 0) < cargo.amount ||
             (cargo.sourceBuildingId == cargo.warehouseId || cargo.directInput) && key == null ||
             cargo.directInput && (snapshot.autonomousStock || source == null || source.outputMaterial == null ||
-                key?.construction != true && !source.produces(cargo.material) ||
+                key?.construction != true && !source.suppliesInput(stores[plan.destinationBuildingId]?.type, cargo.material) ||
                 source.capacity.virtualRoom != null || stores[cargo.warehouseId]?.capacity?.virtualRoom != null ||
                 stores[plan.destinationBuildingId]?.capacity?.virtualRoom != null) ||
             cargo.redistribution && !redistributionReady(plan)) continue

@@ -25,7 +25,7 @@ class CivsCitizenWanderHandoffTest : FunSpec({
                     actor.npc.location.y shouldBe 64.0
                 }
             }
-            ticks shouldBe 27 // Three unit legs, each eight full strides and one remainder.
+            ticks shouldBe 26 // The prepared second and third cells share one ordinary stride at their join.
             walk.legs shouldBe 3
             walk.maxHandoffMillis shouldBe 50L
             actor.route shouldBe null
@@ -57,6 +57,22 @@ class CivsCitizenWanderHandoffTest : FunSpec({
         }
     }
 
+    test("a wall built in a queued street stops the resident on the last clear cell") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            h.wanderCorridor(4)
+            val actor = h.actor()
+            h.readyLocalWalk(actor, 4.5, .5, legLimit = 4)
+            repeat(10) { h.navigate() }
+            val route = requireNotNull(actor.route)
+            route.motion.remainingNodes shouldBe 3
+            for (y in 64..65) h.world.getBlockAt(4, y, 3).type = Material.STONE
+            repeat(30) { h.navigate() }
+            actor.route shouldBe null
+            actor.npc.location.point() shouldBe CitizenPoint(4.5, 64.0, 2.5)
+            h.requireNoWanderCredit()
+        }
+    }
+
     fun verifySharedHandoffAfter(handoffDelay: Long) {
         residentRuntime(workerId = UUID(0, 42)) { h ->
             val neighbours = listOf(UUID(0, 43), UUID(0, 44))
@@ -83,14 +99,12 @@ class CivsCitizenWanderHandoffTest : FunSpec({
             h.navigate(handoffDelay)
             actors.indices.count { actors[it].route !== originalRoutes[it] } shouldBe 3
             actors[waiting].route?.wanderWalk shouldBe walks[waiting]
-            actors[waiting].npc.location.point() shouldBe atEndpoint
-            h.navigate()
             (actors[waiting].npc.location.point().distanceSquared(atEndpoint) in .000001.. .014) shouldBe true
-            walks[waiting].maxHandoffMillis shouldBe handoffDelay + 50L
+            walks[waiting].maxHandoffMillis shouldBe handoffDelay
 
             // The newly started leg still has to make progress before its own movement deadline.
             val inTransit = actors[waiting].npc.location.point()
-            h.navigate(3_100)
+            h.navigate(requireNotNull(actors[waiting].route).timeoutMillis + 1)
             actors[waiting].route shouldBe null
             actors[waiting].npc.location.point() shouldBe inTransit
             walks[waiting].legs shouldBe 1

@@ -363,6 +363,98 @@ class CivsSupplyDispatcherTest : FunSpec({
         }
     }
 
+    test("an ordinary shovel lot funds its carried kit and yields the next cycle to missing work tools") {
+        MockBukkitTestRuntime.open().use { paper ->
+            val tasks = LifecycleTaskScope(BukkitTaskScheduler(paper.createSimplePlugin("RequiredWorkTool")))
+            val work = BudgetedTaskQueue(tasks, maximumSteps = 1, nanoTime = { 0L })
+            val base = forestryCity(autonomous = false)
+            val forest = base.buildings.last().copy(control = base.buildings.last().anchor)
+            fun building(id: Long, type: BuildingType) = forest.copy(id = UUID(0, id), type = type, production = null)
+            val smith = building(40, BuildingType.BLACKSMITH)
+            val kiln = building(41, BuildingType.SMELTERY)
+            val depot = building(42, BuildingType.WAREHOUSE)
+            val tower = building(43, BuildingType.GUARD_TOWER)
+            fun worker(id: Long, at: CivBuilding) = base.workers.single().copy(id = UUID(0, id), assignment = at.id)
+            var smithWorker = worker(51, smith)
+            var kilnWorker = worker(52, kiln)
+            val courier = worker(53, depot)
+            val others = List(3) { worker(60L + it, forest) } + listOf(courier, worker(54, tower))
+            val city = base.copy(inventory = CivInventory(CivStorageMode.PHYSICAL), autonomy = CivAutonomy(),
+                research = CivResearchState(setOf(CivResearchId.METALLURGY)), settings = CivSettlementSettings(garrisonSupplies = true),
+                buildings = listOf(base.buildings.first().copy(control = base.buildings.first().anchor), forest, smith, kiln, depot, tower))
+            var depotStock = mapOf("CHARCOAL" to 32L, "STICK" to 6L)
+            var smithCarries = emptyMap<String, Long>()
+            var carried = emptyMap<UUID, CivCourierPlan>()
+            var needed = 0L
+            var shovels = 3L
+            var seed = true
+            var now = 10_000L
+            lateinit var dispatcher: CivsSupplyDispatcher
+            dispatcher = CivsSupplyDispatcher(tasks, work, { _, _ ->
+                val current = city.copy(workers = others + listOf(smithWorker, kilnWorker))
+                val raw = supplyObservation(current, mapOf(depot.id to depotStock))
+                val observed = raw.inputKey as CivSupplyObservation
+                val snapshot = raw.copy(inputKey = observed.copy(capture = observed.capture.copy(complete = true,
+                    startedAtMillis = now, plainStock = depotStock), itemReceipt = UUID(0, 90).takeIf { seed }),
+                    requests = listOf(CivSupplyRequest(tower.id, "IRON_SHOVEL", shovels, 0), CivSupplyRequest(forest.id, "IRON_AXE", needed, 0)),
+                    retained = carried, craftJobs = dispatcher.craftJobs(city.id),
+                    craftWorkers = listOf(CivCraftWorker(smithWorker.id, smith.id, smithWorker.completedCycles, 2, smithCarries, false, smith.type),
+                        CivCraftWorker(kilnWorker.id, kiln.id, kilnWorker.completedCycles, 2, emptyMap(), false, kiln.type,
+                            CivsProduction.options(current, kiln).toSet())),
+                    stackSizes = CivsCarpentry.materials.associateWith { 64 })
+                val survey = if (dispatcher.productionReviewDue(city.id, now)) CivsProductionOrders.survey(current, snapshot, now) else null
+                val step: () -> CivSupplySnapshot? = { snapshot.copy(productionSurvey = survey) }
+                step
+            }, { _, _ -> true }, Executor(Runnable::run), { now })
+            fun pulse() { paper.performTicks(1); now += 1_000; dispatcher.request(city.id); dispatcher.pulse() }
+            try {
+                pulse()
+                val ordinary = requireNotNull(dispatcher.productionOrder(city.id, smithWorker))
+                ordinary.material shouldBe "IRON_SHOVEL"
+                ordinary.untilCycle shouldBe 3L
+                seed = false
+                needed = 3
+                pulse()
+                val iron = requireNotNull(dispatcher.craftJob(city.id, kilnWorker.id))
+                iron.demandMaterial shouldBe "IRON_AXE"
+                iron.inputs shouldBe mapOf("RAW_IRON" to 8L, "CHARCOAL" to 1L)
+                depotStock = depotStock + ("IRON_INGOT" to 8L)
+                kilnWorker = kilnWorker.copy(completedCycles = 1)
+                smithCarries = mapOf("IRON_INGOT" to 1L)
+                val sticks = CivCargo(UUID(0, 91), depot.id, depot.id, smith.id, depot.entrance, "STICK", 2, inventoryBacked = true)
+                carried = mapOf(courier.id to CivCourierPlan(sticks, smith.id, smith.entrance, true))
+                pulse()
+                dispatcher.productionOrder(city.id, smithWorker) shouldBe ordinary
+                dispatcher.craftJob(city.id, smithWorker.id) shouldBe null
+                carried = emptyMap()
+                smithCarries = CivsProduction.inputs(smith)
+                pulse()
+                dispatcher.productionOrder(city.id, smithWorker) shouldBe ordinary
+                dispatcher.craftJob(city.id, smithWorker.id) shouldBe null
+                smithWorker = smithWorker.copy(completedCycles = 1)
+                smithCarries = emptyMap()
+                shovels--
+                pulse()
+                requireNotNull(dispatcher.craftJob(city.id, smithWorker.id)).let { axe ->
+                    axe.material shouldBe "IRON_AXE"
+                    axe.inputs shouldBe mapOf("IRON_INGOT" to 3L, "STICK" to 2L)
+                    axe.targetBuildingId shouldBe forest.id
+                }
+                dispatcher.productionOrder(city.id, smithWorker) shouldBe null
+                smithWorker = smithWorker.copy(completedCycles = 2)
+                depotStock = depotStock + mapOf("IRON_INGOT" to 5L, "STICK" to 4L)
+                needed = 2
+                pulse()
+                dispatcher.craftJob(city.id, smithWorker.id)?.material shouldBe "IRON_AXE"
+                smithWorker = smithWorker.copy(completedCycles = 3)
+                depotStock = depotStock + mapOf("IRON_INGOT" to 2L, "STICK" to 2L)
+                needed = 0
+                pulse()
+                dispatcher.craftJob(city.id, smithWorker.id)?.material shouldBe "IRON_SHOVEL"
+            } finally { dispatcher.close(); work.close(); tasks.close() }
+        }
+    }
+
     test("focused supply diagnostics expose accepted tool and upkeep stock requests before truncation without recapture") {
         MockBukkitTestRuntime.open().use { paper ->
             val tasks = LifecycleTaskScope(BukkitTaskScheduler(paper.createSimplePlugin("SupplyDiagnostics")))

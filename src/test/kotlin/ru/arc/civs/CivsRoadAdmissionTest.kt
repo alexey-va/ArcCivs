@@ -123,6 +123,23 @@ class CivsRoadAdmissionTest : FunSpec({
         maintenance.plan(after, after.workers.single())!!.cycle shouldBe after.workers.single().completedCycles
     }
 
+    test("a detached building survey can start during a grade pass while real repairs keep their builder") {
+        val (city, plans) = roadAdmissionHill()
+        val native = mockk<CivsWorld>()
+        every { native.captureRoadUpkeep(any(), any(), any(), any()) } answers { roadAdmissionWork(city, thirdArg()) }
+        val maintenance = CivsRoadMaintenance(native) { 0 }
+        val network = CivsRoadMaintenance.prepare(city, plans)
+        maintenance.publish(city, network)
+
+        maintenance.admitPlanning(city) { true } shouldBe true
+        maintenance.admitDevelopment(city) shouldBe false
+        maintenance.requirements(city) shouldBe emptyMap()
+        val repair = requireNotNull(maintenance.plan(city, city.workers.single()))
+        repair.upkeep shouldBe network.targets.single { it.routeOverride != null }
+        maintenance.admitPlanning(city) { true } shouldBe false
+        maintenance.admitDevelopment(city) shouldBe false
+    }
+
     test("the first route override waits for its fresh network and every remaining repairable grade column") {
         val (city, plans) = roadAdmissionHill()
         val beforeNetwork = CivsRoadMaintenance.prepare(city, plans)

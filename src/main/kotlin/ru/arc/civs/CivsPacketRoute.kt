@@ -23,7 +23,7 @@ internal class CitizenContainerRouteGoal(val container: CivPosition, val accepts
 internal class CitizenPacketRoute(
     private val world: World,
     from: Location,
-    private val target: Location,
+    private var target: Location,
     private val allowed: (CivPosition) -> Boolean,
     private val stepAllowed: (CitizenPoint, CitizenPoint) -> Boolean,
     private val travelCost: (org.bukkit.block.Block) -> Double,
@@ -42,6 +42,7 @@ internal class CitizenPacketRoute(
         private var highWater = 0.0
         var profileChecked = false
         var corridorChecked = false
+        var checkLocalStep = false
 
         private fun projection(at: CitizenPoint): Double = if (length < .000001) 0.0 else
             (((at.x - start.x) * (point.x - start.x) + (at.y - start.y) * (point.y - start.y) +
@@ -65,6 +66,7 @@ internal class CitizenPacketRoute(
     private val minimumY = world.minHeight
     private val maximumY = world.maxHeight
     private val path = ArrayDeque<Waypoint>()
+    private var admitLocalStep: ((CitizenPoint, CitizenPoint) -> Boolean)? = null
     private var earlySteps: MutableList<CitizenPlannedStep>? = null
     private var allowEarlyMovement = true
     private var visited = 0
@@ -124,8 +126,12 @@ internal class CitizenPacketRoute(
     val earlyStartPending: Boolean get() = searching && earlySteps != null
     internal var pickupEndpoint: CitizenPoint? = null
     internal val hasContainerGoal: Boolean get() = pickup != null
-    internal fun reservedDestination(authored: Location): Location? =
-        if (pickup == null) authored else pickupEndpoint?.let { Location(world, it.x, it.y, it.z) }
+    internal fun reservedDestination(authored: Location): Location? = when {
+        pickup != null -> pickupEndpoint?.let { Location(world, it.x, it.y, it.z) }
+        admitLocalStep != null -> destination ?: authored
+        else -> authored
+    }
+    internal val lastStepFrom: CitizenPoint get() = path.peekLast()?.start ?: origin
     val remainingNodes: Int get() = path.size
     /** The request received a hint; ordinary wider-search fallback may still be needed. */
     internal val hasCourierCorridorHint: Boolean get() = corridor != null
@@ -274,6 +280,36 @@ internal class CitizenPacketRoute(
         path.addLast(Waypoint(origin, end, action = if (origin.y == end.y) CitizenRouteAction.WALK else CitizenRouteAction.STEP))
         searching = false
         preparationPhase = "local"
+    }
+
+    /** A local flood already chose adjacent feet. Keep each waypoint and check its live clearance before entering it. */
+    internal fun readyWanderPath(points: List<CitizenPoint>, admit: (CitizenPoint, CitizenPoint) -> Boolean) {
+        admitLocalStep = admit
+        addWanderSteps(points, origin, firstAdmitted = true)
+        searching = false
+        preparationPhase = "local"
+    }
+
+    internal fun appendWanderPath(points: List<CitizenPoint>): Boolean {
+        val from = path.peekLast()?.point ?: return false
+        if (admitLocalStep == null || finished || failure != null) return false
+        addWanderSteps(points, from, firstAdmitted = false)
+        val end = points.last()
+        target = Location(world, end.x, end.y, end.z)
+        return true
+    }
+
+    private fun addWanderSteps(points: List<CitizenPoint>, from: CitizenPoint, firstAdmitted: Boolean) {
+        var previous = from
+        for ((i, point) in points.withIndex()) {
+            val start = previous
+            val action = if (start.y == point.y) CitizenRouteAction.WALK else CitizenRouteAction.STEP
+            path += Waypoint(start, point, corner = false, action = action).also { step ->
+                step.corridorChecked = true
+                step.checkLocalStep = i != 0 || !firstAdmitted
+            }
+            previous = point
+        }
     }
 
     /** Direct deterministic driver; production requests use the owner/executor and the identical solver. */
@@ -588,6 +624,10 @@ internal class CitizenPacketRoute(
             var entry = path.firstOrNull()
             if (entry == null) { finishSegment(); break }
             if (entry.action.isSpecialTraversal) break
+            if (entry.checkLocalStep) {
+                if (!requireNotNull(admitLocalStep)(entry.start, entry.point)) { fail("target-unavailable"); break }
+                entry.checkLocalStep = false
+            }
             if (entry.action == CitizenRouteAction.STEP && !entry.profileChecked && entry.profileTerrain == null) {
                 entry.profileChecked = true
                 prepareStepProfile(entry, point)

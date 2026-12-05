@@ -3726,7 +3726,7 @@ class CivsResidentsRuntimeTest : FunSpec({
             separated() shouldBe true
             val walked = ids.associateWith { 0.0 }.toMutableMap()
             val movingFrames = ids.associateWith { 0 }.toMutableMap()
-            val outings = ids.associateWith { mutableSetOf<Long>() }
+            val visited = ids.associateWith { List(2) { mutableSetOf<CivPosition>() } }
             var mixedMotion = false
             val frames = 1_200
             for (tick in 1..frames) {
@@ -3736,18 +3736,19 @@ class CivsResidentsRuntimeTest : FunSpec({
                     h.owner.pulse(requireNotNull(h.navigationNow))
                     val targets = ids.mapNotNull { id ->
                         val route = h.actor(id).route ?: return@mapNotNull null
-                        route.wanderWalk?.let { outings.getValue(id) += it.startedAt }
-                        route.target.point()
+                        route.motion.reservedDestination(route.target)?.point()
                     }
                     targets.distinct().size shouldBe targets.size
                     h.clearRecordedCalls() // Keep the 60-second behavioral trace, not millions of MockK property-call records.
                 }
                 var movingNow = 0
                 actors.forEach { (id, npc) ->
-                    val distance = previous.getValue(id).distance(npc.location)
+                    val at = npc.location
+                    val distance = previous.getValue(id).distance(at)
                     (distance <= .118251) shouldBe true
                     walked[id] = walked.getValue(id) + distance
                     if (distance > .000001) {
+                        visited.getValue(id)[(tick - 1) / (frames / 2)] += CivPosition(at.blockX, at.blockY, at.blockZ)
                         movingFrames[id] = movingFrames.getValue(id) + 1
                         movingNow++
                     }
@@ -3761,11 +3762,11 @@ class CivsResidentsRuntimeTest : FunSpec({
                     } } shouldBe true
                 }
             }
-            withClue("walked=$walked movingFrames=$movingFrames outings=$outings") {
+            withClue("walked=$walked movingFrames=$movingFrames visited=${visited.mapValues { (_, halves) -> halves.map { it.size } }}") {
                 walked.values.all { it >= 4.0 } shouldBe true
                 movingFrames.values.all { it > frames / 2 } shouldBe true
-                outings.values.all { it.size >= 2 } shouldBe true
-                (outings.values.distinct().size > 1) shouldBe true
+                visited.values.all { halves -> halves.all { it.size >= 4 } } shouldBe true
+                visited.values.distinct().size shouldBe actors.size
                 mixedMotion shouldBe true
             }
             h.spawns shouldBe 5
@@ -4003,17 +4004,23 @@ class CivsResidentsRuntimeTest : FunSpec({
                 h.owner.pulse(7_000)
                 h.navigationNow = 7_500
                 h.owner.pulse(7_500)
-                h.routeTarget()?.point() shouldBe feet
                 val local = requireNotNull(h.routeMotion(h.workerId))
+                local.destination?.point() shouldBe feet
                 local.preparationPhase shouldBe "local"
-                repeat(60) {
-                    if (!local.finished) {
-                        val before = actor.location
-                        h.navigate()
-                        (before.distance(actor.location) < .5) shouldBe true
+                var landed = false
+                for (tick in 1..60) {
+                    val before = actor.location
+                    h.navigate()
+                    val at = actor.location
+                    (before.distance(at) < .5) shouldBe true
+                    val actual = at.point()
+                    if (kotlin.math.abs(actual.y - feet.y) < .000001 && actual.distanceSquared(feet) <= .014 &&
+                        citizenPacketSupported(h.world, actual, false)) {
+                        landed = true
+                        break
                     }
                 }
-                actor.location.point() shouldBe feet
+                withClue("expected supported feet on $feet, actual=${actor.location.point()}") { landed shouldBe true }
                 h.pendingNavigationWorkers shouldBe 0
                 h.deliveries shouldBe 0
                 h.steps shouldBe emptyList()

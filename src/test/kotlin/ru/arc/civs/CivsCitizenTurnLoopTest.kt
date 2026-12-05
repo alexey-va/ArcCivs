@@ -57,7 +57,7 @@ private fun narrowIdleWalker(h: ResidentRuntime): CitizenActor {
     h.owner.pulse(2_000)
     h.navigationNow = 2_500
     h.owner.pulse(2_500)
-    h.routeTarget()?.point() shouldBe CitizenPoint(5.5, 64.0, .5)
+    actor.route?.motion?.destination?.point() shouldBe CitizenPoint(5.5, 64.0, .5)
     return actor
 }
 

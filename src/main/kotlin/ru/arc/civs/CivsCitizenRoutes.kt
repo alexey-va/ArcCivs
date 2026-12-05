@@ -365,13 +365,15 @@ internal class CivsCitizenRoutes(
         val short = actor.outputFullPause != null || offersWanderCargo(actor, city)
         val walk = CitizenWanderWalk(home, outsideHome, frame.territory, actor.plan.token, now, actor.wander.legLimit(short),
             departure, CivPosition(from.blockX, from.blockY, from.blockZ), frame.roads)
+        // A free resident can keep following the street until a real activity takes over.
+        if (!short) walk.outingLimit = Int.MAX_VALUE
         walk.remaining.addAll(citizenWanderPath(world, from.point(), walk, city.buildings, actor.wander, actor.npc.bodyYaw, .3 * actor.npc.scale) { feet ->
             val to = Location(world, feet.x, feet.y, feet.z)
             collisions.idleDestinationFree(actor, to) && collisions.residentMoveAllowed(actor, from, to)
         })
         val goal = walk.remaining.lastOrNull()
+        walk.legLimit = walk.remaining.size
         if (goal != null && nextWanderLeg(actor, city, walk, now)) {
-            walk.legLimit = 1 + walk.remaining.size
             walk.leavingBuilding = departure != null && !walk.onDeparturePlot(floor(goal.x).toInt(), floor(goal.z).toInt())
             CivsDiagnostics.event("citizen_wander", "city" to city.id, "worker" to actor.workerId,
                 "mode" to walk.mode, "outcome" to "started", "target" to CivPosition(floor(goal.x).toInt(), floor(goal.y).toInt(), floor(goal.z).toInt()))
@@ -381,10 +383,10 @@ internal class CivsCitizenRoutes(
         }
     }
 
-    fun extendWander(actor: CitizenActor, city: Settlement, route: CitizenRoute, walk: CitizenWanderWalk) {
+    fun extendWander(actor: CitizenActor, city: Settlement, route: CitizenRoute, walk: CitizenWanderWalk, now: Long) {
         val tail = walk.remaining
         val end = tail.lastOrNull() ?: route.target.point()
-        val previous = tail.getOrNull(tail.size - 2) ?: if (tail.isEmpty()) route.from else route.target.point()
+        val previous = tail.getOrNull(tail.size - 2) ?: if (tail.isEmpty()) route.motion.lastStepFrom else route.target.point()
         val yaw = if (end.x == previous.x && end.z == previous.z) actor.npc.bodyYaw else
             Math.toDegrees(atan2(previous.x - end.x, end.z - previous.z)).toFloat()
         // Dynamic bodies and the live floor are checked from the actual feet when each queued leg is admitted.
@@ -392,8 +394,11 @@ internal class CivsCitizenRoutes(
             walk.outingLimit - walk.legLimit) { true }
         if (path.isEmpty()) walk.outingLimit = walk.legLimit
         else {
-            tail.addAll(path)
             walk.legLimit += path.size
+            if (tail.isEmpty() && route.motion.appendWanderPath(path)) {
+                // Keep the accepted packet motion and the next step already under its feet.
+                installWanderRoute(actor, walk, route.motion, path.last(), now)
+            } else tail.addAll(path)
         }
     }
 
@@ -401,20 +406,34 @@ internal class CivsCitizenRoutes(
         val at = walk.remaining.removeFirstOrNull() ?: return false
         val from = actor.npc.location
         val world = actor.npc.world
-        val to = Location(world, at.x, at.y, at.z)
-        val point = CivPosition(to.blockX, floor(at.y + .001).toInt(), to.blockZ)
         val halfWidth = .3 * actor.npc.scale
         fun feetAllowed(p: CivPosition) = walk.permits(p) && citizenIdleTerrain(world, p, city.buildings)
         fun sweepAllowed(a: CitizenPoint, b: CitizenPoint) = walk.permitsStep(a, b, halfWidth)
-        if (walk.legs != 0 && (!feetAllowed(point) || !sweepAllowed(from.point(), at) || !citizenPacketSupported(world, at, false) ||
-            !citizenPacketBodyClear(world, at, false) || !collisions.idleDestinationFree(actor, to) ||
-            !collisions.residentMoveAllowed(actor, from, to))) return false
+        fun admit(a: CitizenPoint, b: CitizenPoint): Boolean {
+            val to = Location(world, b.x, b.y, b.z)
+            return feetAllowed(CivPosition(to.blockX, floor(b.y + .001).toInt(), to.blockZ)) && sweepAllowed(a, b) &&
+                citizenPacketSupported(world, b, false) && citizenPacketBodyClear(world, b, false) &&
+                collisions.idleDestinationFree(actor, to) && collisions.residentMoveAllowed(actor, Location(world, a.x, a.y, a.z), to)
+        }
+        if (walk.legs != 0 && !admit(from.point(), at)) return false
+        val points = buildList { add(at); addAll(walk.remaining) }
+        walk.remaining.clear()
+        val end = points.last()
+        val to = Location(world, end.x, end.y, end.z)
         val motion = CitizenPacketRoute(world, from, to, ::feetAllowed, ::sweepAllowed, { 1.0 })
-        motion.readyWanderStep()
-        actor.route = CitizenRoute(from.point(), to, CitizenChunks.between(from.blockX, from.blockZ, point.x, point.z),
-            now, 3_000, walk.allowedBuildings, motion, null, point, idleAnchor = walk.anchor, wanderWalk = walk)
-            .also { it.progressTick = runtime.navigationTick }
+        motion.readyWanderPath(points, ::admit)
+        installWanderRoute(actor, walk, motion, end, now)
         return true
+    }
+
+    private fun installWanderRoute(actor: CitizenActor, walk: CitizenWanderWalk, motion: CitizenPacketRoute, end: CitizenPoint, now: Long) {
+        val from = actor.npc.location
+        val to = Location(actor.npc.world, end.x, end.y, end.z)
+        val point = CivPosition(to.blockX, floor(end.y + .001).toInt(), to.blockZ)
+        actor.route = CitizenRoute(from.point(), to, CitizenChunks.between(from.blockX, from.blockZ, point.x, point.z),
+            now, 3_000L + 1_000L * (motion.remainingNodes - 1), walk.allowedBuildings, motion, null, point,
+            idleAnchor = walk.anchor, wanderWalk = walk)
+            .also { it.progressTick = runtime.navigationTick }
     }
 
     /** The ordinary search ends at a cell center. Walk the final in-cell edge to the reserved feet. */

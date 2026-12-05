@@ -763,7 +763,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         return admit(city)
     }
 
-    private fun admit(city: Settlement): Boolean {
+    private fun admit(city: Settlement, requireGradePass: Boolean = true): Boolean {
         val firstAttempt = developmentWaiting.add(city.id)
         val finish = if (firstAttempt) preparedFinishes.remove(city.id) else null
         if (!eligible(city)) return true
@@ -781,7 +781,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             worker.assignment == work.buildingId && worker.completedCycles == work.cycle &&
                 worker.cargo == null && !CivsResidents.isChild(worker)
         } == true }
-        if (admitted || !gradeChecks[city.id].isNullOrEmpty()) return false
+        if (admitted || requireGradePass && !gradeChecks[city.id].isNullOrEmpty()) return false
         if (finish == null || city.inventory?.mode != CivStorageMode.PHYSICAL) return true
         builderClaims[city.id] = finish
         return currentClaim(city) == null
@@ -789,7 +789,8 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
 
     /** During a site search one spare builder may spend carried material on a column observed by the normal scan. */
     fun admitPlanning(city: Settlement, available: (UUID) -> Boolean): Boolean {
-        if (!admit(city)) return false
+        // A detached survey can run while the dispatcher checks unclaimed grades. Native placement still waits.
+        if (!admit(city, requireGradePass = false)) return false
         if (city.inventory?.mode == CivStorageMode.PHYSICAL && eligible(city) && city.constructionQueue.isNullOrEmpty()) {
             val builders = city.workers.filter { spareBuilder(city, it, available) }
             if (builders.size >= 2) builders.firstOrNull { CivsEquipment.usableCount(it, "COBBLESTONE") > 0 }?.let {

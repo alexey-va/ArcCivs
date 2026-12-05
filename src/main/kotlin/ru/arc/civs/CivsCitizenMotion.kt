@@ -44,7 +44,7 @@ internal class CivsCitizenMotion(
         threats.tick()
         val viewers = audience.viewers()
         var separationBudget = 4 // Shared by overlap exits, separation and fresh dynamic-body detours.
-        var wanderHandoffs = 2 // Whole owner, at most five neighbouring destinations per handoff.
+        var wanderHandoffs = 2 // Shared admission for the next prepared stretch.
         for (actor in runtime.actors.values.toList().sortedBy {
             when { it.residentYield != null -> 0; it.route?.bodyBlockedSince != null -> 1; else -> 2 }
         }) {
@@ -145,7 +145,12 @@ internal class CivsCitizenMotion(
             val city = runtime.cityById(actor.cityId) ?: continue
             val walk = route.wanderWalk
             if (walk != null) {
-                if (advanceWander(actor, city, route, walk, now, wanderHandoffs > 0)) wanderHandoffs--
+                val waited = route.motion.finished
+                if (advanceWander(actor, city, route, walk, now, wanderHandoffs > 0)) {
+                    wanderHandoffs--
+                    // An actor waiting at an earlier endpoint has not spent this frame's stride yet.
+                    if (waited) actor.route?.let { advanceWander(actor, city, it, walk, now, canContinue = false) }
+                }
                 continue
             }
             routes.observeArrivalWait(actor, route)
@@ -478,13 +483,14 @@ internal class CivsCitizenMotion(
                 route.progressTick = runtime.navigationTick
                 walk.reachedAt?.let { walk.maxHandoffMillis = maxOf(walk.maxHandoffMillis, now - it) }
                 walk.reachedAt = null
+                if (motion.failure == null) walk.legs = maxOf(walk.legs, walk.legLimit - walk.remaining.size - motion.remainingNodes)
             }
             if (!motion.finished || motion.failure != null) return false
             if (actual.distanceSquared(route.target.point()) > .000001) {
                 routes.finishWander(actor, city, walk, now, "movement-not-applied")
                 return false
             }
-            walk.legs++
+            walk.legs = walk.legLimit - walk.remaining.size
             walk.reachedAt = now
             // Spend only the shared handoff admission here. The next leg moves on
             // the next tick, without an extra stationary tick or a second stride.

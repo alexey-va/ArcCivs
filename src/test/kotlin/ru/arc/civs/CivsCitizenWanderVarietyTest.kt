@@ -22,20 +22,17 @@ class CivsCitizenWanderVarietyTest : FunSpec({
             val actor = startFlatWander(h)
             val first = requireNotNull(actor.route)
             val npc = actor.npc
-            first.target.point() shouldBe CitizenPoint(3.5, 64.0, 1.5)
+            val firstFeet = CitizenPoint(3.5, 64.0, 1.5)
+            first.motion.destination?.point() shouldBe firstFeet
             val before = npc.location
             h.navigate()
             (npc.location.distance(before) in .10.. .118251) shouldBe true
             (abs(citizenAngleChange(before.yaw, npc.bodyYaw)) in 0.01f..CITIZEN_TURN_PER_TICK) shouldBe true
-            repeat(24) { if (!first.motion.finished) h.navigate() }
-            npc.location.point() shouldBe first.target.point()
-
-            // Face the previous cell at the handoff. It is safe but another step is available.
-            npc.bodyYaw = 225f
-            h.navigate()
-            val second = requireNotNull(actor.route)
-            (second !== first) shouldBe true
-            (second.target.point() != first.from) shouldBe true
+            // The same stride can cross the cell centre and continue toward its next checked neighbour.
+            repeat(24) { if (first.motion.destination?.point() == firstFeet) h.navigate() }
+            (npc.location.point().distanceSquared(firstFeet) <= .014) shouldBe true
+            val second = requireNotNull(first.motion.destination).point()
+            (second != first.from && second != firstFeet) shouldBe true
             h.pendingNavigationWorkers shouldBe 0
             h.deliveries shouldBe 0
             h.steps shouldBe emptyList()
@@ -49,7 +46,7 @@ class CivsCitizenWanderVarietyTest : FunSpec({
                 val material = if (corner == "wall") Material.STONE else Material.AIR
                 for (y in levels) h.world.getBlockAt(3, y, 0).type = material
                 val route = requireNotNull(startFlatWander(h).route)
-                val target = route.target.point()
+                val target = requireNotNull(route.motion.destination).point()
                 (abs(target.x - route.from.x) + abs(target.z - route.from.z)) shouldBe 1.0
                 target.y shouldBe route.from.y
             }
@@ -222,9 +219,9 @@ class CivsCitizenWanderVarietyTest : FunSpec({
                 val before = npc.location
                 h.navigate()
                 (npc.location.distance(before) <= .118251) shouldBe true
-                if (npc.location.point() == destination) break
+                if (npc.location.point().distanceSquared(destination) <= .014) break
             }
-            npc.location.point() shouldBe destination
+            (npc.location.point().distanceSquared(destination) <= .014) shouldBe true
             h.pendingNavigationWorkers shouldBe 0
             h.world.chunkSnapshotCaptures shouldBe captures
         }

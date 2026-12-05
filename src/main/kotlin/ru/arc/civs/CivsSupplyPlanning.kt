@@ -37,7 +37,7 @@ internal fun CivSupplySnapshot.directInputTarget(warehouse: CivSupplyStore, targ
 
 internal fun CivSupplySnapshot.directInputRoute(source: CivSupplyStore, target: CivSupplyStore, material: String, construction: Boolean): Boolean =
     source.id != target.id && source.outputMaterial != null && source.capacity.virtualRoom == null &&
-        (construction || source.produces(material)) && CivsLogistics.withinRoute(maximumTransferDistance, source.control, target.control)
+        (construction || source.suppliesInput(target.type, material)) && CivsLogistics.withinRoute(maximumTransferDistance, source.control, target.control)
 
 internal fun CivSupplySnapshot.demandBeforeEvacuation(jobs: Map<UUID, CivCraftJob> = craftJobs): Map<String, Long> {
     if (stores.values.none(CivSupplyStore::canEvacuate)) return emptyMap()

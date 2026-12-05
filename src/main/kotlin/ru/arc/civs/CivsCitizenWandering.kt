@@ -190,11 +190,10 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
     var leavingDeadEnd = false
     val heading = directions.first()
     val exit = walk.departureBuilding?.takeIf { walk.onDeparturePlot(floor(start.x).toInt(), floor(start.z).toInt()) }?.entrance?.point()
-    val depthLimit = minOf(maxSteps, 12)
     var attempted = 0
     while (queue.isNotEmpty() && reached.size < WANDER_CELLS && attempted < WANDER_EDGES) {
         val node = queue.removeFirst()
-        if (node.depth >= depthLimit) continue
+        if (node.depth >= maxSteps) continue
         val at = node.floor.feet
         val next = ArrayList<WanderFloor>(directions.size)
         for ((dx, dz) in directions) {
