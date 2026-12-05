@@ -13,6 +13,39 @@ import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.util.UUID
 
 class CivsNightRouteResetTest : FunSpec({
+    test("a sleeping smelter keeps its reserved floor while work becomes ready and unavailable") {
+        residentRuntime { h ->
+            val smelter = h.assignFarm().copy(type = BuildingType.SMELTERY, schematicId = "smeltery1", production = "STONE")
+            val hall = h.city.buildings.first { it.type == BuildingType.TOWN_HALL }
+            h.city = h.city.copy(buildings = h.city.buildings.map { if (it.id == smelter.id) smelter else it },
+                workers = h.city.workers.map { it.copy(homeId = hall.id) })
+            var ready = false
+            h.productionReady = { _, _ -> ready }
+            h.owner.pulse(2_000)
+            val actor = h.actor()
+            actor.npc.teleport(Location(h.world, -.5, 64.0, .5))
+            h.world.time = 13_000
+            h.owner.pulse(3_000)
+            val pose = requireNotNull(actor.sleepPose)
+            val origin = requireNotNull(actor.sleepOrigin)
+            val reservation = requireNotNull(actor.shelter)
+            for ((i, available) in listOf(true, false).withIndex()) {
+                ready = available
+                h.owner.pulse(4_000L + i * 1_000)
+                actor.plan.idleReason shouldBe if (ready) null else "waiting-inputs"
+                (actor.sleepPose === pose) shouldBe true
+                (actor.sleepOrigin === origin) shouldBe true
+                actor.shelter shouldBe reservation
+                actor.npc.pose shouldBe PacketNpcPose.SLEEPING
+                actor.route shouldBe null
+            }
+            h.world.time = 1_000
+            h.owner.pulse(6_000)
+            actor.shelter shouldBe null
+            actor.npc.pose shouldBe PacketNpcPose.STANDING
+        }
+    }
+
     test("physical progress home changes and receipt holds restart the thirty-second window") {
         val progress = CitizenNightHomeProgress()
         val home = nightHome()

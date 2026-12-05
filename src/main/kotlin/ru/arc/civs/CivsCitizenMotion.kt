@@ -148,11 +148,11 @@ internal class CivsCitizenMotion(
             if (walk != null) {
                 if (advanceWander(actor, city, route, walk, now, viewers, wanderHandoffs > 0)) wanderHandoffs--
                 else if (wanderExtensions.size < wanderHandoffs && actor.route === route && walk.continuous && walk.canExtend &&
-                    route.motion.failure == null && !route.motion.finished && route.motion.remainingNodes == 1 && walk.remaining.isEmpty()) {
+                    route.motion.failure == null && !route.motion.finished && route.motion.remainingNodes <= 5 && walk.remaining.isEmpty()) {
                     wanderExtensions += {
                         if (actor.route === route) {
                             citizenRotateAfterAdmission(runtime.actors, actor.workerId)
-                            routes.extendWander(actor, city, route, walk, now, maxSteps = 1)
+                            routes.extendWander(actor, city, route, walk, now, shortHandoff = true)
                         }
                     }
                 }

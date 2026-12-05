@@ -115,10 +115,12 @@ private const val WANDER_EDGES = 96
 
 /** Small owner-thread flood. Only its chosen feet survive admission; movement samples native terrain again. */
 internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenWanderWalk, buildings: List<CivBuilding>, wander: CitizenWander,
-    yaw: Float, halfWidth: Double, maxSteps: Int = walk.legLimit, firstStepFree: (CitizenPoint) -> Boolean): List<CitizenPoint> {
+    yaw: Float, halfWidth: Double, maxSteps: Int = walk.legLimit, shortHandoff: Boolean = false,
+    firstStepFree: (CitizenPoint) -> Boolean): List<CitizenPoint> {
     val centerSupported = citizenPacketSupported(world, start, false)
     if (!centerSupported && !citizenWanderLipSupport(world, start, halfWidth)) return emptyList()
     val directions = wander.directions(yaw, allowDiagonal = true)
+    val edgeLimit = if (shortHandoff) directions.size else WANDER_EDGES
     val cells = hashMapOf<CitizenPoint, WanderFloor?>()
     val shapes = hashMapOf<CivPosition, CitizenCollisionSnapshot>()
     fun floorAt(x: Int, z: Int, fromY: Double): WanderFloor? {
@@ -194,17 +196,22 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
     val heading = directions.first()
     val exit = walk.departureBuilding?.takeIf { walk.onDeparturePlot(floor(start.x).toInt(), floor(start.z).toInt()) }?.entrance?.point()
     var attempted = 0
-    while (queue.isNotEmpty() && reached.size < WANDER_CELLS && attempted < WANDER_EDGES) {
+    while (queue.isNotEmpty() && reached.size < WANDER_CELLS && attempted < edgeLimit) {
         val node = queue.removeFirst()
         if (node.depth >= maxSteps) continue
         val at = node.floor.feet
         val next = ArrayList<WanderFloor>(directions.size)
         for ((dx, dz) in directions) {
-            if (attempted == WANDER_EDGES || reached.size + next.size >= WANDER_CELLS) break
+            if (attempted == edgeLimit || reached.size + next.size >= WANDER_CELLS) break
+            if (shortHandoff && node !== first && dx != 0 && dz != 0) continue
             attempted++
             val floor = floorAt(floor(at.x).toInt() + dx, floor(at.z).toInt() + dz, at.y) ?: continue
             if (floor.feet in reached || followStreet && !floor.street) continue
-            if (edge(node.floor, floor, dx != 0 && dz != 0) && (node !== root || firstStepFree(floor.feet))) next += floor
+            if (edge(node.floor, floor, dx != 0 && dz != 0) && (node !== root || firstStepFree(floor.feet))) {
+                next += floor
+                // Spend the same four or five handoff probes down an open lane or through the departure building.
+                if (shortHandoff && (floor.street || exit != null) && dx * heading.first + dz * heading.second >= 0) break
+            }
         }
         if (node === first) {
             val paved = next.filter { it.street }
@@ -226,7 +233,8 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
             // Prefer the outside and real paths, then spread short trips among new, forward cells.
             val score = (if (exited) 512 else 0) + (if (floor.street && !leavingDeadEnd) 256 else 0) + towardsExit +
                 candidate.depth * 12 + forward * 5 + wander.separation(feet) * 3 + wander.targetVariation()
-            if (score > bestScore) { best = candidate; bestScore = score }
+            // A short handoff keeps the checked continuation of its selected lane.
+            if (score > bestScore || shortHandoff && node === best) { best = candidate; bestScore = score }
         }
     }
     val path = ArrayDeque<CitizenPoint>()

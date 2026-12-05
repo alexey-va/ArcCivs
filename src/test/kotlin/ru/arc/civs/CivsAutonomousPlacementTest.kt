@@ -1271,3 +1271,160 @@ private fun spatialFailure(future: CompletableFuture<*>): String {
         rejection?.reason ?: throw AssertionError("Expected CivsRejection, got ${failure.cause}", failure)
     }
 }
+
+class CivsUnpaidUniversityFamilyTest : FunSpec({
+    test("an unpaid university selects a smaller dry catalog site after its subsurface water exhausts the preferred family") {
+        InfrastructurePlacementScenario(74).use { s ->
+            // Installed Nordic and Acacia level I-III frames. Auto5's two water columns are relative to its centre.
+            val nordic = "civs/v2/nordic/education-university/54d0c6f1b0a8c5037c4e/level1"
+            val acacia = "civs/v2/acacia/education-communitycollege/3a78844a2ef09e51183e/level1"
+            val id = UUID(364, 1)
+            val base = settlementPlanCity()
+            val hall = CivsAutonomousGeometry.atHeight(base.buildings.single(), 63).copy(level = 2)
+            val hut = hall.copy(id = UUID(364, 2), type = BuildingType.BUILDER_HUT, anchor = CivPosition(-16, 63, 12),
+                bounds = CivBox(CivPosition(-19, 62, 13), CivPosition(-13, 69, 20)), entrance = CivPosition(-16, 64, 12))
+            val paid = (0..16).map { CivPosition(-it, 64, 0) } + (1..12).map { CivPosition(-16, 64, it) }
+            s.access = CivAutonomousAccess(routes = mapOf(hut.id to paid))
+            val city = base.copy(style = "nordic", buildings = listOf(hall, hut), inventory = CivInventory(CivStorageMode.PHYSICAL),
+                autonomy = CivAutonomy(layoutHalfWidth = 74, requestedWorkshop = BuildingType.CRUSHER))
+            val frames = mapOf(nordic to CivBox(CivPosition(-15, -2, -25), CivPosition(15, 28, -1)),
+                acacia to CivBox(CivPosition(-9, -1, -18), CivPosition(7, 14, -1)))
+            fun template(entry: String) = CivBuilding(id, BuildingType.UNIVERSITY, 1, CivPosition(0, 0, 0), 0,
+                entry, frames.getValue(entry), CivPosition(0, 1, 0), BuildingPhase.CONSTRUCTING, CivPosition(1, 1, -1))
+            val original = CivsSettlementPlans.at(template(nordic), CivPosition(52, 63, -27), 270).copy(phase = BuildingPhase.SITE)
+            val frame = CivsSettlementLayout.frame(city)
+            val oldRoute = (0..52).map { CivPosition(it, 64, 0) } + (1..27).map { CivPosition(52, 64, -it) }
+            val plan = CivSettlementPlan(CivsSettlementPlans.VERSION, 11, frame.halfWidth,
+                (city.buildings + original).map { CivSettlementPlot(it.copy(phase = BuildingPhase.SITE), it.bounds) },
+                mapOf(hut.id.toString() to paid, id.toString() to oldRoute), frame.wallObstacles, frame.gates.map { it.passage },
+                frame.gates.map { it.side }, deferredPerimeter = CivDeferredPerimeter(CivsSettlementPlans.CIVIC_PERIMETER, id, original.anchor))
+            s.city = city.copy(autonomy = requireNotNull(city.autonomy).copy(plan = plan))
+            CivsSettlementPlans.current(s.city) shouldBe plan
+            CivsAutonomy.nextGoal(s.city)?.type shouldBe BuildingType.UNIVERSITY
+            val protected = s.access.roadColumns(s.city)
+            s.surface = settlementPlanSurface(city).let { f -> f.copy(columns = f.columns.mapValues { (key, _) ->
+                CivTerrainSurfaceColumn(63, natural = key !in protected, dirtPath = key in protected)
+            }) }
+            val small = template(acacia)
+            val slots = CivsSettlementLayout.candidates(city, small, small, s.access, frame)
+            val dry = CivsAutonomousTerraform.options(city, slots, s.surface).asSequence().mapNotNull { option ->
+                runCatching { CivsAutonomousTerraform.draft(city, option, s.surface, s.access, frame.wallObstacles,
+                    protectedRoadColumns = protected) }.getOrNull()
+            }.first { d -> !CivsAutonomousGeometry.overlaps(d.building.bounds, original.bounds) }.building.bounds
+            val deep = civsTerrainKey(41, -28)
+            val shallow = civsTerrainKey(49, -42)
+            fun wet(x: Int, y: Int, z: Int): Boolean {
+                val key = civsTerrainKey(x, z)
+                if (y !in 47..62 || key in protected || CivsAutonomousGeometry.horizontalContains(dry, CivPosition(x, y, z))) return false
+                return if (CivsAutonomousGeometry.horizontalContains(original.bounds, CivPosition(x, y, z)))
+                    key == deep || key == shallow && y >= 61 else true
+            }
+            fun cell(point: CivPosition): CivTerraformCell {
+                val water = wet(point.x, point.y, point.z)
+                val data = when { point.y > 63 -> "minecraft:air"; water -> "minecraft:water[level=0]"
+                    point.y == 63 && civsTerrainKey(point.x, point.z) in protected -> "minecraft:dirt_path"
+                    point.y == 63 -> "minecraft:grass_block[snowy=false]"; else -> "minecraft:stone" }
+                return CivTerraformCell(point, data, !water, point.y <= 63 && !water, point.y > 63)
+            }
+            val snapshot = mockk<ArcSchematicSnapshot>()
+            fun blueprint(b: CivBuilding): CompletableFuture<CivBlueprint> {
+                val cells = if (b.type == BuildingType.UNIVERSITY && b.anchor != CivPosition(0, 0, 0)) spatialCells(b) else emptyList()
+                return CompletableFuture.completedFuture(CivBlueprint(b, city.worldId, snapshot, cells, cells, byteArrayOf(1)))
+            }
+            every { s.blueprints.autonomousSource(any(), BuildingType.UNIVERSITY) } returns nordic
+            every { s.blueprints.autonomousAlternatives(any(), BuildingType.UNIVERSITY) } returns listOf(acacia)
+            every { s.blueprints.maximumLevel(any()) } answers { firstArg<CivBuilding>().type.maxLevel }
+            every { s.blueprints.prepareEntry(any(), any(), any(), any(), any(), any()) } answers {
+                blueprint(CivsSettlementPlans.at(template(firstArg()), arg(3), arg<Int?>(5) ?: 0, arg(1)))
+            }
+            every { s.blueprints.prepareUpgrade(any(), any(), any()) } answers {
+                val source = firstArg<CivBuilding>()
+                val level = arg<Int>(1)
+                blueprint(source.copy(level = level, schematicId = source.schematicId.substringBeforeLast("/level") + "/level$level"))
+            }
+            every { s.blueprints.prepare(any(), any(), any(), any(), any(), any(), any(), any(), any()) } answers {
+                blueprint(city.buildings.single { it.type == arg<BuildingType>(1) }.copy(level = arg(2), id = arg(3)))
+            }
+            every { s.blueprints.fortification(any()) } returns CompletableFuture.completedFuture(null)
+            val refusals = mutableListOf<CivsRejection>()
+            every { s.world.captureTerraform(any(), any(), any(), any()) } answers {
+                val draft = arg<CivTerraformDraft>(1).also(s.drafts::add)
+                val cells = buildMap { for (c in draft.columns) for (y in c.supportY..maxOf(c.surfaceY, c.groundY) + 2) {
+                    val p = CivPosition(c.x, y, c.z); put(p, cell(p))
+                } }
+                try { CompletableFuture.completedFuture(CivsAutonomousTerraform.materialize(draft, cells)) }
+                catch (failure: CivsRejection) { refusals += failure; CompletableFuture.failedFuture(failure) }
+            }
+            every { s.world.autonomousRoute(any(), any(), any(), any(), any(), any()) } answers {
+                val terrain = arg<CivTerraformPlan>(4)
+                CivsTerrainPolicy.requireTerrainRoute(terrain.route, arg(1))
+                val after = terrain.blocks.associate { it.position to it.after }
+                for (p in terrain.route) {
+                    val floor = p.copy(y = p.y - 1)
+                    (after[floor]?.let { it != "minecraft:air" } ?: cell(floor).solid) shouldBe true
+                    for (body in listOf(p, p.copy(y = p.y + 1)))
+                        (after[body]?.let { it == "minecraft:air" } ?: cell(body).passable) shouldBe true
+                }
+                CompletableFuture.completedFuture(Unit)
+            }
+            every { s.world.captureAutonomousSite(any(), any(), any(), any(), any(), any()) } answers {
+                val b = arg<CivBuilding>(3)
+                val cells = arg<List<ArcSchematicBlock>>(4)
+                cells.size.toLong() shouldBe civsBoxVolume(b.bounds)
+                val journal = cells.map { block ->
+                    val p = CivPosition(block.position.x, block.position.y, block.position.z)
+                    wet(p.x, p.y, p.z) shouldBe false
+                    CivPlanBlock(p, cell(p).data, block.blockData)
+                }
+                CompletableFuture.completedFuture(CivPlacementPlan(b.id, city.id, city.worldId, b, journal, terrain = arg(5)))
+            }
+            val search = s.planner.search(s.city, BuildingType.UNIVERSITY, 1, id, captureVolume = true, initialPlan = plan)
+            val result = withClue("${s.planner.debug(city.id)}") { search.join() }
+            val terminal = (s.planner.debug(city.id)["last"] as List<*>).single() as Map<*, *>
+            terminal["families_tried"] shouldBe listOf(nordic, acacia)
+            (terminal["attempted"] as Int in 1..CivsAutonomousPlacement.MAXIMUM_OPTIONS) shouldBe true
+            s.accessLoads shouldBe 1
+            val chosen = result.blueprint.building
+            chosen.schematicId shouldBe acacia
+            chosen.bounds shouldBe dry
+            chosen.id shouldBe id
+            refusals.any { it.values["stage"] == "fill" && it.values["block"] == "minecraft:water[level=0]" } shouldBe true
+            val accepted = s.planner.plan(s.city, result).join()
+            accepted.plots.single { it.building.id == id }.building shouldBe chosen.copy(phase = BuildingPhase.SITE)
+            accepted.plots.filterNot { it.building.id == id } shouldBe plan.plots.filterNot { it.building.id == id }
+            accepted.routes[hut.id.toString()] shouldBe paid
+            accepted.walls shouldBe plan.walls
+            accepted.gates shouldBe plan.gates
+            accepted.revision shouldBe 12
+            val terrain = requireNotNull(result.terrain)
+            terrain.blocks.none { b -> wet(b.position.x, b.position.y, b.position.z) || civsTerrainKey(b.position.x, b.position.z) in protected } shouldBe true
+            s.drafts.size.let { it in 2..CivsAutonomousPlacement.MAXIMUM_OPTIONS } shouldBe true
+        }
+    }
+
+    test("a queued, paid or completed university cannot enter unpaid family recovery") {
+        InfrastructurePlacementScenario().use { s ->
+            val (town, access) = civicFamilyTown()
+            val current = town.buildings.single { it.type == BuildingType.UNIVERSITY }
+            val plan = requireNotNull(CivsSettlementPlans.current(town))
+            val site = town.copy(buildings = town.buildings.map { if (it.id == current.id) it.copy(phase = BuildingPhase.SITE) else it },
+                constructionQueue = listOf(current.id))
+            val paid = site.copy(constructionQueue = emptyList(), construction = CivConstruction(UUID(364, 3), current.id,
+                current.level, 10, 1, ConstructionPhase.PLACING, Stock(48, 32, 8), plannedBuilding = current,
+                payment = CivConstructionPayment(reservedBatch = 1)))
+            for (bound in listOf(site, paid, town)) {
+                val result = s.planner.search(bound, BuildingType.UNIVERSITY, 1, current.id, captureVolume = true, initialPlan = plan)
+                spatialFailure(result) shouldBe "stale-development"
+                bound.building(current.id)?.schematicId shouldBe current.schematicId
+            }
+            s.access = access
+            s.surface = s.surface.copy(columns = s.surface.columns.mapValues { (_, c) -> c.copy(natural = false) })
+            val pinned = CivBlueprint(current, town.worldId, mockk<ArcSchematicSnapshot>(), emptyList(), emptyList(), byteArrayOf(1))
+            spatialFailure(s.planner.prepareExisting(site, pinned)) shouldBe "autonomy-no-site"
+            spatialFailure(s.planner.prepareExisting(town, pinned)) shouldBe "stale-building"
+            verify(exactly = 0) { s.blueprints.autonomousAlternatives(any(), any()) }
+            verify(exactly = 0) { s.blueprints.prepareEntry(any(), any(), any(), any(), any(), any()) }
+            paid.construction?.payment?.reservedBatch shouldBe 1
+        }
+    }
+})

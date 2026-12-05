@@ -9,6 +9,37 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 
 class CivsIdleStreetContinuityTest : FunSpec({
+    test("a safely woken Auto3 crusher can take its first ordinary leisure admission at dawn") {
+        residentRuntime(workerId = UUID.fromString("75b6e318-70e7-49e4-9a69-c45244a3e6f3")) { h ->
+            val hall = h.city.buildings.single()
+            val post = CivPosition(12, 64, 3)
+            val crusher = hall.copy(id = UUID(0, 64), type = BuildingType.CRUSHER, anchor = post, entrance = post,
+                control = post, bounds = CivBox(post, CivPosition(15, 69, 6)))
+            h.city = h.city.copy(autonomy = CivAutonomy(), inventory = CivInventory(CivStorageMode.PHYSICAL),
+                buildings = listOf(hall, crusher), workers = h.city.workers.map {
+                    it.copy(homeId = hall.id, assignment = crusher.id, completedCycles = 2_189)
+                })
+            h.owner.productionOrder = { _, _ -> null }
+            val actor = h.actor()
+            actor.npc.teleport(Location(h.world, 1.5, 64.0, .5))
+            h.world.time = 13_000
+            h.owner.pulse(2_000)
+            actor.sleeping shouldBe true
+            actor.route shouldBe null
+            h.world.time = 23_001
+            h.navigationNow = 500_000
+            h.owner.pulse(500_000)
+            actor.sleeping shouldBe false
+            actor.plan.idleReason shouldBe "waiting-orders"
+            (actor.route?.wanderWalk != null) shouldBe true
+            val before = actor.npc.location
+            h.navigate()
+            val after = actor.npc.location
+            (after.point() != before.point() || after.yaw != before.yaw) shouldBe true
+            h.deliveries shouldBe 0
+        }
+    }
+
     for (claimNextStep in listOf(false, true)) {
         test(if (claimNextStep) "a newly reserved plot prevents a previously admitted stride on the Auto3 sidewalk"
             else "finishing the distant Auto3 bakery keeps the crusher moving on its current sidewalk") {

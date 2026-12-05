@@ -9,6 +9,55 @@ import org.bukkit.Material
 import java.util.UUID
 
 class CivsCitizenWanderHandoffTest : FunSpec({
+    test("the Auto3 resident keeps moving or turning when neighbouring local routes also need fresh searches") {
+        val crusher = UUID.fromString("75b6e318-70e7-49e4-9a69-c45244a3e6f3")
+        residentRuntime(workerId = crusher) { h ->
+            h.background = true
+            // Native packets recorded 32 other moving bodies during the eight-tick search deferral.
+            val neighbours = (1..39).map { UUID(0, 100L + it) }
+            h.city = h.city.copy(workers = h.city.workers + neighbours.map { CivWorker(it, "Neighbour", null) })
+            for (round in 1..40) {
+                h.owner.pulse(2_000)
+                h.owner.collisionActors().forEachIndexed { i, npc ->
+                    npc.teleport(Location(h.world, 4.5 + (i % 6) * 2, 64.0, 3.5 + (i / 6) * 2))
+                }
+                if (h.owner.activeCount() == 40) break
+            }
+            val center = CivPosition(12963, 79, 9341)
+            val hall = h.city.buildings.single().copy(anchor = center, entrance = center, control = center,
+                bounds = CivBox(CivPosition(12958, 77, 9307), CivPosition(12988, 102, 9341)))
+            val house = hall.copy(id = UUID.fromString("74450ebc-4a79-3a6d-b8e0-c92cd31067be"),
+                type = BuildingType.HOUSE, level = 3, entrance = CivPosition(12931, 67, 9313),
+                control = CivPosition(12923, 67, 9312), bounds = CivBox(CivPosition(12915, 65, 9306), CivPosition(12930, 88, 9319)))
+            h.city = h.city.copy(center = center, buildings = listOf(hall, house))
+            for (cx in 806..812) for (cz in 581..586) h.world.loadChunk(cx, cz)
+            // The one-block wide birch floor at Y70 between the observed upper-storey endpoints.
+            for (z in 9307..9310) h.world.getBlockAt(12924, 70, z).type = Material.BIRCH_PLANKS
+            for (x in 12922..12924) h.world.getBlockAt(x, 70, 9310).type = Material.BIRCH_PLANKS
+            for ((i, worker) in neighbours.withIndex()) {
+                val x = 12932 + i % 13 * 2
+                val z = 9320 + i / 13 * 17
+                for (p in z - 7..z + 8) h.world.getBlockAt(x, 63, p).type = Material.DIRT_PATH
+                h.readyLocalWalk(h.actor(worker), x + .5, z + .5, legLimit = 1, continuous = true, y = 63.9375)
+            }
+            val actor = h.actor(crusher)
+            val walk = h.readyLocalWalk(actor, 12924.5, 9308.5, legLimit = 1, continuous = true, y = 71.0, departure = house)
+            var still = 0
+            var longest = 0
+            repeat(150) {
+                h.clearRecordedCalls()
+                val before = actor.npc.location
+                h.navigate()
+                val after = actor.npc.location
+                actor.route?.wanderWalk shouldBe walk
+                still = if (before.point() == after.point() && before.yaw == after.yaw) still + 1 else 0
+                longest = maxOf(longest, still)
+            }
+            withClue("longest wait before a real stride or body turn") { longest shouldBe 0 }
+            (walk.legs > 5) shouldBe true
+        }
+    }
+
     test("the group-planned Auto3 turn moves while other walkers use both fresh search slots") {
         val crusherId = UUID.fromString("75b6e318-70e7-49e4-9a69-c45244a3e6f3")
         residentRuntime(workerId = crusherId) { h ->
@@ -319,15 +368,15 @@ private fun ResidentRuntime.wanderCorridor(x: Int) {
 }
 
 private fun ResidentRuntime.readyLocalWalk(actor: CitizenActor, x: Double, z: Double, legLimit: Int,
-                                          continuous: Boolean = false): CitizenWanderWalk {
+                                          continuous: Boolean = false, y: Double = 64.0, departure: CivBuilding? = null): CitizenWanderWalk {
     actor.route?.motion?.cancel()
-    val from = Location(world, x, 64.0, z, 0f, 0f)
+    val from = Location(world, x, y, z, 0f, 0f)
     actor.npc.teleport(from)
     val target = from.clone().add(0.0, 0.0, 1.0)
     val home = city.buildings.first { it.type == BuildingType.TOWN_HALL }
     navigationNow = 2_000
     val walk = CitizenWanderWalk(home, true, CivRouteTerritory(city), actor.plan.token, 2_000, legLimit,
-        null, CivPosition(from.blockX, from.blockY, from.blockZ), CivsPaths.RetainedRoads.EMPTY)
+        departure, CivPosition(from.blockX, from.blockY, from.blockZ), CivsPaths.RetainedRoads.EMPTY)
     for (leg in 2..legLimit) walk.remaining += CitizenPoint(x, from.y, z + leg)
     val motion = CitizenPacketRoute(world, from, target, { true }, { _, _ -> true }, { 1.0 })
     if (continuous) {

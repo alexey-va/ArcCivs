@@ -116,8 +116,10 @@ internal class CivsCitizenWork(
         if (actor.idleNap != null && (leisure.nap.continueRest(actor, city, worker, world) || !actor.npc.isValid)) return
         if (logistics.collectedPending(actor)) { runtime.statuses[actor.workerId] = "loading-cargo"; return }
         if (world.time !in 12_000L..23_000L && actor.sheltering) {
+            val slept = actor.sleeping
             leaveShelter(actor, now)
-            return
+            if (actor.sheltering) return
+            if (slept) actor.wander.ready(now, returning = true)
         }
         if (life.serveTavernGuest(actor, city, worker, world, now)) return
         if (world.time !in 12_000L..23_000L && life.eatMeal(actor, city, worker, world, now)) return

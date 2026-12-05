@@ -72,7 +72,12 @@ internal class CivsCitizenPlanning(
             }
             couriers.releaseCourierSource(actor, runtime.residentObservedAt, nextPlan.courier?.carrying == true)
             life.stopMeal(actor)
-            routes.cancelRoute(actor)
+            // A sleeping resident has no work trip to cancel when the same job becomes available.
+            // The shelter owner checks the occupied room and handles waking on the same update.
+            val keepNightSleep = actor.sleeping && actor.sheltering && actor.route == null &&
+                actor.npc.world.time in 12_000L..23_000L && actor.plan.token.assignmentId == nextPlan.token.assignmentId &&
+                actor.plan.type == nextPlan.type && actor.plan.courier == nextPlan.courier
+            if (!keepNightSleep) routes.cancelRoute(actor)
             leisure.stopCamp(actor, "plan-changed")
             actor.cycle.close()
             actor.workDetour = null

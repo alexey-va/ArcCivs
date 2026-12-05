@@ -628,7 +628,8 @@ internal class CivsAutonomousPlacement(
         private fun loadTemplates(entry: String?) {
             phase = "catalog"
             resolvedCatalogEntry = entry
-            val remaining = if (initialPlan == null) remainingFamilies() else null
+            // Recovery reaches the ordinary catalog only after the unpaid plot's own terraces failed.
+            val remaining = remainingFamilies()
             distributedFamily = remaining != null
             familyLimit = attempted + if (remaining?.hasNext() == true) minOf(MAXIMUM_OPTIONS / 2, MAXIMUM_OPTIONS - attempted)
                 else MAXIMUM_OPTIONS - attempted
@@ -664,7 +665,7 @@ internal class CivsAutonomousPlacement(
                 .filterNot { it == resolvedCatalogEntry }.distinct().take(MAXIMUM_OPTIONS).iterator().also { alternatives = it }
         }
 
-        /** A new, unreserved site may change family; accepted geometry and all native budgets stay fixed. */
+        /** An unpaid site may change family. Placed sites and the shared native budget stay fixed. */
         private fun nextFamily(): Boolean {
             val remaining = remainingFamilies() ?: return false
             if (!remaining.hasNext()) return false
