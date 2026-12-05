@@ -372,7 +372,7 @@ private class SpeciesUi(val paper: MockBukkitTestRuntime, autonomous: Boolean, l
             city = CivsRules.setProduction(city, city.owner, arg(2), arg(3), 1_000)
             CompletableFuture.completedFuture(Unit)
         }
-        every { runtime.open(any(), any(), any(), any(), any()) } answers { screen = secondArg(); Unit }
+        every { runtime.openInFlow(any(), any(), any(), any(), any()) } answers { screen = secondArg(); Unit }
         ui = CivsUi(plugin, host, tasks, runtime, CivsText.fromYaml(civsLocaleSource()))
     }
 

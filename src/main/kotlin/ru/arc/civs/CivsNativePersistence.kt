@@ -34,8 +34,12 @@ internal fun civsNativePersistenceFailure(failure: Throwable): Throwable {
     return if (cause is IOException) CivsNativePersistenceRetry("Native region IO is temporarily unavailable", cause) else cause
 }
 
+/** These exact builds have been checked against the native holder, region queue and cold disk record. */
+internal fun civsSupportsNativeItemPersistence(serverVersion: String): Boolean =
+    serverVersion == "1.21.11-2568-f57bd86 (MC: 1.21.11)" || serverVersion == "26.3-273-f9a9898 (MC: 26.3)"
+
 /**
- * Purpur 1.21.11-2568-f57bd86 only. A holder save schedules work; it does not acknowledge disk persistence.
+ * A holder save schedules work; it does not acknowledge disk persistence.
  * We serialize only the affected loaded holders, then verify their real region records on the region IO queue.
  * Never use loadDataAsync here: Moonrise may return a pending payload even after its disk write failed.
  */
@@ -121,7 +125,8 @@ internal class CivsNativePersistence(
     }
 
     private fun persistTargets(cityId: UUID, receiptId: UUID, world: World, targets: List<Target>, phase: String): CompletableFuture<Unit> {
-        check(plugin.server.version.contains("1.21.11-2568-f57bd86")) { "Unsupported native item persistence runtime: ${plugin.server.version}" }
+        val serverVersion = plugin.server.version
+        check(civsSupportsNativeItemPersistence(serverVersion)) { "Unsupported native item persistence runtime: $serverVersion" }
         val chunks = targets.map { PaperChunkKey(world.uid, it.x, it.z) }.distinct()
         require(chunks.size in 1..8)
         val native = binding
@@ -227,8 +232,7 @@ internal class CivsNativePersistence(
         private val entityType = regionType.getField("ENTITY_DATA").get(null)
         private val chunkType = regionType.getField("CHUNK_DATA").get(null)
         private val chunkTasks = controllerType.getDeclaredField("chunkTasks").apply { isAccessible = true }
-        private val getTask = type("ca.spottedleaf.concurrentutil.map.ConcurrentLong2ReferenceChainedHashTable")
-            .getMethod("get", Long::class.javaPrimitiveType)
+        private val getTask = chunkTasks.type.getMethod("get", Long::class.javaPrimitiveType)
         private val chunkKey = type("ca.spottedleaf.moonrise.common.util.CoordinateUtils")
             .getMethod("getChunkKey", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
         private val getCache = controllerType.getMethod("getCache")

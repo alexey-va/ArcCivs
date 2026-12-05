@@ -4373,7 +4373,7 @@ private class UiHarness(val paper: MockBukkitTestRuntime, private val realHistor
             runtime = constructor.newInstance(plugin, presenter) as PaperDialogRuntime
         } else {
             runtime = mockk(relaxed = true)
-            every { runtime.open(any(), any(), any(), any(), any()) } answers {
+            every { runtime.openInFlow(any(), any(), any(), any(), any()) } answers {
                 record(secondArg<PaperDialogScreen>())
                 dismissAction = arg(3)
                 Unit

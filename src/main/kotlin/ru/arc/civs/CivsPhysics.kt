@@ -46,7 +46,7 @@ internal class CivsPhysics(private val plugin: Plugin, tasks: LifecycleTaskScope
         private val position = Class.forName("net.minecraft.core.BlockPos")
         private val state = Class.forName("net.minecraft.world.level.block.state.BlockState")
         private val nativeBlock = Class.forName("net.minecraft.world.level.block.Block")
-        private val getLevel = craftBlock.getMethod("getHandle")
+        private val getLevel = Class.forName("org.bukkit.craftbukkit.CraftWorld").getMethod("getHandle")
         private val getPosition = craftBlock.getMethod("getPosition")
         private val getState = craftData.getMethod("getState")
         private val getBlock = state.getMethod("getBlock")
@@ -60,7 +60,7 @@ internal class CivsPhysics(private val plugin: Plugin, tasks: LifecycleTaskScope
         private val hasPhysicsEvent = level.getField("hasPhysicsEvent")
 
         fun update(block: Block, before: BlockData) {
-            val world = getLevel.invoke(block)
+            val world = getLevel.invoke(block.world)
             val pos = getPosition.invoke(block)
             val currentData = block.blockData
             val current = getState.invoke(currentData)

@@ -53,7 +53,7 @@ internal fun CivsUi.showBuildingInspection(player: Player, cityId: UUID, buildin
             }, if (building.type.isResidence) DialogTables.PanelSkin.COCOA else DialogTables.PanelSkin.NAVY)
             add(details)
             if (building.type.isResidence) add(residentRoster(player, residents, details.width))
-            if (building.type != BuildingType.HOUSE && workers.isNotEmpty()) add(body(Component.join(Component.newline(), workers.map {
+            if (building.type != BuildingType.HOUSE && workers.isNotEmpty()) add(body(civsJoinText(Component.newline(), workers.map {
                 tr(player, "common.detail", "label" to tint(text.literal(it.name), PEOPLE), "value" to workerStatus(player, it))
             })))
         }
@@ -348,7 +348,7 @@ internal fun CivsUi.showProduction(player: Player, buildingId: UUID, error: Comp
             val recipe = building.copy(production = material)
             val recipeInputs = CivsProduction.inputs(recipe)
             val tooltip = if (recipeInputs.isEmpty()) Component.empty() else tr(player, "production.recipe-tooltip",
-                "inputs" to Component.join(text.literal(", "), recipeInputs.map { (key, amount) ->
+                "inputs" to civsJoinText(text.literal(", "), recipeInputs.map { (key, amount) ->
                     materialName(player, key).append(text.literal(" × $amount")) }))
             add(valueButton(player, "production_$index", if (material == selected) "common.selected" else "common.choice",
                 if (building.type in setOf(BuildingType.FARM, BuildingType.FORESTER) && recipeInputs.isEmpty()) materialName(player, material)
@@ -402,7 +402,7 @@ internal fun CivsUi.showForesterSpecies(player: Player, cityId: UUID, buildingId
 
 
 private fun CivsUi.orderOutputs(player: Player, orders: List<CivCarpentryOrderView>): Component =
-    Component.join(text.literal(" · "), orders.groupBy(CivCarpentryOrderView::material).map { (material, batches) ->
+    civsJoinText(text.literal(" · "), orders.groupBy(CivCarpentryOrderView::material).map { (material, batches) ->
         tr(player, "buildings.output", "resource" to materialName(player, material), "amount" to batches.sumOf(CivCarpentryOrderView::amount))
     })
 
@@ -486,7 +486,7 @@ internal fun CivsUi.showCarpentryRecipes(player: Player, buildingId: UUID, tier:
 
 
 internal fun CivsUi.materialAmounts(player: Player, materials: Map<String, Long>): Component =
-    Component.join(text.literal(", "), materials.map { (material, amount) ->
+    civsJoinText(text.literal(", "), materials.map { (material, amount) ->
         materialName(player, material).append(text.literal(" × $amount"))
     })
 
@@ -526,7 +526,7 @@ internal fun CivsUi.canUpgrade(city: Settlement, building: CivBuilding): Boolean
         CivsResearch.required(building.type, building.level + 1).let { it == null || CivsResearch.has(city, it) }
 
 
-internal fun CivsUi.upgradeSummary(player: Player, city: Settlement, building: CivBuilding): PaperDialogBody = presentation.paragraph(Component.join(Component.newline(), buildList {
+internal fun CivsUi.upgradeSummary(player: Player, city: Settlement, building: CivBuilding): PaperDialogBody = presentation.paragraph(civsJoinText(Component.newline(), buildList {
     val target = building.level + 1
     add(tint(detail(player, "upgrades.next-level", buildingName(player, building.type, target)), PERSONAL))
     add(upgradeBenefit(player, building))

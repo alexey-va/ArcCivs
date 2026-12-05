@@ -36,7 +36,7 @@ internal fun CivsUi.showTrade(player: Player, cityId: UUID, direction: CivTradeD
         body(tint(text.literal(view.cityName), LAND)),
         presentation.facts(listOf(tr(player, "trade.treasury") to tint(text.literal(view.emeralds), COMMIT)),
             DialogTables.PanelSkin.EVERGREEN),
-        presentation.panel(Component.join(Component.newline(), listOfNotNull(
+        presentation.panel(civsJoinText(Component.newline(), listOfNotNull(
             if (direction == null) tr(player, "trade.help") else tint(tr(player, "trade.$mode-heading"), STOCK),
             tr(player, "trade.bundle-price"),
             if (view.refreshing) tr(player, "trade.refreshing") else if (offers.isEmpty())

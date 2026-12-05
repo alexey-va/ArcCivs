@@ -20,7 +20,7 @@ import ru.arc.civs.CivsUi.Companion.NAVIGATION
 import ru.arc.civs.CivsUi.Companion.DANGER
 
 internal fun CivsUi.residentRoster(player: Player, residents: List<CivWorker>, width: Int = 320): PaperDialogBody =
-    if (residents.isEmpty()) body(player, "buildings.no-residents") else presentation.paragraph(Component.join(Component.newline(),
+    if (residents.isEmpty()) body(player, "buildings.no-residents") else presentation.paragraph(civsJoinText(Component.newline(),
         listOf(tint(tr(player, "buildings.residents"), PEOPLE)) + residents.map { resident ->
             tr(player, "common.detail", "label" to tint(text.literal(resident.name), PEOPLE),
                 "value" to tr(player, if (CivsResidents.isChild(resident)) "workers.child" else "workers.adult"))
@@ -32,7 +32,7 @@ internal fun CivsUi.showWorkers(player: Player, page: Int = 0, error: Component?
     val current = page.coerceIn(0, lastPage(city.workers.size))
     val limit = minOf(CivsRules.residentLimit(city), CivsRules.beds(city))
     present(player, "civs.workers", "workers.title", listOfNotNull(
-        body(player, "workers.help"), presentation.summary(Component.join(Component.newline(), listOf(
+        body(player, "workers.help"), presentation.summary(civsJoinText(Component.newline(), listOf(
             detail(player, "label.population", tint(tr(player, "common.fraction", "value" to city.workers.size, "limit" to limit), PEOPLE)),
             detail(player, "label.unassigned", tint(text.literal(city.workers.count { it.assignment == null && !CivsResidents.isChild(it) }), STOCK)),
         ))), body(player, "guide.population-help"),
@@ -87,7 +87,7 @@ internal fun CivsUi.showWorker(player: Player, workerId: UUID, error: Component?
                 buildingName(player, it.type, it.level) } ?: tr(player, "buildings.generic")))) },
         if (worker.cargo != null) body(player, "logistics.cargo-help") else null,
         worker.pendingStock?.takeUnless { it == Stock() }?.let { body(tr(player, "logistics.pending-stock",
-            "goods" to Component.join(text.literal(" · "), Resource.entries.filter { resource -> it[resource] > 0 }.map { resource ->
+            "goods" to civsJoinText(text.literal(" · "), Resource.entries.filter { resource -> it[resource] > 0 }.map { resource ->
                 tr(player, "logistics.stock-count", "item" to text.resource(player, resource), "amount" to it[resource])
             }))) },
         if (personal) busyBody(player) else null, error?.let(::body),

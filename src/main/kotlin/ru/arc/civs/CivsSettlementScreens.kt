@@ -43,7 +43,7 @@ internal fun CivsUi.townHallBodies(player: Player, city: Settlement, heading: Co
             "value" to city.workers.count { it.assignment == null && !CivsResidents.isChild(it) }),
         if (construction == null) tr(player, "city.no-construction") else null,
     )
-    add(presentation.panel(Component.join(Component.newline(), header), DialogTables.PanelSkin.NAVY))
+    add(presentation.panel(civsJoinText(Component.newline(), header), DialogTables.PanelSkin.NAVY))
     add(presentation.facts(listOf(
         presentation.field(DialogDecoration.FieldIcon.PLAYER, tr(player, "label.population")) to tint(tr(player, "common.fraction",
             "value" to city.workers.size, "limit" to CivsRules.residentLimit(city)), PEOPLE),
@@ -65,7 +65,7 @@ internal fun CivsUi.townHallBodies(player: Player, city: Settlement, heading: Co
     if (city.autonomy == null && city.constructionQueue.orEmpty().isEmpty()) add(body(tint(nextStep(player, city), STOCK)))
     status?.reason?.let { if (it != city.construction?.failure) add(body(text.reason(player, it))) }
     if (goal == null && status != null && Resource.entries.any { status.missing[it] > 0 }) add(body(tr(player,
-        "autonomy.missing", "resources" to Component.join(text.literal(" · "), Resource.entries.filter { status.missing[it] > 0 }.map {
+        "autonomy.missing", "resources" to civsJoinText(text.literal(" · "), Resource.entries.filter { status.missing[it] > 0 }.map {
             tr(player, "common.detail", "label" to text.resource(player, it), "value" to status.missing[it])
         }))))
 }
@@ -81,7 +81,7 @@ internal fun CivsUi.showOverview(player: Player, feedback: Component? = null) {
     val expansion = nextExpansion(player, city, if (city.autonomy != null) host.nextAutonomyGoal(city.id) else null)
     present(player, "civs.overview", "city.title", listOfNotNull(
         body(tint(tr(player, "city.intro", "name" to city.name), LAND)),
-        presentation.summary(Component.join(Component.newline(), listOf(
+        presentation.summary(civsJoinText(Component.newline(), listOf(
             tr(player, "city.summary-land", "level" to tint(text.literal(city.level()), PERSONAL),
                 "radius" to tint(tr(player, "city.radius", "radius" to city.radius), NAVIGATION)),
             tr(player, "city.summary-residents", "population" to tint(tr(player, "common.fraction", "value" to city.workers.size,
@@ -371,7 +371,7 @@ internal fun CivsUi.showAutonomousCity(player: Player, cityId: UUID, feedback: C
         city.buildings.any { it.type == type && it.phase == BuildingPhase.ACTIVE && it.level >= minOf(2, type.maxLevel) }
     }
     present(player, "civs.autonomous-city", "autonomy.detail-title", listOfNotNull(
-        presentation.summary(Component.join(Component.newline(), buildList {
+        presentation.summary(civsJoinText(Component.newline(), buildList {
             add(tint(text.literal(city.name), LAND))
             add(autonomyStage(player, status))
             if (city.construction != null) add(detail(player, "next-plan.current", constructionText(player, city)))
@@ -381,10 +381,10 @@ internal fun CivsUi.showAutonomousCity(player: Player, cityId: UUID, feedback: C
         status.reason?.let { body(text.reason(player, it)) },
         nextExpansion(player, city, nextGoal),
         if (nextGoal == null && missing.isNotEmpty()) presentation.paragraph(tint(tr(player, "autonomy.missing", "resources" to
-            Component.join(Component.text(" · "), missing.map { resource ->
+            civsJoinText(Component.text(" · "), missing.map { resource ->
                 tr(player, "common.detail", "label" to text.resource(player, resource), "value" to status.missing[resource])
             })), STOCK)) else null,
-        presentation.paragraph(Component.join(Component.newline(), listOf(
+        presentation.paragraph(civsJoinText(Component.newline(), listOf(
             tr(player, "autonomy.population", "buildings" to CivsRules.buildingCount(city), "workers" to city.workers.size,
                 "assigned" to city.workers.count { it.assignment != null }),
         ))), feedback?.let(::body),
@@ -438,7 +438,7 @@ internal fun CivsUi.showAutonomousWorkers(player: Player, cityId: UUID, page: In
     present(player, "civs.autonomous-workers", "workers.title", listOfNotNull(
         body(tint(text.literal(city.name), LAND)), body(player, "autonomy.workers-help"),
         if (workers.isEmpty()) body(player, "autonomy.workers-empty") else presentation.paragraph(
-            Component.join(Component.newline(), workers.map { worker ->
+            civsJoinText(Component.newline(), workers.map { worker ->
                 tr(player, "common.detail", "label" to tint(text.literal(worker.name), PEOPLE), "value" to workerStatus(player, worker))
             })),
     ), buildList {
@@ -549,9 +549,9 @@ internal fun CivsUi.nextExpansion(player: Player, city: Settlement, projected: C
         }
         lines += DialogDecoration.stateBadge(tr(player, "next-plan.$state"), tone)
         if (queued == null && goal != null && !goal.ready) lines += tr(player, "next-plan.missing", "resources" to
-            Component.join(text.literal(" · "), Resource.entries.filter { goal.missing[it] > 0 }.map { resource ->
+            civsJoinText(text.literal(" · "), Resource.entries.filter { goal.missing[it] > 0 }.map { resource ->
                 tr(player, "common.detail", "label" to text.resource(player, resource), "value" to goal.missing[resource])
             }))
     }
-    return presentation.panel(Component.join(Component.newline(), lines), DialogTables.PanelSkin.EVERGREEN)
+    return presentation.panel(civsJoinText(Component.newline(), lines), DialogTables.PanelSkin.EVERGREEN)
 }

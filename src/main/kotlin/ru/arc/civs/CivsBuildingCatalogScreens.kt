@@ -47,7 +47,7 @@ internal fun CivsUi.showBuildings(player: Player, page: Int = 0) {
 internal fun CivsUi.infrastructureSummary(player: Player, city: Settlement): PaperDialogBody? {
     val sections = city.buildings.filter { it.type.isInfrastructure }.groupBy(CivBuilding::type)
     if (sections.isEmpty()) return null
-    return presentation.paragraph(Component.join(Component.newline(), listOf(tint(tr(player, "buildings.infrastructure"), LAND)) +
+    return presentation.paragraph(civsJoinText(Component.newline(), listOf(tint(tr(player, "buildings.infrastructure"), LAND)) +
         listOf(BuildingType.ROAD, BuildingType.WALL, BuildingType.GATE).mapNotNull { type -> sections[type]?.let { parts ->
             tr(player, "buildings.infrastructure-count", "building" to text.building(player, type),
                 "ready" to parts.count { it.phase == BuildingPhase.ACTIVE }, "total" to parts.size)
@@ -60,7 +60,7 @@ internal fun CivsUi.showQueue(player: Player, page: Int = 0) {
     val queued = city.constructionQueue.orEmpty()
     val current = page.coerceIn(0, lastPage(queued.size))
     present(player, "civs.queue", "queue.title", listOfNotNull(
-        city.construction?.let { presentation.summary(Component.join(Component.newline(),
+        city.construction?.let { presentation.summary(civsJoinText(Component.newline(),
             listOf(tr(player, "queue.active").color(LAND), constructionText(player, city)))) }
             ?: presentation.paragraph(tr(player, "queue.no-active")),
         presentation.divider(),
@@ -168,7 +168,7 @@ internal fun CivsUi.showBlueprintChoices(player: Player, type: BuildingType, sty
     val choices = host.blueprintChoices(type, style).filter { category == null || it.category == category }
     val current = page.coerceIn(0, lastPage(choices.size))
     present(player, "civs.blueprint-choices", "buildings.variant-title", listOfNotNull(
-        body(Component.join(text.literal(" · "), text.building(player, type), text.style(player, style))),
+        body(civsJoinText(text.literal(" · "), listOf(text.building(player, type), text.style(player, style)))),
         category?.let { body(tr(player, "blueprint-category.$it")) },
         body(player, "buildings.variant-help"), error?.let(::body),
     ), buildList {

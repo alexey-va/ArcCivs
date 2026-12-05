@@ -24,6 +24,11 @@ import java.util.concurrent.CompletionException
 import java.io.ByteArrayInputStream
 
 class CivsTextTest : FunSpec({
+    test("joining a translated singleton keeps its text root and styling") {
+        val translated = Component.translatable("block.minecraft.barrel").decorate(TextDecoration.ITALIC)
+        civsJoinText(Component.newline(), listOf(translated)) shouldBe Component.text().append(translated).build()
+    }
+
     lateinit var paper: ru.arc.paper.testing.MockBukkitTestRuntime
     beforeEach { paper = ru.arc.paper.testing.MockBukkitTestRuntime.open() }
     afterEach { paper.close() }

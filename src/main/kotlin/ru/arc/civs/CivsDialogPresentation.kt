@@ -51,9 +51,9 @@ internal class CivsDialogPresentation(font: String) {
 
     fun table(rows: List<List<Component>>, headers: List<Component>?, columnWeights: List<Int>,
         skin: DialogTables.PanelSkin, width: Int = 320): PaperDialogBody =
-        if (decoration == null) PaperDialogBody(Component.join(Component.newline(), (listOfNotNull(headers) + rows).map {
+        if (decoration == null) PaperDialogBody(civsJoinText(Component.newline(), (listOfNotNull(headers) + rows).map {
             if (it.all { cell -> cell == Component.empty() }) Component.empty()
-            else Component.join(Component.text(" · ", CivsText.BODY), it)
+            else civsJoinText(Component.text(" · ", CivsText.BODY), it)
         }), width)
         else DialogTables.filledBody(rows, headers, width, columnWeights, skin)
 
@@ -71,7 +71,7 @@ internal class CivsDialogPresentation(font: String) {
 
     fun facts(rows: List<Pair<Component, Component>>, skin: DialogTables.PanelSkin,
         layout: DialogTables.FactsLayout = DialogTables.FactsLayout.ROWS, columns: Int = 1, width: Int = 320): PaperDialogBody =
-        if (decoration == null) PaperDialogBody(Component.join(Component.newline(), rows.map { (label, value) ->
+        if (decoration == null) PaperDialogBody(civsJoinText(Component.newline(), rows.map { (label, value) ->
             label.append(Component.text(": ")).append(value)
         }), width)
         else DialogTables.factsBody(rows, layout, DialogTables.PanelSpec(skin, width, columns, true))
@@ -84,7 +84,7 @@ internal class CivsDialogPresentation(font: String) {
 
     /** Related sections share native body padding while retaining each panel's measured text. */
     fun compact(bodies: List<PaperDialogBody>): PaperDialogBody = PaperDialogBody(
-        Component.join(Component.newline(), bodies.map(PaperDialogBody::text)), bodies.maxOfOrNull(PaperDialogBody::width) ?: 320,
+        civsJoinText(Component.newline(), bodies.map(PaperDialogBody::text)), bodies.maxOfOrNull(PaperDialogBody::width) ?: 320,
     )
 
     fun progress(label: Component, current: Int, total: Int, value: Component, width: Int = 320): PaperDialogBody =

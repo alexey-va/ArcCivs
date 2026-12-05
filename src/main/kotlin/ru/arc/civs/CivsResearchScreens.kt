@@ -22,7 +22,7 @@ internal fun CivsUi.showResearch(player: Player, cityId: UUID, error: Component?
     val viewedCity = selectedCity(player, cityId) ?: return
     present(player, "civs.research", "research.title", listOfNotNull(
         body(tint(text.literal(viewedCity.name), LAND)),
-        presentation.summary(Component.join(Component.newline(), buildList {
+        presentation.summary(civsJoinText(Component.newline(), buildList {
             add(tr(player, "research.completed-count", "count" to view.completed.size, "total" to CivResearchId.entries.size))
             view.project?.let { project ->
                 add(tint(researchName(player, project.research), PERSONAL))
@@ -34,7 +34,7 @@ internal fun CivsUi.showResearch(player: Player, cityId: UUID, error: Component?
                 else -> "research.idle"
             }))
         })),
-        presentation.panel(Component.join(Component.newline(), listOfNotNull(
+        presentation.panel(civsJoinText(Component.newline(), listOfNotNull(
             tr(player, if (view.autonomous) "research.auto-help" else "research.work-help"),
             if (view.universityId == null) tr(player, "reason.university-required") else null,
             if (!canManageSelected(player, viewedCity)) tr(player, "research.read-only") else null,
@@ -62,7 +62,7 @@ internal fun CivsUi.showResearchBranch(player: Player, cityId: UUID, branch: Civ
     val ids = CivResearchId.entries.filter { CivsResearch.branch(it) == branch }
     present(player, "civs.research-branch", "research.title", listOf(
         body(tint(text.literal(city.name), LAND)),
-        presentation.summary(Component.join(Component.newline(), listOf(
+        presentation.summary(civsJoinText(Component.newline(), listOf(
             tint(tr(player, "research.branch.${branch.name.lowercase(Locale.ROOT)}"), PERSONAL),
             tr(player, "research.branch-progress", "count" to ids.count { it in view.completed }, "total" to ids.size),
         ))),
@@ -90,15 +90,15 @@ internal fun CivsUi.showResearchDetail(player: Player, cityId: UUID, research: C
     val canManage = canManageSelected(player, viewedCity)
     present(player, "civs.research-detail", "research.detail-title", listOfNotNull(
         body(tint(text.literal(viewedCity.name), LAND)),
-        presentation.summary(Component.join(Component.newline(), listOfNotNull(
+        presentation.summary(civsJoinText(Component.newline(), listOfNotNull(
             tint(researchName(player, research), PERSONAL), researchStatus(player, view, research),
             project?.let { researchProgress(player, it) },
             tr(player, "research.effect.${research.name.lowercase(Locale.ROOT)}"),
         ))),
-        presentation.panel(Component.join(Component.newline(), listOfNotNull(
+        presentation.panel(civsJoinText(Component.newline(), listOfNotNull(
             if (prerequisites.isNotEmpty()) tr(player, "research.prerequisites", "names" to
-                Component.join(text.literal(" · "), prerequisites.map { tint(researchName(player, it), PERSONAL) })) else null,
-            Component.join(Component.newline(), listOf(tr(player, "research.required-buildings")) +
+                civsJoinText(text.literal(" · "), prerequisites.map { tint(researchName(player, it), PERSONAL) })) else null,
+            civsJoinText(Component.newline(), listOf(tr(player, "research.required-buildings")) +
                 (mapOf(BuildingType.UNIVERSITY to CivsResearch.universityLevel(research)) +
                     CivsResearch.buildingRequirements(research)).map { (type, level) ->
                     val ready = if (type == BuildingType.UNIVERSITY)
@@ -123,7 +123,7 @@ internal fun CivsUi.showResearchDetail(player: Player, cityId: UUID, research: C
             offer?.reason?.takeIf { project == null && research !in view.completed &&
                 it !in setOf("research-prerequisites", "university-level-required") }?.let { text.reason(player, it) },
             if (!canManage) tr(player, "research.read-only") else null,
-        ).takeIf { it.isNotEmpty() }?.let { presentation.panel(Component.join(Component.newline(), it), PanelSkin.NAVY) },
+        ).takeIf { it.isNotEmpty() }?.let { presentation.panel(civsJoinText(Component.newline(), it), PanelSkin.NAVY) },
         error?.let(::body),
     ), buildList {
         if (canManage && offer?.available == true && view.project == null) add(button(player, "start", "research.start", COMMIT, appearance = Action.START) {
@@ -189,7 +189,7 @@ internal fun CivsUi.showIndustryBuilding(player: Player, cityId: UUID, buildingI
         presentation.paragraph(tr(player, if (view.autonomous) "industry.auto-help" else "industry.native-help")),
         building.waitingReason?.let { body(text.reason(player, it)) },
         if (building.recipes.isEmpty()) body(player, "industry.no-recipe") else null,
-        if (building.recipes.isNotEmpty()) presentation.paragraph(Component.join(Component.newline(), buildList {
+        if (building.recipes.isNotEmpty()) presentation.paragraph(civsJoinText(Component.newline(), buildList {
             building.recipes.firstOrNull { it.id == building.activeRecipe }?.let { recipe ->
                 add(tint(tr(player, "industry.active-recipe", "item" to industryOutput(player, view.autonomous, recipe.output)), COMMIT))
             }
@@ -249,7 +249,7 @@ internal fun CivsUi.researchStatus(player: Player, view: CivResearchView, id: Ci
 }
 
 
-internal fun CivsUi.researchCost(player: Player, cost: CivResearchCost): Component = Component.join(text.literal(" · "), buildList {
+internal fun CivsUi.researchCost(player: Player, cost: CivResearchCost): Component = civsJoinText(text.literal(" · "), buildList {
     Resource.entries.filter { cost.stock[it] > 0 }.forEach { resource ->
         add(tr(player, "industry.amount", "item" to text.resource(player, resource), "amount" to tint(text.literal(cost.stock[resource]), STOCK)))
     }
@@ -272,5 +272,5 @@ internal fun CivsUi.industryRecipe(player: Player, autonomous: Boolean, recipe: 
         recipe.inputs.forEach { (material, count) -> add(tr(player, "industry.amount", "item" to materialName(player, material), "amount" to tint(text.literal(count), STOCK))) }
     }
     return tr(player, "industry.chain", "inputs" to if (inputs.isEmpty()) tr(player, "industry.gathering")
-        else Component.join(text.literal(" + "), inputs), "output" to industryOutput(player, autonomous, recipe.output), "amount" to recipe.outputAmount)
+        else civsJoinText(text.literal(" + "), inputs), "output" to industryOutput(player, autonomous, recipe.output), "amount" to recipe.outputAmount)
 }

@@ -302,7 +302,7 @@ class CivsUi internal constructor(
                 button(player, "history", "common.back").copy(width = 200), Action.BACK,
             ) else button(player, "close", "common.close").copy(width = 200, tooltip = tr(player, "common.close")),
         )
-        runtime.open(player, PaperDialogNavigation.bottom(
+        runtime.openInFlow(player, PaperDialogNavigation.bottom(
             screen,
             guarded.firstOrNull { it.id.value == "previous" },
             guarded.firstOrNull { it.id.value == "next" },
@@ -376,9 +376,9 @@ class CivsUi internal constructor(
     internal fun detail(player: Player, label: String, value: Component): Component =
         tr(player, "common.detail", "label" to tr(player, label), "value" to value)
     internal fun card(lines: List<Component>, width: Int = 320): PaperDialogBody =
-        DialogTables.framedBody(Component.join(Component.newline(), lines), DialogTables.Frame.COMMON, width)
+        DialogTables.framedBody(civsJoinText(Component.newline(), lines), DialogTables.Frame.COMMON, width)
     internal fun facts(player: Player, rows: List<Pair<Component, Component>>): PaperDialogBody =
-        presentation.paragraph(Component.join(Component.newline(), rows.map { (label, value) ->
+        presentation.paragraph(civsJoinText(Component.newline(), rows.map { (label, value) ->
             tr(player, "common.detail", "label" to label, "value" to value)
         }))
     internal fun table(rows: List<Pair<Component, Component>>, columns: DialogTables.Columns = DialogTables.Columns.VALUE_WIDE,

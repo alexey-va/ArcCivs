@@ -12,6 +12,14 @@ import java.nio.file.StandardOpenOption
 import java.util.concurrent.CompletionException
 
 class CivsNativePersistenceTest : FunSpec({
+    test("native persistence admits only the verified Purpur and Paper builds") {
+        civsSupportsNativeItemPersistence("1.21.11-2568-f57bd86 (MC: 1.21.11)") shouldBe true
+        civsSupportsNativeItemPersistence("26.3-273-f9a9898 (MC: 26.3)") shouldBe true
+        civsSupportsNativeItemPersistence("26.3-274-f9a9898 (MC: 26.3)") shouldBe false
+        civsSupportsNativeItemPersistence("26.3-273-0000000 (MC: 26.3)") shouldBe false
+        civsSupportsNativeItemPersistence("1.21.11-2569-f57bd86 (MC: 1.21.11)") shouldBe false
+    }
+
     test("native IO failures remain retryable through reflection and future wrappers while mismatches fail closed") {
         val disk = IOException("force failed")
         val retry = civsNativePersistenceFailure(CompletionException(InvocationTargetException(disk)))

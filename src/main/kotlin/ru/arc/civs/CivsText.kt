@@ -3,6 +3,9 @@ package ru.arc.civs
 import com.google.gson.JsonParser
 import net.kyori.adventure.key.Key
 import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.ComponentLike
+import net.kyori.adventure.text.JoinConfiguration
+import net.kyori.adventure.text.TextComponent
 import net.kyori.adventure.text.format.TextColor
 import net.kyori.adventure.text.format.TextDecoration
 import org.bukkit.Material
@@ -17,6 +20,12 @@ import ru.arc.paper.api.ArcSchematicFailure
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+
+/** Preserve the original text root for a single translatable or other non-text child. */
+internal fun civsJoinText(separator: ComponentLike, components: Iterable<ComponentLike>): TextComponent {
+    val joined = Component.join(JoinConfiguration.separator(separator), components)
+    return joined as? TextComponent ?: Component.text().append(joined).build()
+}
 
 /** One localized renderer; names and host values are always literal components. */
 class CivsText private constructor(
@@ -176,7 +185,7 @@ class CivsText private constructor(
         val selectedLocale = locale ?: language(player)
         if (key == "workers.status.waiting-inputs" && inputs.isNotEmpty()) return render(
             "workers.status.waiting-input-materials", selectedLocale,
-            "materials" to Component.join(literal(", "), inputs.distinct().map { material(it, selectedLocale) }))
+            "materials" to civsJoinText(literal(", "), inputs.distinct().map { material(it, selectedLocale) }))
         return render(key.takeIf { it in messages.getValue("ru") } ?: "workers.status.unavailable", selectedLocale)
     }
 
