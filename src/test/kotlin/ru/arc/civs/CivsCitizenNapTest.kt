@@ -44,39 +44,31 @@ class CivsCitizenNapTest : FunSpec({
         }
     }
 
-    test("a viewer who comes closer after a missed attempt can see a walker take a safe nap") {
+    test("a nearby viewer cannot interrupt an idle crusher's current walk for a decorative nap") {
         residentRuntime(workerId = UUID(0, 42)) { h ->
-            h.background = true
+            val home = h.city.buildings.single()
+            val crusher = home.copy(id = UUID(0, 64), type = BuildingType.CRUSHER,
+                bounds = CivBox(CivPosition(12, 63, 1), CivPosition(14, 67, 4)), entrance = CivPosition(13, 64, 0))
+            h.city = h.city.copy(autonomy = CivAutonomy(), buildings = h.city.buildings + crusher,
+                workers = h.city.workers.map { it.copy(assignment = crusher.id) })
             val visual = NapVisualProbe(h)
-            val viewer = h.paper.server.onlinePlayers.single()
-            viewer.teleport(Location(h.world, 40.5, 64.0, .5))
             h.idleNapGround()
-            val due = requireNotNull(h.actor().nextIdleNapAt)
-            h.navigationNow = due
-            h.owner.pulse(due)
+            h.navigationNow = 2_000
+            h.owner.pulse(2_000)
+            val actor = h.actor()
+            actor.plan.idleReason shouldBe "waiting-orders"
+            val walk = requireNotNull(actor.route?.wanderWalk)
+            repeat(10) { h.navigate() }
+            val feet = actor.npc.location
+            h.paper.server.onlinePlayers.single().teleport(feet.clone().add(4.0, 0.0, 0.0))
+            val now = requireNotNull(h.navigationNow)
+            actor.nextIdleNapAt = now
+            h.owner.pulse(now)
             visual.opened shouldBe 0
-            val walk = requireNotNull(h.actor().route?.wanderWalk)
-
-            viewer.teleport(Location(h.world, 12.5, 64.0, .5))
-            repeat(600) { tick ->
-                if (visual.opened == 0) {
-                    h.navigate()
-                    if (tick % 20 == 0) h.owner.pulse(requireNotNull(h.navigationNow))
-                }
-            }
-            (walk.legs > 0) shouldBe true
-            visual.opened shouldBe 1
-            h.actor().npc.isSeated shouldBe true
-            h.routeIdentity() shouldBe null
-            val seatedAt = requireNotNull(h.navigationNow)
-            val cooldown = seatedAt + 120_000L + Math.floorMod(h.workerId.hashCode(), 45_000)
-            h.actor().nextIdleNapAt shouldBe cooldown
-
-            h.paper.performTicks(161)
-            h.owner.pulse(seatedAt + 8_050)
-            visual.closed shouldBe 1
-            visual.opened shouldBe 1
-            h.actor().nextIdleNapAt shouldBe cooldown
+            actor.npc.isSeated shouldBe false
+            actor.route?.wanderWalk shouldBe walk
+            repeat(3) { h.navigate() }
+            (actor.npc.location.distanceSquared(feet) > .000001) shouldBe true
         }
     }
 

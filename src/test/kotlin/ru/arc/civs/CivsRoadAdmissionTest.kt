@@ -18,7 +18,7 @@ class CivsRoadAdmissionTest : FunSpec({
         var tick = 0
         val maintenance = CivsRoadMaintenance(native, registerSurface = { _, _ -> }) { tick }
         maintenance.publish(city, network)
-        maintenance.admitPlanning(city) { true } shouldBe true
+        maintenance.admitPlanning(city, requireGradePass = true) { true } shouldBe true
         maintenance.backfillSurfaces(city)
         tick++
         val work = requireNotNull(maintenance.plan(city, builder))
@@ -131,6 +131,7 @@ class CivsRoadAdmissionTest : FunSpec({
         val network = CivsRoadMaintenance.prepare(city, plans)
         maintenance.publish(city, network)
 
+        maintenance.admitPlanning(city, requireGradePass = true) { true } shouldBe false
         maintenance.admitPlanning(city) { true } shouldBe true
         maintenance.admitDevelopment(city) shouldBe false
         maintenance.requirements(city) shouldBe emptyMap()

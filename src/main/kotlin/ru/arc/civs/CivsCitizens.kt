@@ -474,6 +474,7 @@ class CivsCitizens(
         nextResidentGroup = 0
 
         var budget = citizenSpawnBudget(0, maxActive)
+        var checkedBackgroundSlot = false
         workers.values.filter { it.second.id !in actors && it.second.id in pendingHarm }.forEach { (city, worker) ->
             admission.record(city, worker, null, null, "injury-pending", nowMillis)
         }
@@ -525,7 +526,18 @@ class CivsCitizens(
                     actor.cycle.phase !in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING) &&
                     !citizenHasViewer(actor.worldId, actor.npc.location.point(), viewers, viewerRange)
             }?.let { remove(it, "capacity") }
-            if (actors.size >= maxActive) {
+            val idleSlot = if (actors.size >= maxActive && !visible && !checkedBackgroundSlot &&
+                plan?.workplace != null && plan.idleReason == null &&
+                plan.workMillis != Long.MAX_VALUE && requireNotNull(world).time !in 12_000L..23_000L &&
+                citizenHasCapacity(city, plan)) {
+                checkedBackgroundSlot = true
+                actors.values.firstOrNull { actor ->
+                    actor.plan.idleReason != null && actor.workDetour == null && actor.outputReturn == null &&
+                        actor.tavernService == null && observations.canReassign(actor.cityId, actor.workerId) &&
+                        !citizenHasViewer(actor.worldId, actor.npc.location.point(), viewers, viewerRange)
+                }
+            } else null
+            if (actors.size >= maxActive && idleSlot == null) {
                 statuses[workerId] = "capacity"
                 admission.record(city, worker, plan, world, "capacity", nowMillis, retry)
                 continue
@@ -548,6 +560,7 @@ class CivsCitizens(
                     continue
                 }
                 val skin = citizenSkin(skins, worker)
+                idleSlot?.let { remove(it, "capacity") }
                 npc = packets.spawnPlayer(point, PacketNpcProfile(workerId, "civ_" + workerId.toString().replace("-", "").take(12),
                     skin.texture, skin.signature))
                 npc.viewRange = viewerRange.toDouble()

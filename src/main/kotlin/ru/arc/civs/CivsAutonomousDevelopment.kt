@@ -103,7 +103,7 @@ internal class CivsAutonomousDevelopment(
     private val storagePriority: (Settlement) -> BuildingType? = { null },
     private val developmentAdmission: (Settlement) -> Boolean = { true },
     private val acceleratedCity: () -> UUID? = { null },
-    private val planningAdmission: (Settlement) -> Boolean = developmentAdmission,
+    private val planningAdmission: (city: Settlement, requireGradePass: Boolean) -> Boolean = { city, _ -> developmentAdmission(city) },
 ) {
     private val cities get() = settlements()
     private val closed get() = isClosed()
@@ -383,12 +383,14 @@ internal class CivsAutonomousDevelopment(
                 it.phase == BuildingPhase.ACTIVE && it.anchor == deferred.plotAnchor
             } == true
         } == true && now() >= (autonomyPlanRetryAt[city.id] ?: 0L)
+        val reservedPlot = if (!infrastructure && existing == null && adopted != null)
+            CivsSettlementPlans.next(city, goal.type) else null
         val extendPlan = recoverPerimeter ||
             ordinary != null && existing == null && !infrastructure && (adopted != null || compactFounding) &&
-            (adopted == null || CivsSettlementPlans.next(city, goal.type) == null && CivsSettlementPlans.needsExtension(city))
+            (adopted == null || reservedPlot == null && CivsSettlementPlans.needsExtension(city))
         if (extendPlan && now() < (autonomyPlanRetryAt[city.id] ?: 0L) && city.id !in deferredInitialPlans) return
         if (extendPlan && now() >= (autonomyPlanRetryAt[city.id] ?: 0L)) {
-            if (!planningAdmission(city)) {
+            if (!planningAdmission(city, false)) {
                 autonomyFailed(city.id, goal, CivsRejection("city-busy"))
                 return
             }
@@ -488,7 +490,8 @@ internal class CivsAutonomousDevelopment(
             occupiedUpgrades.remove(city.id)
         }
         if (recovery != null && now() < (autonomyPlanRetryAt[city.id] ?: 0L)) return
-        if (!planningAdmission(city)) {
+        // A reserved plot needs a fresh native height field and route once it can enter construction.
+        if (!planningAdmission(city, reservedPlot != null)) {
             autonomyFailed(city.id, goal, CivsRejection("city-busy"))
             return
         }
@@ -517,7 +520,7 @@ internal class CivsAutonomousDevelopment(
             else if (existing == null && adopted == null)
                 autonomousPlacement.search(city, goal.type, goal.targetLevel, UUID.randomUUID())
             else if (existing == null) autonomousPlacement.reserved(city,
-                CivsSettlementPlans.next(city, goal.type) ?: throw CivsRejection("autonomy-plan-missing-site"))
+                reservedPlot ?: throw CivsRejection("autonomy-plan-missing-site"))
             else if (CivsPlanBoardBlueprint.needsRefit(existing))
                 blueprints.preparePlanBoardRefit(existing, city.worldId).thenApply { CivAutonomousDesign(it, null) }
             else blueprints.prepareUpgrade(existing, goal.targetLevel, city.worldId).thenApply { CivAutonomousDesign(it, null) }

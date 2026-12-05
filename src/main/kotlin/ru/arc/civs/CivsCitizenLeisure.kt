@@ -47,7 +47,7 @@ internal class CivsCitizenLeisure(
     private val routes get() = routesOwner()
     private val logistics get() = logisticsOwner()
     private val life get() = lifeOwner()
-    val nap = CivsCitizenNap(runtime, collisionsOwner) { routes.cancelRoute(it) }
+    val nap = CivsCitizenNap(runtime, collisionsOwner)
     private val idleSpeakers = mutableSetOf<CitizenActor>()
     var viewers: List<CitizenViewer> = emptyList()
         set(value) {
@@ -366,8 +366,9 @@ internal class CivsCitizenLeisure(
         if (active != null) {
             val walk = active.wanderWalk ?: return
             if (walk.home == home && walk.outsideHome == outsideHome) {
+                if (walk.continuous && routes.needsWanderStop(actor, city)) walk.outingLimit = walk.legLimit
                 // Spend this group’s credit while the resident still has a few steps left.
-                if (walk.legLimit < walk.outingLimit && walk.remaining.size + active.motion.remainingNodes <= 5 &&
+                if (walk.canExtend && walk.remaining.size + active.motion.remainingNodes <= 5 &&
                     runtime.wanderBudget > 0 && walk.territory.matches(city)) {
                     runtime.wanderBudget--
                     citizenRotateAfterAdmission(runtime.actors, actor.workerId)

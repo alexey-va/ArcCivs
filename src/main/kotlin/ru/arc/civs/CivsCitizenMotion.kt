@@ -145,12 +145,7 @@ internal class CivsCitizenMotion(
             val city = runtime.cityById(actor.cityId) ?: continue
             val walk = route.wanderWalk
             if (walk != null) {
-                val waited = route.motion.finished
-                if (advanceWander(actor, city, route, walk, now, wanderHandoffs > 0)) {
-                    wanderHandoffs--
-                    // An actor waiting at an earlier endpoint has not spent this frame's stride yet.
-                    if (waited) actor.route?.let { advanceWander(actor, city, it, walk, now, canContinue = false) }
-                }
+                if (advanceWander(actor, city, route, walk, now, wanderHandoffs > 0)) wanderHandoffs--
                 continue
             }
             routes.observeArrivalWait(actor, route)
@@ -463,13 +458,18 @@ internal class CivsCitizenMotion(
             route.planningReported = true
             route.motionReady(runtime.navigationTick, now)
         }
-        val failure = motion.failure ?: if (runtime.entityCollisions && motion.waitingForCollision) "body-blocked"
-            else if (!motion.finished && route.timedOut(now)) "timed-out" else null
-        if (failure != null) {
+        // A slow server can exceed the batch deadline while a free walker is still advancing every frame.
+        val failure = motion.failure ?: when {
+            runtime.entityCollisions && motion.waitingForCollision -> "body-blocked"
+            !motion.finished && route.timedOut(now) && (!walk.continuous || route.progressTick < runtime.navigationTick - 1) -> "timed-out"
+            else -> null
+        }
+        val waited = motion.finished || failure != null
+        if (failure != null && !walk.continuous) {
             routes.finishWander(actor, city, walk, now, failure)
             return false
         }
-        if (!motion.finished) {
+        if (!waited) {
             val before = npc.location
             actor.collisionResident = null
             val next = motion.move(before, .55, { from, to -> collisions.routeMoveAllowed(actor, from, to) }) { true }
@@ -485,6 +485,13 @@ internal class CivsCitizenMotion(
                 walk.reachedAt = null
                 if (motion.failure == null) walk.legs = maxOf(walk.legs, walk.legLimit - walk.remaining.size - motion.remainingNodes)
             }
+            if (canContinue && walk.continuous && walk.canExtend && motion.failure == null && !motion.finished &&
+                motion.remainingNodes == 1 && walk.remaining.isEmpty()) {
+                // Look around the corner before reaching its centre, while the body can turn along the current step.
+                citizenRotateAfterAdmission(runtime.actors, actor.workerId)
+                routes.extendWander(actor, city, route, walk, now, maxSteps = 1)
+                return true
+            }
             if (!motion.finished || motion.failure != null) return false
             if (actual.distanceSquared(route.target.point()) > .000001) {
                 routes.finishWander(actor, city, walk, now, "movement-not-applied")
@@ -495,13 +502,19 @@ internal class CivsCitizenMotion(
             // Spend only the shared handoff admission here. The next leg moves on
             // the next tick, without an extra stationary tick or a second stride.
         }
-        if (walk.legs >= walk.legLimit) {
+        if (walk.legs >= walk.legLimit && !walk.continuous) {
             routes.finishWander(actor, city, walk, now, null)
             return false
         }
         if (!canContinue) return false
         citizenRotateAfterAdmission(runtime.actors, actor.workerId)
-        if (!routes.nextWanderLeg(actor, city, walk, now)) routes.finishWander(actor, city, walk, now, "target-unavailable")
+        if (failure != null) walk.remaining.clear()
+        if (!routes.nextWanderLeg(actor, city, walk, now)) {
+            routes.finishWander(actor, city, walk, now, failure ?: "target-unavailable")
+        } else if (waited) {
+            // No stride was spent on the old route this frame.
+            advanceWander(actor, city, requireNotNull(actor.route), walk, now, canContinue = false)
+        }
         return true
     }
 

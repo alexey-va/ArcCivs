@@ -5496,6 +5496,9 @@ internal class ResidentRuntime(val paper: MockBukkitTestRuntime, private val use
     private val packets = mockk<PaperPacketNpcs>(relaxed = true)
     var viewing = true
     var background = false
+    var maxActive = CivsSettings.DEFAULT_NPCS
+    var craftJob: CivCraftJob? = null
+    var productionReady: (Settlement, CivWorker) -> Boolean = { _, _ -> true }
     var backgroundHydrating = false
     var spawns = 0
     var teleports = 0
@@ -5714,6 +5717,9 @@ internal class ResidentRuntime(val paper: MockBukkitTestRuntime, private val use
                 CivsEquipment.usableCount(worker, "BREAD") == 0 } },
             tavernFoodSource = { _, worker -> tavernServiceSources[worker.id] ?: tavernServiceSource.takeIf { worker.id == workerId } },
             pickupResidentFood = { _, _, source -> physicalFoodPickup(source) },
+            maxActive = maxActive, craftPlan = { _, worker -> craftJob?.takeIf { it.workerId == worker.id } },
+            craftSupplies = { _, _, _, _ -> supplyRequests++; pendingSupplies },
+            productionReady = { city, worker -> productionReady(city, worker) },
             workInputsReady = { _, _ -> workReady }, workStatusInputs = { _, _ -> statusInputs },
             workstation = workstationProvider, prepareSupplies = { _, _, _ ->
                 supplyRequests++

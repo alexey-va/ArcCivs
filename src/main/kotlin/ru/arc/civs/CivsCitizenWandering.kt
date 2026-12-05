@@ -59,6 +59,9 @@ internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean
     val anchor: CivPosition, val streets: CivsPaths.RetainedRoads) {
     val remaining = ArrayDeque<CitizenPoint>()
     var outingLimit = legLimit
+    val continuous get() = outingLimit == Int.MAX_VALUE
+    var blockedAhead = false
+    val canExtend get() = !blockedAhead && legLimit < outingLimit
     val allowedBuildings = setOfNotNull(departureBuilding?.id)
     var leavingBuilding = false
     val mode get() = if (leavingBuilding) "building-exit" else "local"

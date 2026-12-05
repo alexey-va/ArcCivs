@@ -133,7 +133,7 @@ class CivsCollisionLocalityTest : FunSpec({
                 neighbour.npc.location shouldBe to
                 player.location shouldBe to
 
-                val nap = CivsCitizenNap(runtime, { disabled }) { error("Stationary resident has no walk to cancel") }
+                val nap = CivsCitizenNap(runtime) { disabled }
                 nap.show = { _, _, _ -> CivsIdleNapVisual({}, {}) }
                 h.world.time = 1_000L
                 val worker = h.city.workers.single { it.id == neighbourId }

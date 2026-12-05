@@ -788,9 +788,8 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
     }
 
     /** During a site search one spare builder may spend carried material on a column observed by the normal scan. */
-    fun admitPlanning(city: Settlement, available: (UUID) -> Boolean): Boolean {
-        // A detached survey can run while the dispatcher checks unclaimed grades. Native placement still waits.
-        if (!admit(city, requireGradePass = false)) return false
+    fun admitPlanning(city: Settlement, requireGradePass: Boolean = false, available: (UUID) -> Boolean): Boolean {
+        if (!admit(city, requireGradePass)) return false
         if (city.inventory?.mode == CivStorageMode.PHYSICAL && eligible(city) && city.constructionQueue.isNullOrEmpty()) {
             val builders = city.workers.filter { spareBuilder(city, it, available) }
             if (builders.size >= 2) builders.firstOrNull { CivsEquipment.usableCount(it, "COBBLESTONE") > 0 }?.let {

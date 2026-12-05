@@ -24,7 +24,6 @@ internal data class CitizenIdleNap(val ground: Location, val anchor: CitizenPoin
 internal class CivsCitizenNap(
     private val runtime: CitizenRuntime,
     private val collisions: () -> CivsCitizenCollisions,
-    private val cancelWalk: (CitizenActor) -> Unit,
 ) {
     var show: ((Location, Float, Double) -> CivsIdleNapVisual)? = null
 
@@ -57,7 +56,6 @@ internal class CivsCitizenNap(
         try {
             val visual = render(ground.clone(), yaw, npc.scale)
             actor.idleNap = CitizenIdleNap(ground, seat.point(), bounds, Bukkit.getCurrentTick(), visual)
-            if (actor.route?.wanderWalk != null) cancelWalk(actor)
             collisions().napSeats[actor] = bounds
             npc.sit(seat)
             visual.pulse(0)
@@ -137,7 +135,7 @@ internal class CivsCitizenNap(
 
     private fun idle(actor: CitizenActor, worker: CivWorker, world: World): Boolean {
         val plan = actor.plan
-        return plan.idleReason in IDLE_REASONS && actor.cycle.phase == CitizenPhase.IDLE && actor.route?.let { it.wanderWalk == null } != true &&
+        return plan.idleReason in IDLE_REASONS && actor.cycle.phase == CitizenPhase.IDLE && actor.route == null &&
             actor.npc.isValid && world.time !in 12_000L..23_000L && !CivsResidents.isChild(worker) &&
             CivsResidents.hunger(worker) > 14 && worker.cargo == null && worker.pendingStock == null &&
             plan.worldWork == null && plan.autonomousWork == null && plan.industryWork == null &&

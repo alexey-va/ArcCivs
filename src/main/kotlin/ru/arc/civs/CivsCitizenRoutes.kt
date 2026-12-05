@@ -362,7 +362,7 @@ internal class CivsCitizenRoutes(
             building.phase == BuildingPhase.ACTIVE && !building.type.isInfrastructure && building.type != BuildingType.DECORATION &&
                 city.construction?.buildingId != building.id && building.bounds.contains(from.blockX, from.blockY, from.blockZ)
         }
-        val short = actor.outputFullPause != null || offersWanderCargo(actor, city)
+        val short = needsWanderStop(actor, city)
         val walk = CitizenWanderWalk(home, outsideHome, frame.territory, actor.plan.token, now, actor.wander.legLimit(short),
             departure, CivPosition(from.blockX, from.blockY, from.blockZ), frame.roads)
         // A free resident can keep following the street until a real activity takes over.
@@ -383,7 +383,8 @@ internal class CivsCitizenRoutes(
         }
     }
 
-    fun extendWander(actor: CitizenActor, city: Settlement, route: CitizenRoute, walk: CitizenWanderWalk, now: Long) {
+    fun extendWander(actor: CitizenActor, city: Settlement, route: CitizenRoute, walk: CitizenWanderWalk, now: Long,
+                     maxSteps: Int = walk.outingLimit - walk.legLimit) {
         val tail = walk.remaining
         val end = tail.lastOrNull() ?: route.target.point()
         val previous = tail.getOrNull(tail.size - 2) ?: if (tail.isEmpty()) route.motion.lastStepFrom else route.target.point()
@@ -391,8 +392,8 @@ internal class CivsCitizenRoutes(
             Math.toDegrees(atan2(previous.x - end.x, end.z - previous.z)).toFloat()
         // Dynamic bodies and the live floor are checked from the actual feet when each queued leg is admitted.
         val path = citizenWanderPath(actor.npc.world, end, walk, city.buildings, actor.wander, yaw, .3 * actor.npc.scale,
-            walk.outingLimit - walk.legLimit) { true }
-        if (path.isEmpty()) walk.outingLimit = walk.legLimit
+            maxSteps) { true }
+        if (path.isEmpty()) walk.blockedAhead = true
         else {
             walk.legLimit += path.size
             if (tail.isEmpty() && route.motion.appendWanderPath(path)) {
@@ -403,7 +404,6 @@ internal class CivsCitizenRoutes(
     }
 
     fun nextWanderLeg(actor: CitizenActor, city: Settlement, walk: CitizenWanderWalk, now: Long): Boolean {
-        val at = walk.remaining.removeFirstOrNull() ?: return false
         val from = actor.npc.location
         val world = actor.npc.world
         val halfWidth = .3 * actor.npc.scale
@@ -415,7 +415,17 @@ internal class CivsCitizenRoutes(
                 citizenPacketSupported(world, b, false) && citizenPacketBodyClear(world, b, false) &&
                 collisions.idleDestinationFree(actor, to) && collisions.residentMoveAllowed(actor, Location(world, a.x, a.y, a.z), to)
         }
-        if (walk.legs != 0 && !admit(from.point(), at)) return false
+        val at = walk.remaining.removeFirstOrNull()?.takeIf { walk.legs == 0 || admit(from.point(), it) } ?: run {
+            if (!walk.continuous) return false
+            // The group may be planning another resident's outing. This handoff needs only one live, adjacent step.
+            walk.remaining.clear()
+            val step = citizenWanderPath(world, from.point(), walk, city.buildings, actor.wander, actor.npc.bodyYaw, halfWidth, 1) {
+                admit(from.point(), it)
+            }.firstOrNull() ?: return false
+            walk.blockedAhead = false
+            walk.legLimit = walk.legs + 1
+            step
+        }
         val points = buildList { add(at); addAll(walk.remaining) }
         walk.remaining.clear()
         val end = points.last()
@@ -466,6 +476,9 @@ internal class CivsCitizenRoutes(
             "max_handoff_ms" to walk.maxHandoffMillis, "elapsed_ms" to now - walk.startedAt,
             "actual" to actor.npc.location.point().coordinates())
     }
+
+    fun needsWanderStop(actor: CitizenActor, city: Settlement): Boolean =
+        actor.outputFullPause != null || offersWanderCargo(actor, city)
 
     private fun offersWanderCargo(actor: CitizenActor, city: Settlement): Boolean =
         city.inventory == null && city.workers.firstOrNull { it.id == actor.workerId && it.assignment != null }

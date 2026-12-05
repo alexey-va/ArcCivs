@@ -22,11 +22,34 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 
 class CivsAutonomousPlanHandoffTest : FunSpec({
+    test("an adopted plot waits through grade checks before taking a fresh native height field") {
+        initialRecoveryScenario { s ->
+            s.roadGradesReady = false
+            s.start()
+            s.subject.terrainChanged(s.city.worldId, s.oldTarget.anchor)
+            repeat(2) {
+                s.time += 5_001
+                s.subject.pulse(); s.scheduler.tick()
+            }
+            s.reservedSurfaces shouldBe 0
+            s.constructionAdmissions shouldBe 0
+            s.city shouldBe s.before
+            s.subject.progress(s.city.id)?.reason shouldBe "city-busy"
+
+            s.roadGradesReady = true
+            s.time += 5_001
+            s.subject.pulse(); s.scheduler.tick()
+            s.finish { s.reservedSurfaces > 0 }
+            s.reservedSurfaces shouldBe 1
+        }
+    }
+
     test("a synchronous plan persistence rejection releases the request and retries without committing the plan") {
         initialRecoveryScenario { s ->
             s.city = s.city.copy(autonomy = s.city.autonomy!!.copy(plan = null,
                 layoutHalfWidth = CivsSettlementGrowth.initialHalfWidth(s.city)))
             val before = s.city
+            s.roadGradesReady = false
             s.synchronousHandoffFailure = CivsRejection("stale-development")
             s.holdForecast = true
             s.start()
@@ -836,6 +859,8 @@ private class InitialRecoveryScenario(val paper: MockBukkitTestRuntime, private 
     val saves = mutableListOf<Settlement>()
     var constructionAdmissions = 0
     var developmentWaiting = false
+    var roadGradesReady = true
+    var reservedSurfaces = 0
     var reservedCaptures = 0
     var unreservedSurfaces = 0
     var forecasts = 0
@@ -899,7 +924,8 @@ private class InitialRecoveryScenario(val paper: MockBukkitTestRuntime, private 
             }
         },
         pulseConstruction = {}, clock = { time }, developmentFinished = { developmentWaiting = false },
-        developmentAdmission = { developmentWaiting = true; true })
+        developmentAdmission = { developmentWaiting = true; roadGradesReady },
+        planningAdmission = { _, requireGradePass -> developmentWaiting = true; !requireGradePass || roadGradesReady })
 
     init {
         if (targetType == BuildingType.FARM) {
@@ -953,7 +979,7 @@ private class InitialRecoveryScenario(val paper: MockBukkitTestRuntime, private 
                 if (holdForecast) forecast else CompletableFuture.completedFuture(
                     if (failure == "no-full-forecast") blockedSurface() else nativeSurface())
             } else {
-                if (recovering) unreservedSurfaces++
+                if (recovering) unreservedSurfaces++ else reservedSurfaces++
                 CompletableFuture.completedFuture(if (failure == "surface-only" ||
                     failure == "no-choice" && recovering) blockedSurface() else nativeSurface(blockReservedAlternatives = !recovering))
             }
