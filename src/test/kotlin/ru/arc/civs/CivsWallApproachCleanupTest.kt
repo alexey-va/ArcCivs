@@ -91,12 +91,12 @@ class CivsWallApproachCleanupTest : FunSpec({
         }
     }
 
-    test("current Auto4 cleanup uses exact retained authored floor cells and exports a bounded native acceptance list") {
-        val input = System.getenv("CIVS_WALL_CLEANUP_INPUT") ?: return@test
+    val input = System.getenv("CIVS_WALL_CLEANUP_INPUT")
+    test("current Auto4 cleanup uses exact retained authored floor cells and exports a bounded native acceptance list").config(enabled = input != null) {
         val geometry = System.getenv("CIVS_WALL_CLEANUP_GEOMETRY") ?: error("Missing building geometry")
         val pavement = System.getenv("CIVS_WALL_CLEANUP_PAVEMENT") ?: error("Missing exact authored floor cells")
         val gson = Gson()
-        val captured = JsonParser.parseString(Files.readString(Path.of(input))).asJsonObject
+        val captured = JsonParser.parseString(Files.readString(Path.of(requireNotNull(input)))).asJsonObject
         val current = JsonParser.parseString(Files.readString(Path.of(geometry))).asJsonObject
         val walls = JsonParser.parseString(Files.readString(Path.of(pavement))).asJsonObject.getAsJsonArray("walls")
             .associate { row -> row.asJsonObject.let { it["building"].asString to it } }

@@ -34,7 +34,7 @@ class CivsTavernMealsRuntimeTest : FunSpec({
                 val teleports = h.teleports
                 val hall = h.city.buildings.first { it.type == BuildingType.TOWN_HALL }
                 var meals = 0
-                h.owner.finishResidentMeal = { cityId, plan ->
+                h.finishResidentMeal = { cityId, plan ->
                     h.owner.validateResidentMeal(cityId, plan)
                     plan.buildingId shouldBe hall.id
                     npc.location shouldBe mealAt
@@ -78,7 +78,7 @@ class CivsTavernMealsRuntimeTest : FunSpec({
                 val teleports = h.teleports
                 h.steps.clear()
                 var meals = 0
-                h.owner.finishResidentMeal = { cityId, plan ->
+                h.finishResidentMeal = { cityId, plan ->
                     h.owner.validateResidentMeal(cityId, plan)
                     plan.buildingId shouldBe hall.id
                     npc.location shouldBe mealAt
@@ -128,7 +128,7 @@ class CivsTavernMealsRuntimeTest : FunSpec({
                 val control = requireNotNull(tavern.control)
                 h.world.getBlockAt(control.x, control.y, control.z).type = Material.AIR
                 var meals = 0
-                h.owner.finishResidentMeal = { cityId, plan ->
+                h.finishResidentMeal = { cityId, plan ->
                     h.owner.validateResidentMeal(cityId, plan)
                     plan.buildingId shouldBe hall.id
                     h.city = CivsResidentLife.finishMeal(h.city, plan)
@@ -163,7 +163,7 @@ class CivsTavernMealsRuntimeTest : FunSpec({
                 guest.teleport(Location(h.world, .5, 64.0, .5))
                 var proof: CivResidentMeal? = null
                 val pending = CompletableFuture<Settlement>()
-                h.owner.finishResidentMeal = { cityId, plan ->
+                h.finishResidentMeal = { cityId, plan ->
                     h.owner.validateResidentMeal(cityId, plan)
                     proof = plan
                     pending

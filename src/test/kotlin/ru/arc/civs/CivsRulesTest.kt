@@ -706,8 +706,7 @@ class CivsQuarryStaffingPlanningTest : FunSpec({
             val extra = base.workers[1].copy(cargo = cargo)
             val city = base.copy(buildings = base.buildings + warehouse,
                 workers = base.workers.map { if (it.id == extra.id) extra else it })
-            val courier = requireNotNull(CivsLogistics.plan(city, extra) { emptyMap() })
-            courier.carrying shouldBe true
+            val courier = CivCourierPlan(cargo, warehouse.id, warehouse.entrance, carrying = true)
             val plan = planner(city, { _, _ -> error("New mine work must not be selected") }, courier).plan(city, extra)
             plan shouldBe citizenPlan(city, extra, courier)
             plan!!.courier!!.cargo shouldBe cargo

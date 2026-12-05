@@ -13,7 +13,8 @@ internal data class CivProductionOrder(val buildingId: UUID, val configured: Str
 
 /** Only immutable settlement values and the unique native count cross to the supply worker. */
 internal data class CivProductionSurvey(val city: Settlement, val plainStock: Map<String, Long>?,
-    val capturedAt: Long?, val unavailable: String?, val knownStores: Set<UUID>? = null)
+    val capturedAt: Long?, val unavailable: String?, val knownStores: Set<UUID>? = null,
+    val sharedBread: Map<Set<UUID>, Long> = emptyMap())
 internal data class CivProductionBoard(val orders: Map<UUID, CivProductionOrder> = emptyMap(),
     val timber: CivsForestrySurplus.Decision? = null, val capturedAt: Long? = null, val reviewedAt: Long? = null,
     val failure: String? = null, val partial: Boolean = false)
@@ -49,11 +50,12 @@ internal object CivsProductionOrders {
             city.buildings.any { it.phase == BuildingPhase.ACTIVE && it.control != null && it.id !in snapshot.stores })
         val known = if (partial) requireNotNull(capture).stores.filterValues { it.unavailable == 0 && it.containers > 0 }.keys else null
         return CivProductionSurvey(city, capture?.plainStock?.takeIf { physical }, at,
-            if (known?.isEmpty() == true) "capture-incomplete" else failure, known)
+            if (known?.isEmpty() == true) "capture-incomplete" else failure, known, capture?.sharedBread.orEmpty())
     }
 
     fun allocate(survey: CivProductionSurvey, snapshot: CivSupplySnapshot, plannedCrafts: Map<UUID, CivCraftJob>,
-        previous: CivProductionBoard, now: Long): CivProductionBoard {
+        previous: CivProductionBoard, now: Long, cargo: Collection<CivCourierPlan> = snapshot.retained.values,
+        roomFor: (CivSupplyStore, String) -> Long = { store, material -> CivSupplyRoom(store.capacity, snapshot.stackSizes).fits(material) }): CivProductionBoard {
         val city = survey.city
         if (survey.unavailable != null) return previous.copy(failure = survey.unavailable, reviewedAt = now,
             capturedAt = survey.capturedAt)
@@ -90,6 +92,10 @@ internal object CivsProductionOrders {
         val jobs = snapshot.craftJobs.filter { (id, job) ->
             city.workers.firstOrNull { it.id == id }?.let { CivsCarpentry.valid(city, it, job) } == true
         } + plannedCrafts
+        val tavernBread = if (city.autonomy == null && inventory.mode == CivStorageMode.PHYSICAL &&
+            snapshot.stores.values.any { it.type == BuildingType.BAKERY } &&
+            snapshot.stores.values.any { it.type == BuildingType.TAVERN && observed(it.id) })
+            TavernBread(survey, snapshot, cargo, roomFor) else null
         val selectedInputs = jobs.values.groupBy(CivCraftJob::buildingId)
         val requests = snapshot.requests.filterNot(CivSupplyRequest::construction).groupBy(CivSupplyRequest::buildingId)
         for (store in snapshot.stores.values) {
@@ -105,7 +111,10 @@ internal object CivsProductionOrders {
                 job.inputs.forEach { (material, count) -> add(accepted, material, count) }
             }
             accepted.forEach { (material, count) -> local.merge(material, count, Math::max) }
-            local.forEach { (material, count) -> add(required, material, count) }
+            local.forEach { (material, count) ->
+                if (tavernBread == null || store.type != BuildingType.TAVERN || material != "BREAD")
+                    add(required, material, count)
+            }
         }
         // The existing planner's warehouse buffers are stock targets; upstream production can supply them.
         snapshot.stockTargets.filterKeys(::observed).values.forEach { targets ->
@@ -132,6 +141,7 @@ internal object CivsProductionOrders {
         jobs.values.forEach { job ->
             add(promised, job.material, job.amount)
             add(craftOutputs, job.material, job.amount)
+            if (job.material == "BREAD") tavernBread?.cover(job.buildingId, job.amount)
         }
         // A forester wants saplings to replant. That prerequisite cannot itself authorize another tree.
         val timber = CivsForestrySurplus.decide(holdings, required.filterKeys { !it.endsWith("_SAPLING") },
@@ -145,6 +155,7 @@ internal object CivsProductionOrders {
             allocated[worker.id] = batch
             // A family lot may return another local species. Only exact commitments cover an exact bill.
             if (!batch.anyTimber) add(promised, batch.material, units)
+            if (batch.material == "BREAD") tavernBread?.cover(batch.buildingId, units)
             if (CivsCarpentry.timberFamily(batch.material)) familyNeed -= units
         }
         previous.orders.forEach { (id, batch) ->
@@ -201,7 +212,8 @@ internal object CivsProductionOrders {
                 material = configured
                 anyTimber = false
                 val reserve = if (building.type.isWorldWork) rawReserve else amount
-                need = maxOf(required[material] ?: 0L, reserve) - (holdings[material] ?: 0L) - (promised[material] ?: 0L)
+                val cityNeed = maxOf(required[material] ?: 0L, reserve) - (holdings[material] ?: 0L) - (promised[material] ?: 0L)
+                need = if (material == "BREAD") maxOf(cityNeed, tavernBread?.missing(building.id) ?: 0L) else cityNeed
             }
             val missing = maxOf(need, (replacement[material] ?: 0L) - (promised[material] ?: 0L))
             if (missing <= 0) continue
@@ -212,5 +224,87 @@ internal object CivsProductionOrders {
                 worker.completedCycles + cycles, amount, anyTimber))
         }
         return CivProductionBoard(allocated, timber, survey.capturedAt, now, partial = known != null)
+    }
+}
+
+/** Personal taverns can use their own bread and surplus delivered via a staffed depot. */
+private class TavernBread(survey: CivProductionSurvey, snapshot: CivSupplySnapshot, cargoPlans: Collection<CivCourierPlan>,
+    roomFor: (CivSupplyStore, String) -> Long) {
+    private val needed: MutableMap<UUID, Long>
+    private val routes: Map<UUID, List<UUID>>
+
+    init {
+        val city = survey.city
+        val stores = snapshot.stores.filterKeys { survey.knownStores?.contains(it) != false }
+        val requests = snapshot.requests.filter { !it.construction && it.material == "BREAD" && it.needed > 0L }
+            .mapTo(hashSetOf(), CivSupplyRequest::buildingId)
+        val taverns = stores.values.filter { it.type == BuildingType.TAVERN && it.id in requests && "BREAD" in it.desiredStock }
+        needed = taverns.associate { it.id to it.desiredStock.getValue("BREAD") }.toMutableMap()
+        val staffed = city.workers.filterNot(CivsResidents::isChild).mapNotNullTo(hashSetOf(), CivWorker::assignment)
+        val depots = stores.values.filter { it.type == BuildingType.WAREHOUSE && it.id in staffed &&
+            city.building(it.id)?.phase == BuildingPhase.ACTIVE }
+        val full = depots.filter { roomFor(it, "BREAD") == 0L }
+        val relays = taverns.associate { target -> target.id to depots.filter {
+            CivsLogistics.withinRoute(snapshot.maximumTransferDistance, it.control, target.control)
+        } }
+        val staging = relays.mapValues { (_, options) -> options.filter { it !in full || it.stock.getOrDefault("BREAD", 0L) > 0 } }
+        routes = stores.mapValues { (_, source) -> taverns.filter { target ->
+            val via = if (source.type == BuildingType.WAREHOUSE) relays else staging
+            snapshot.canSupply(source, via.getValue(target.id)) || snapshot.directInputRoute(source, target, "BREAD", false) &&
+                full.any { it.id != source.id && snapshot.directInputTarget(it, target, false) }
+        }.map(CivSupplyStore::id) }
+
+        // Debit a physical loaf at most once, even when two buildings index its holder.
+        val pools = survey.sharedBread.toMutableMap()
+        val inventory = requireNotNull(city.inventory)
+        val depot = if ("BREAD" in inventory.materials) city.materializationDepot().id else null
+        for (store in stores.values) {
+            val shared = survey.sharedBread.entries.sumOf { (owners, count) -> if (store.id in owners) count else 0L }
+            val amount = (store.stock.getOrDefault("BREAD", 0L) - shared).coerceAtLeast(0L) +
+                inventory.buildingStock(store.id).getOrDefault("BREAD", 0L) +
+                (if (store.id == depot) inventory.materials.getValue("BREAD") else 0L)
+            if (amount > 0) pools[setOf(store.id)] = amount
+        }
+        fun takeLocal(id: UUID, amount: Long): Long {
+            var left = amount
+            for (pool in pools.entries) {
+                if (left == 0L) break
+                if (id !in pool.key) continue
+                val used = minOf(left, pool.value)
+                pool.setValue(pool.value - used)
+                left -= used
+            }
+            return amount - left
+        }
+        val incoming = mutableMapOf<UUID, Long>()
+        // Unpicked plans still own source stock. A durable shipment has already left the source.
+        for (plan in cargoPlans) {
+            if (!plan.carrying && plan.cargo.material == "BREAD")
+                incoming.merge(plan.destinationBuildingId, takeLocal(plan.cargo.sourceBuildingId, plan.cargo.amount), Math::addExact)
+        }
+        city.workers.mapNotNull(CivWorker::cargo).filter { it.material == "BREAD" }.forEach { cargo ->
+            CivsLogistics.destination(city, cargo)?.let { incoming.merge(it.id, cargo.amount, Math::addExact) }
+        }
+        incoming.forEach { (id, count) -> pools.merge(setOf(id), count, Math::addExact) }
+        for (store in stores.values) {
+            val used = takeLocal(store.id, store.desiredStock.getOrDefault("BREAD", 0L))
+            needed.computeIfPresent(store.id) { _, count -> count - used }
+        }
+        for ((owners, amount) in pools) if (amount > 0) {
+            cover(owners.flatMap { routes[it].orEmpty() }.distinct(), amount)
+        }
+    }
+
+    fun missing(source: UUID): Long = routes[source].orEmpty().sumOf { needed.getValue(it) }
+    fun cover(source: UUID, amount: Long) = cover(routes[source].orEmpty(), amount)
+
+    private fun cover(destinations: List<UUID>, amount: Long) {
+        var left = amount
+        for (id in destinations) {
+            val used = minOf(left, needed.getValue(id))
+            needed[id] = needed.getValue(id) - used
+            left -= used
+            if (left == 0L) break
+        }
     }
 }

@@ -26,7 +26,7 @@ import java.util.logging.Handler
 import java.util.logging.LogRecord
 
 class ArcCivsPluginTest : FunSpec({
-    test("bounded village planning cannot starve store IO and shutdown fences callbacks while draining both lanes") {
+    test("full planning and storage queues preserve the final city checkpoint and fence late callbacks on shutdown") {
         MockBukkitTestRuntime.open().use { paper ->
             val plugin = paper.server.pluginManager.loadPlugin(ArcCivsPlugin::class.java) as ArcCivsPlugin
             val lifecycle = PaperPluginRuntime(plugin, "planning-drain-test", TestTaskScheduler()).apply { start() }
@@ -42,11 +42,12 @@ class ArcCivsPluginTest : FunSpec({
                     Unit
                 })
             })
-            val (storage, planning) = plugin.ownExecutors(lifecycle, listOf(native), terminal) {
+            var currentStore: CivsStore? = null
+            val (storage, planning) = plugin.ownExecutors(lifecycle, listOf(native), terminal, { currentStore }) {
                 networkCloses.incrementAndGet()
                 CompletableFuture.completedFuture(Unit)
             }
-            val store = lifecycle.own(CivsStore(root, storage))
+            val store = CivsStore(root, storage).also { currentStore = it }
             val token = lifecycle.tasks.token()
             val serviceFenced = AtomicBoolean()
             lifecycle.own(AutoCloseable {
@@ -66,7 +67,7 @@ class ArcCivsPluginTest : FunSpec({
                     serviceFenced.get() shouldBe true
                     lifecycle.tasks.callSync(token) {
                         lateWrites.incrementAndGet()
-                        store.save(city.copy(revision = 2))
+                        store.save(city.copy(revision = 3))
                         Unit
                     }.whenComplete { _, failure ->
                         if (failure == null) lateCallback.complete(Unit) else lateCallback.completeExceptionally(failure)
@@ -82,7 +83,23 @@ class ArcCivsPluginTest : FunSpec({
                 store.save(city).get(5, TimeUnit.SECONDS) shouldBe city
                 store.load().get(5, TimeUnit.SECONDS) shouldBe listOf(city)
                 held.isDone shouldBe false
-                val acceptedWrite = store.save(city.copy(revision = 1))
+                val first = city.copy(revision = 1)
+                store.stage(first).get(5, TimeUnit.SECONDS)
+                val storageOccupied = CountDownLatch(1)
+                val storageBlocker = storage.submit {
+                    storageOccupied.countDown()
+                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                    // This local lookup only reads the store's admission flag. Release after the owner has sealed it.
+                    while (!store.lookup(city.owner).isCompletedExceptionally) {
+                        check(System.nanoTime() < deadline) { "Store admission remained open during shutdown" }
+                        Thread.sleep(1)
+                    }
+                }
+                storageOccupied.await(5, TimeUnit.SECONDS) shouldBe true
+                val latest = first.copy(revision = 2)
+                val acceptedWrite = store.stage(latest)
+                repeat(255) { storage.execute {} }
+                storage.submit { error("Full storage admitted more work") }.isCompletedExceptionally shouldBe true
 
                 plugin.prepareHotload().let { status ->
                     status["state"] shouldBe "preparing"
@@ -91,7 +108,9 @@ class ArcCivsPluginTest : FunSpec({
                     (status["native"] as Map<*, *>)["state"] shouldBe "pending"
                     (status["history"] as Map<*, *>)["state"] shouldBe "pending"
                 }
-                acceptedWrite.get(5, TimeUnit.SECONDS) shouldBe city.copy(revision = 1)
+                storageBlocker.get(5, TimeUnit.SECONDS)
+                acceptedWrite.get(5, TimeUnit.SECONDS) shouldBe latest
+                store.checkpointStats().fullCityWrites[CivsCheckpointReason.DRAIN] shouldBe 1L
                 lifecycle.state shouldBe PaperPluginRuntimeState.CLOSED
                 serviceFenced.get() shouldBe true
                 storage.submit { error("closed storage ran work") }.isCompletedExceptionally shouldBe true
@@ -116,7 +135,7 @@ class ArcCivsPluginTest : FunSpec({
                 plugin.prepareHotload()["state"] shouldBe "ready"
                 networkCloses.get() shouldBe 1
                 CivsStore(root, Executor(Runnable::run)).use { reopened ->
-                    reopened.load().join() shouldBe listOf(city.copy(revision = 1))
+                    reopened.load().join() shouldBe listOf(latest)
                 }
             } finally {
                 unblock.countDown()
@@ -124,6 +143,41 @@ class ArcCivsPluginTest : FunSpec({
                 lifecycle.close()
                 planning.closeAsync().get(5, TimeUnit.SECONDS)
                 storage.closeAsync().get(5, TimeUnit.SECONDS)
+                root.toFile().deleteRecursively()
+            }
+        }
+    }
+
+    test("a failed terminal checkpoint still closes SQL and blocks hotload readiness") {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.server.pluginManager.loadPlugin(ArcCivsPlugin::class.java) as ArcCivsPlugin
+            val lifecycle = PaperPluginRuntime(plugin, "checkpoint-failure-test", TestTaskScheduler()).apply { start() }
+            plugin.lifecycleField("runtime", lifecycle)
+            val root = Files.createTempDirectory("civs-checkpoint-failure-")
+            val terminal = CompletableFuture<Unit>()
+            val networkCloses = AtomicInteger()
+            var currentStore: CivsStore? = null
+            val (storage, planning) = plugin.ownExecutors(lifecycle, emptyList(), terminal, { currentStore }) {
+                networkCloses.incrementAndGet()
+                CompletableFuture.completedFuture(Unit)
+            }
+            try {
+                val store = CivsStore(root, storage).also { currentStore = it }
+                val city = store.save(executorDrainCity()).get(5, TimeUnit.SECONDS)
+                store.stage(city.copy(revision = 1)).get(5, TimeUnit.SECONDS)
+                val path = root.resolve("cities/${city.id}.json")
+                Files.delete(path)
+                Files.createDirectory(path)
+                val status = plugin.prepareHotload()
+                status["state"] shouldBe "failed"
+                (status["storage"] as Map<*, *>)["state"] shouldBe "failed"
+                networkCloses.get() shouldBe 1
+                terminal.isCompletedExceptionally shouldBe true
+                store.drained().isCompletedExceptionally shouldBe true
+            } finally {
+                lifecycle.close()
+                planning.closeAsync().get(5, TimeUnit.SECONDS)
+                storage.closeAsync().handle { _, _ -> Unit }.get(5, TimeUnit.SECONDS)
                 root.toFile().deleteRecursively()
             }
         }

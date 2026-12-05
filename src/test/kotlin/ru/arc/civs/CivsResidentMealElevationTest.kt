@@ -44,7 +44,7 @@ class CivsResidentMealElevationTest : FunSpec({
             }
             h.owner.residentLifeEnabled = true
             var meals = 0
-            h.owner.finishResidentMeal = { cityId, plan ->
+            h.finishResidentMeal = { cityId, plan ->
                 h.owner.validateResidentMeal(cityId, plan)
                 (h.owner.collisionActors().single().location.y >= 66.0) shouldBe true
                 h.city = CivsResidentLife.finishMeal(h.city, plan)

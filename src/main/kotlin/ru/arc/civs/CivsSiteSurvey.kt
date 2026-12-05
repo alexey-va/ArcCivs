@@ -7,10 +7,8 @@ import org.bukkit.HeightMap
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.Tag
-import ru.arc.civs.CivsTerrainPolicy.checkAutonomousTerrain
 import ru.arc.civs.CivsTerrainPolicy.naturalTerraform
 import ru.arc.civs.CivsTerrainPolicy.fullTerraformSupport
-import ru.arc.civs.CivsTerrainPolicy.passableTerraform
 import ru.arc.civs.CivsTerrainPolicy.MAXIMUM_TREE_READS
 
 /** A full survey visits every column once, X first. Its coordinates are implicit in the rectangle. */
@@ -144,65 +142,4 @@ internal class AutonomousHeightField(access: CivsWorld, private val citySnapshot
 
     private fun observedWater(y: Int) = if (markWaterTop && y == topY)
         CivTerrainSurfaceColumn(y, natural = false, waterTopY = y) else null
-}
-
-/** Finds the lowest supporting column on a footprint whose heights differ by at most one. */
-internal class AutonomousSurface(access: CivsWorld, city: Settlement, envelope: CivBuilding) :
-    CivsWorldScan<Int>(access, city.id, city.owner, city.worldId, envelope) {
-    private val width = building.bounds.max.x - building.bounds.min.x + 1
-    private val area = width * (building.bounds.max.z - building.bounds.min.z + 1)
-    private var low = Int.MAX_VALUE
-    private var high = Int.MIN_VALUE
-    override fun validateIdentity(city: Settlement?) = requireUnchangedBuilding(city, null)
-    override fun step() {
-        if (index == area) return finish(low)
-        val x = building.bounds.min.x + index % width
-        val z = building.bounds.min.z + index / width
-        index++
-        requireCivs(world.isChunkLoaded(x shr 4, z shr 4), "chunks-unloaded")
-        // Heightmap and one block read are a fixed native unit, never a downward unbounded scan.
-        val y = world.getHighestBlockYAt(x, z, HeightMap.MOTION_BLOCKING_NO_LEAVES)
-        val surface = read(CivPosition(x, y, z))
-        if (!surface.type.isSolid || !naturalTerraform(surface)) rejectAt("autonomy-terrain", surface)
-        low = minOf(low, y); high = maxOf(high, y)
-        requireCivs(high - low <= 1, "autonomy-slope")
-    }
-}
-
-/** Checks support below the footprint, the target volume and the entrance approach. */
-internal class AutonomousTerrain(access: CivsWorld, city: Settlement, envelope: CivBuilding) :
-    CivsWorldScan<Unit>(access, city.id, city.owner, city.worldId, envelope) {
-    private val width = building.bounds.max.x - building.bounds.min.x + 1
-    private val depth = building.bounds.max.z - building.bounds.min.z + 1
-    private val area = width * depth
-    private val volume = civsBoxVolume(building.bounds).toInt()
-    private val approach = CivsAutonomousGeometry.approach(building)
-    override fun validateIdentity(city: Settlement?) = requireUnchangedBuilding(city, null)
-    override fun step() {
-        val cursor = index++
-        if (cursor < area) {
-            val block = read(CivPosition(building.bounds.min.x + cursor % width, building.bounds.min.y - 1,
-                building.bounds.min.z + cursor / width))
-            if (!block.type.isSolid || block.isLiquid || block.collisionShape.boundingBoxes.none { it.maxY >= 1.0 })
-                rejectAt("autonomy-terrain", block)
-            return
-        }
-        val cell = cursor - area
-        if (cell < volume) {
-            val block = read(CivPosition(building.bounds.min.x + cell % width,
-                building.bounds.min.y + cell / area, building.bounds.min.z + cell / width % depth))
-            checkAutonomousTerrain(block, building.anchor.y)
-            if (!ownerCanModify(block)) rejectAt("lands-denied", block)
-            return
-        }
-        val entry = cell - volume
-        if (entry >= approach.size * 3) return finish(Unit)
-        val p = approach[entry / 3]
-        val offset = entry % 3 - 1
-        val block = read(p.copy(y = p.y + offset))
-        if (offset == -1) {
-            if (!block.type.isSolid || block.isLiquid || block.collisionShape.boundingBoxes.none { it.maxY >= 1.0 })
-                rejectAt("autonomy-terrain", block)
-        } else if (!passableTerraform(block)) rejectAt("autonomy-terrain", block)
-    }
 }

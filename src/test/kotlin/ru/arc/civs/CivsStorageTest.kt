@@ -163,7 +163,7 @@ class CivsStorageTest : FunSpec({
         storage.unlock(tx.id)
     }
 
-    test("the legacy journal codec reads typed Auto supply markers and records without them") {
+    test("legacy journal Auto supply and unmarked receipts recover through their original native checks") {
         city = city.copy(autonomy = CivAutonomy(), inventory = CivInventory(CivStorageMode.PHYSICAL))
         val tx = CivInventoryTransaction(UUID.randomUUID(), city.id, city.revision, city.copy(revision = city.revision + 1),
             listOf(CivInventorySlotChange(control, "BARREL", 0, null, CivPlainItem("BREAD", 4))),
@@ -171,16 +171,42 @@ class CivsStorageTest : FunSpec({
         val root = java.nio.file.Files.createTempDirectory("civs-auto-supply-codec-")
         try {
             writeLegacyInventoryReceipt(root, tx)
-            CivsStore(root, java.util.concurrent.Executor(Runnable::run)).use { store ->
-                store.loadInventoryTransactions().join().single() shouldBe tx
-            }
             val path = root.resolve("inventory-transactions/${tx.id}.json")
             val document = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(path)).asJsonObject
-            document.getAsJsonObject("transaction").remove("autoSupplyBuildingId")
-            java.nio.file.Files.writeString(path, com.google.gson.Gson().toJson(document))
-            CivsStore(root, java.util.concurrent.Executor(Runnable::run)).use { store ->
-                store.loadInventoryTransactions().join().single() shouldBe tx.copy(autoSupplyBuildingId = null)
-            }
+            val receipt = document.getAsJsonObject("transaction")
+            receipt.keySet() shouldBe setOf("id", "cityId", "beforeRevision", "after", "changes", "autoSupplyBuildingId")
+            fun load() = CivsStore(root, java.util.concurrent.Executor(Runnable::run)).use { it.loadInventoryTransactions().join().single() }
+
+            val grant = load()
+            grant shouldBe tx
+            grant.localInventoryEndpoints() shouldBe false
+            grant.copy(autoSupplyBuildingId = null).operation shouldBe CivInventoryOperation.STANDARD
+            storage.foodCanModify = { _, _ -> false }
+            storage.lock(grant)
+            (storage.reconcile(grant) as CivInventoryApplyResult.Conflict).values["reason"] shouldBe "lands-denied"
+            barrel.isEmpty shouldBe true
+            storage.unlock(grant.id)
+
+            val debit = CivPlayerDebit(city.owner, listOf(CivPlayerSlotChange(0, CivPlainItem("BREAD", 4), null)))
+            receipt.add("playerDebit", com.google.gson.Gson().toJsonTree(debit))
+            val ambiguous = document.toString()
+            java.nio.file.Files.writeString(path, ambiguous)
+            shouldThrow<CompletionException> { load() }.cause?.message shouldBe
+                "Inventory receipt ${tx.id} has both PLAYER_DEBIT and AUTO_SUPPLY"
+            java.nio.file.Files.readString(path) shouldBe ambiguous
+            barrel.isEmpty shouldBe true
+
+            receipt.remove("playerDebit")
+            receipt.remove("autoSupplyBuildingId")
+            java.nio.file.Files.writeString(path, document.toString())
+            val ordinary = load()
+            ordinary shouldBe tx.copy(autoSupplyBuildingId = null)
+            ordinary.localInventoryEndpoints() shouldBe true
+            storage.lock(ordinary)
+            storage.reconcile(ordinary) shouldBe CivInventoryApplyResult.Applied
+            storage.reconcile(ordinary) shouldBe CivInventoryApplyResult.Applied
+            barrel.getItem(0) shouldBe ItemStack(Material.BREAD, 4)
+            storage.unlock(ordinary.id)
         } finally { root.toFile().deleteRecursively() }
     }
 

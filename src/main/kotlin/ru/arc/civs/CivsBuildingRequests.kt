@@ -181,9 +181,9 @@ internal class CivsBuildingRequests(
                             if (saveFailure != null) {
                                 val rejected = CivsDiagnostics.rejection(saveFailure)
                                 if (rejected != null) {
-                                    if (queuedUpgrade) cleanupCaptured(plan.id).whenCompleteSync(tasks) { _, _ ->
+                                    cleanupCaptured(plan.id).whenCompleteSync(tasks) { _, _ ->
                                         finishReservation(cityId, player.uniqueId, result, rejected)
-                                    } else finishReservation(cityId, player.uniqueId, result, rejected)
+                                    }
                                 }
                                 else {
                                     // Unknown commit outcomes keep the site capture for canonical recovery.

@@ -185,7 +185,12 @@ private class LocalFarm(private val h: ServiceScenario) {
         val packets = mockk<PaperPacketNpcs>(relaxed = true)
         every { packets.closeAsync() } returns CompletableFuture.completedFuture(null)
         return CivsCitizens(h.plugin, h.service::settlements, { _, _, _, _, _, _, _ -> error("Unexpected work") },
-            { _, _, _ -> }, packetOwner = packets, navigationTasks = h.tasks,
+            { _, _, _ -> },
+            finishResidentMeal = { _, _ -> throw AssertionError("Unexpected resident meal") },
+            deliverTavernMeal = { _, _ -> throw AssertionError("Unexpected tavern delivery") },
+            finishResidentLesson = { _, _ -> throw AssertionError("Unexpected resident lesson") },
+            finishResidentRest = { _, _, _ -> throw AssertionError("Unexpected resident rest") },
+            packetOwner = packets, navigationTasks = h.tasks,
             navigationExecutor = Executor(Runnable::run)).use { citizens ->
             var feet = control.copy(x = control.x + 8).location(h.world)
             val npc = mockk<PacketPlayerNpc>(relaxed = true)

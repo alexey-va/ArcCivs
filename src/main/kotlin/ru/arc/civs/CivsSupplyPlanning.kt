@@ -25,6 +25,14 @@ internal fun CivSupplySnapshot.canSupply(source: CivSupplyStore, relaysInReachOf
         relaysInReachOfTarget.any { it.canReceiveEvacuation() && reachable(it) }
 }
 
+internal fun CivSupplySnapshot.directInputTarget(warehouse: CivSupplyStore, target: CivSupplyStore, construction: Boolean): Boolean =
+    !autonomousStock && warehouse.id != target.id && warehouse.capacity.virtualRoom == null && target.capacity.virtualRoom == null &&
+        (!construction || constructionId != null && target.type == BuildingType.BUILDER_HUT)
+
+internal fun CivSupplySnapshot.directInputRoute(source: CivSupplyStore, target: CivSupplyStore, material: String, construction: Boolean): Boolean =
+    source.id != target.id && source.outputMaterial != null && source.capacity.virtualRoom == null &&
+        (construction || source.produces(material)) && CivsLogistics.withinRoute(maximumTransferDistance, source.control, target.control)
+
 internal fun CivSupplySnapshot.demandBeforeEvacuation(jobs: Map<UUID, CivCraftJob> = craftJobs): Map<String, Long> {
     if (stores.values.none(CivSupplyStore::canEvacuate)) return emptyMap()
     val craftRequests = if (jobs.isEmpty()) emptyList() else CivsCarpentry.committedInputs(this, jobs).requests
@@ -80,6 +88,11 @@ internal class CivsSupplyPlanning(
                         observed.unavailable == 0 && observed.containers in 1..64 && observed.key.upgradingOrder == null,
                     bufferedStock = buffered, alternateOutputs = CivsLogistics.alternateProducerOutputs(city, building))
             }.toMap()
+            if (city.autonomy?.paused == true) {
+                val observation = CivSupplyObservation(civSupplyInputs(city), requireNotNull(capture.result), itemReceipt)
+                return CivSupplySnapshot(city.id, observation, requireNotNull(stores), emptyList(), emptyList(),
+                    emptyList(), emptyMap(), emptyMap(), observationOnly = true)
+            }
             requests = CivsLogistics.requests(city, workReserves) { stores?.get(it)?.stock.orEmpty() }
             // The universe also includes arbitrary plain excess such as gravel and dirt.
             val names = requests.map(CivSupplyRequest::material).toMutableSet()

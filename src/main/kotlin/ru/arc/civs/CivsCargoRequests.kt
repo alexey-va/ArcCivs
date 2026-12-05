@@ -34,7 +34,10 @@ internal class CivsCargoRequests(
 
     fun inputsChanged(cityId: UUID) { changedCities += cityId }
     fun cityPublished(city: Settlement) {
-        if (CivsAutonomy.legacyStock(city)) inputsChanged(city.id)
+        if (city.autonomy?.paused == true) {
+            supply.suspendPlanning(city.id)
+            requestedAt.remove(city.id)
+        } else if (CivsAutonomy.legacyStock(city)) inputsChanged(city.id)
         else if (supply.request(city.id)) requestedAt[city.id] = authority.now()
     }
     fun evidenceNeeded(cityId: UUID) {
@@ -53,6 +56,7 @@ internal class CivsCargoRequests(
             val target = CivsLogistics.destination(city, cargo) ?: return null
             return CivCourierPlan(cargo, target.id, target.entrance, true)
         }
+        if (city.autonomy?.paused == true) return null
         return supply.plan(city.id, worker.id)?.takeIf { plan ->
             worker.assignment == plan.cargo.warehouseId &&
                 CivsLogistics.shipmentId(city.id, worker.id, worker.completedCycles, plan.cargo.sourceBuildingId,
@@ -70,6 +74,8 @@ internal class CivsCargoRequests(
             if (reconcile) reconciledAt = now
             for (id in candidates) {
                 val city = records.cities[id]
+                // A paused market can request a stock observation. Its cache and accepted receipts survive idle pulses.
+                if (city?.autonomy?.paused == true && city.pendingDeletion == null && id !in records.unhealthy) continue
                 if (city != null && supplyRelevant(city)) {
                     val elapsed = requestedAt[id]?.let { now - it }
                     // Idle physical stores still reconcile silent writers on the production review interval.
@@ -117,7 +123,8 @@ internal class CivsCargoRequests(
         val city = frame.city.takeIf { it.inventory != null || it.autonomy?.paused == false }
             ?: throw CivsRejection("storage-unavailable")
         val itemReceipt = supplyReadReceipt(cityId)
-        if (itemReceipt != null && !supply.productionReviewDue(cityId, authority.now())) throw CivsRejection("city-busy")
+        if (itemReceipt != null && (city.autonomy?.paused == true || !supply.productionReviewDue(cityId, authority.now())))
+            throw CivsRejection("city-busy")
         if (CivsAutonomy.legacyStock(city)) {
             val capture = storage.startSupplyCapture(city)
             return capture@{
@@ -160,6 +167,7 @@ internal class CivsCargoRequests(
             if (!authority.ready() || cityId in records.unhealthy) throw CivsRejection("storage-unavailable")
             if (supplyReadReceipt(cityId) != itemReceipt) throw CivsRejection("storage-observation-stale")
             capture.step()?.let { snapshot ->
+                if (snapshot.observationOnly) return@let snapshot
                 val at = authority.now()
                 val survey = if (supply.productionReviewDue(cityId, at)) CivsProductionOrders.survey(city, snapshot, at) else null
                 snapshot.copy(requests = snapshot.requests +
@@ -198,7 +206,7 @@ internal class CivsCargoRequests(
         if (observation.inputs != civSupplyInputs(city)) return false
         if (plans.any { (workerId, plan) -> !plan.carrying && citizens.courierUnavailable(city.id, workerId) }) return false
         if (plans.values.any { !it.carrying && it.cargo.sourceWorkerId != null }) return false
-        val buildings = if (snapshot.craftWorkers.isNotEmpty() || snapshot.provisions != null) snapshot.stores.keys else plans.values.flatMap { plan ->
+        val buildings = if (snapshot.observationOnly || snapshot.craftWorkers.isNotEmpty() || snapshot.provisions != null) snapshot.stores.keys else plans.values.flatMap { plan ->
             if (plan.carrying || plan.cargo.sourceWorkerId != null) listOf(plan.destinationBuildingId)
             else listOf(plan.cargo.sourceBuildingId, plan.destinationBuildingId)
         }.toSet()

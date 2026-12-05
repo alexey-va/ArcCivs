@@ -13,9 +13,7 @@ class CivsCourierYieldTest : FunSpec({
             val (source, courierId) = h.courierSource(material = "WHEAT", amount = 1)
             h.city = h.city.copy(workers = h.city.workers.map { it.copy(items = null) })
             h.idleReason = "searching-work"
-            val offered = requireNotNull(CivsLogistics.plan(h.city, h.city.workers.last()) {
-                if (it == source.id) mapOf("WHEAT" to 32L) else emptyMap()
-            })
+            val offered = offeredCourierCollection(h.city, h.city.workers.last(), source, "WHEAT", 32L)
             var offersEnabled = false
             h.courierProvider = { _, worker -> if (worker.id != courierId || !offersEnabled) null else
                 worker.cargo?.let { offered.copy(cargo = it, carrying = true) } ?: offered }

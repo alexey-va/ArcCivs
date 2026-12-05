@@ -45,9 +45,7 @@ class CivsCourierReturnHintTest : FunSpec({
                     ConstructionPhase.CONSTRUCTING, Stock(), plannedBuilding = unrelated,
                     batches = CivConstructionBatches(1, 16), materials = mapOf("STONE" to 1L), payment = CivConstructionPayment())))
             h.idleReason = "searching-work"
-            val offered = requireNotNull(CivsLogistics.plan(h.city, h.city.workers.last()) {
-                if (it == source.id) mapOf("WHEAT" to 32L) else emptyMap()
-            })
+            val offered = offeredCourierCollection(h.city, h.city.workers.last(), source, "WHEAT", 32L)
             var offersEnabled = false
             h.courierProvider = { _, worker -> if (worker.id != courierId || !offersEnabled) null else
                 worker.cargo?.let { offered.copy(cargo = it, carrying = true) } ?: offered }

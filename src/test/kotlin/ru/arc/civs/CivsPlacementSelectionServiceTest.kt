@@ -47,12 +47,15 @@ class CivsPlacementSelectionServiceTest : FunSpec({
     }
 
     for (autonomous in listOf(false, true))
-    test("admin manual founding rechecks revoked permission after plan persistence autonomous=$autonomous") {
+    test("manual founding discards both capture files after permission is revoked before commit autonomous=$autonomous") {
         serviceScenario(empty = true) { h ->
             h.sitePreview()
             val planSaved = CompletableFuture<CivPlacementPlan>()
             var captured: CivPlacementPlan? = null
             every { h.store.savePlan(any()) } answers { captured = firstArg(); planSaved }
+            val deleted = CompletableFuture<Boolean>()
+            every { h.store.deletePlan(any()) } returns CompletableFuture.completedFuture(true)
+            every { h.store.deleteSchematic(any()) } returns deleted
             h.start()
             if (autonomous) h.service.beginAutonomousSelection(h.player, "Chosen Village", "nordic").join()
             else h.service.beginFoundingSelection(h.player, "Chosen Village", "nordic").join()
@@ -60,12 +63,31 @@ class CivsPlacementSelectionServiceTest : FunSpec({
                 CivsGroundTarget(h.world.uid, CivPosition(0, 63, 0))))
             val confirmed = h.service.confirmPreview(h.player)
             h.tick()
-            requireNotNull(captured).adminPlacement shouldBe true
+            val plan = requireNotNull(captured)
+            plan.adminPlacement shouldBe true
             every { h.player.hasPermission("arccivs.admin") } returns false
-            planSaved.complete(requireNotNull(captured)); h.tick()
+            planSaved.complete(plan); h.tick()
+            verify(exactly = 1) { h.store.deletePlan(plan.id); h.store.deleteSchematic(plan.id) }
+            confirmed.isDone shouldBe false
+            deleted.complete(true); h.tick()
             CivsDiagnostics.rejection(shouldThrow<CompletionException> { confirmed.join() })?.reason shouldBe "not-authorized"
             h.saves shouldBe emptyList()
             h.service.settlements() shouldBe emptyList()
+        }
+    }
+
+    test("manual founding retains its capture when the city save acknowledgement is lost") {
+        serviceScenario(empty = true) { h ->
+            val blueprint = h.sitePreview()
+            h.start()
+            h.await(h.prepareFounding("Chosen Village", "nordic"))
+            val confirmed = h.service.confirmPreview(h.player)
+            h.tick()
+            h.saves.single().second.completeExceptionally(IllegalStateException("acknowledgement lost"))
+            h.tick()
+            CivsDiagnostics.rejection(shouldThrow<CompletionException> { confirmed.join() })?.reason shouldBe "storage-unavailable"
+            verify(exactly = 1) { h.store.saveSchematic(blueprint.building.id, any()); h.store.savePlan(match { it.id == blueprint.building.id }) }
+            verify(exactly = 0) { h.store.deletePlan(any()); h.store.deleteSchematic(any()) }
         }
     }
 

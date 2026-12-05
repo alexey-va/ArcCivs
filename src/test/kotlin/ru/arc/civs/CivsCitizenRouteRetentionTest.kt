@@ -76,11 +76,9 @@ class CivsCitizenRouteRetentionTest : FunSpec({
             for (x in -4..4) for (z in -1..1) h.world.loadChunk(x, z)
             h.world.getBlockAt(-40, 64, 0).type = Material.BARREL
             h.owner.pulse(2_000)
-            var stored = 64L
-            h.courierProvider = { city, worker -> if (worker.id != courierId) null else
-                CivsLogistics.plan(city, worker) { id -> if (id == sourceBuilding.id) mapOf("WHEAT" to stored) else emptyMap() } }
-            val accepted = requireNotNull(h.courierProvider?.invoke(h.city, h.city.workers.last()))
-            accepted.cargo.sourceWorkerId shouldBe null
+            val accepted = offeredCourierCollection(h.city, h.city.workers.last(), sourceBuilding, "WHEAT", 64L)
+            var offerAvailable = true
+            h.courierProvider = { _, worker -> accepted.takeIf { worker.id == courierId && offerAvailable } }
             h.holdNavigation = true
             h.navigationNow = 3_000
             h.owner.pulse(3_000)
@@ -116,7 +114,7 @@ class CivsCitizenRouteRetentionTest : FunSpec({
                 })
                 "source-removed" -> h.city = h.city.copy(buildings = h.city.buildings.filterNot { it.id == sourceBuilding.id },
                     workers = h.city.workers.map { if (it.assignment == sourceBuilding.id) it.copy(assignment = null) else it })
-                else -> stored = 0L
+                else -> offerAvailable = false
             }
             h.owner.pulse(requireNotNull(h.navigationNow) + 1_000)
             (h.routeIdentity(courierId) === first) shouldBe false

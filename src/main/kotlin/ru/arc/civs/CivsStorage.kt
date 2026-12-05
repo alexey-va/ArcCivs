@@ -52,6 +52,7 @@ import ru.arc.paper.playerstate.NativePaperPlayerDataPersistence
 import ru.arc.paper.playerstate.PaperPlayerDataPersistence
 import ru.arc.paper.chunk.PaperChunkKey
 import ru.arc.paper.chunk.PaperChunkTicketLease
+import ru.arc.civs.CivInventoryOperation.*
 import ru.arc.civs.CivStorageKey as Key
 import ru.arc.civs.CivStorageSource as Source
 import ru.arc.civs.CivsStorageItems.isEmpty
@@ -324,73 +325,65 @@ class CivsStorage(private val plugin: Plugin,
             claim.playerId == transaction.playerId() && positions.all { (position, type) ->
                 position in claim.positions && (claim.positions[position] == null || claim.positions[position] == type)
             }) { "Prepared inventory receipt does not match its reservation" }
-        transaction.residentTransfer?.let { transfer ->
-            require(transfer.before == CivsEquipment.slots(claim.city.workers.firstOrNull { it.id == transfer.workerId }
-                ?: claim.city.corpses.orEmpty().first { it.worker.id == transfer.workerId }.worker))
-        }
-        transaction.resurrection?.let { resurrection ->
-            require(claim.city.corpses.orEmpty().single { it.worker.id == resurrection.corpse.worker.id } == resurrection.corpse)
-            require(transaction.after == CivsRules.resurrect(claim.city, resurrection.playerId,
-                resurrection.corpse.worker.id, resurrection.corpse.diedAt, resurrection.acceptedAt,
-                administrator = claim.city.autonomy != null))
-        }
-        transaction.gateRefit?.let { require(it.before(transaction.after) == claim.city) }
-        transaction.mineOpening?.let { require(transaction.after.copy(revision = transaction.beforeRevision) == claim.city) }
-        transaction.authoredVegetation?.let { require(transaction.after.copy(revision = transaction.beforeRevision) == claim.city) }
-        transaction.trade?.let { require(transaction.after.copy(revision = transaction.beforeRevision) == claim.city) }
-        transaction.warehouseRefit?.let { require(it.before(transaction.after) == claim.city) }
-        transaction.collected?.let { collected ->
-            val worker = claim.city.workers.single { it.id == collected.workerId }
-            val afterWorker = transaction.after.workers.single { it.id == worker.id }
-            require(collected.before == CivsEquipment.slots(worker))
-            require(afterWorker.copy(items = worker.items, inventory = worker.inventory, hasCollectedItems = worker.hasCollectedItems) == worker)
-            require(transaction.after.copy(stock = collected.food?.stockBefore ?: transaction.after.stock,
-                workers = transaction.after.workers.map { if (it.id == worker.id) worker else it },
-                revision = claim.city.revision) == claim.city)
-            if (collected.food != null) reject(collected.containers.any { !foodCanModify(claim.city, it.container) }, "lands-denied")
-        }
-        transaction.cargoDropoff?.let { receipt ->
-            require(claim.city.workers.single { it.id == receipt.workerBefore.id } == receipt.workerBefore)
-            val cargo = requireNotNull(receipt.workerBefore.cargo)
-            require(transaction.after == CivsLogistics.unload(claim.city, receipt.workerBefore.id, cargo.id, receipt.acceptedAt))
-            when (val state = classifyCargoTransfer(transaction, expectedBefore = true)) {
+        fun requireNativeBefore(state: CivInventoryApplyResult?, description: String) {
+            when (state) {
                 CivInventoryApplyResult.Applied -> Unit
                 is CivInventoryApplyResult.Retry -> throw CivsRejection("storage-unavailable", state.values)
                 is CivInventoryApplyResult.Conflict -> throw CivsRejection("inventory-conflict", state.values)
-                null -> error("Unclassified cargo delivery")
+                null -> error("Unclassified $description")
             }
         }
-        transaction.cargoPickup?.let { receipt ->
-            require(receipt.before(transaction.after) == claim.city)
-            when (val state = cargoPickupBeforeState(transaction)) {
-                CivInventoryApplyResult.Applied -> Unit
-                is CivInventoryApplyResult.Retry -> throw CivsRejection("storage-unavailable", state.values)
-                is CivInventoryApplyResult.Conflict -> throw CivsRejection("inventory-conflict", state.values)
-                null -> error("Unclassified cargo pickup")
+        when (transaction.operation) {
+            STANDARD, PLAYER_DEBIT, AUTONOMOUS_VISUAL -> Unit
+            RESIDENT_TRANSFER -> requireNotNull(transaction.residentTransfer).let { transfer ->
+                require(transfer.before == CivsEquipment.slots(claim.city.workers.firstOrNull { it.id == transfer.workerId }
+                    ?: claim.city.corpses.orEmpty().first { it.worker.id == transfer.workerId }.worker))
             }
-        }
-        transaction.forestry?.let { require(it.before(transaction.after) == claim.city) }
-        transaction.upkeep?.let { require(it.before(transaction.after) == claim.city) }
-        transaction.mine?.let { receipt ->
-            val key = receipt.buildingBefore.id.toString()
-            require(receipt.buildingBefore == claim.city.building(receipt.buildingBefore.id) &&
-                receipt.planBefore == claim.city.minePlans?.get(key) && receipt.legacyBefore == claim.city.mineProgress?.get(key))
-            if (receipt.workerBefore != null) require(receipt.before(transaction.after) == claim.city)
-        }
-        transaction.autoSupplyBuildingId?.let {
-            require(transaction.after == claim.city.copy(revision = transaction.after.revision)) {
+            RESURRECTION -> requireNotNull(transaction.resurrection).let { resurrection ->
+                require(claim.city.corpses.orEmpty().single { it.worker.id == resurrection.corpse.worker.id } == resurrection.corpse)
+                require(transaction.after == CivsRules.resurrect(claim.city, resurrection.playerId,
+                    resurrection.corpse.worker.id, resurrection.corpse.diedAt, resurrection.acceptedAt,
+                    administrator = claim.city.autonomy != null))
+            }
+            MINE_OPENING, AUTHORED_VEGETATION, TRADE -> require(transaction.after.copy(revision = transaction.beforeRevision) == claim.city)
+            GATE_REFIT -> require(transaction.gateRefit?.before(transaction.after) == claim.city)
+            WAREHOUSE_REFIT -> require(transaction.warehouseRefit?.before(transaction.after) == claim.city)
+            FORESTRY -> require(transaction.forestry?.before(transaction.after) == claim.city)
+            UPKEEP -> require(transaction.upkeep?.before(transaction.after) == claim.city)
+            BUFFER_PICKUP -> require(transaction.bufferPickup?.before(transaction.after) == claim.city)
+            COLLECTED -> requireNotNull(transaction.collected).let { collected ->
+                val worker = claim.city.workers.single { it.id == collected.workerId }
+                val afterWorker = transaction.after.workers.single { it.id == worker.id }
+                require(collected.before == CivsEquipment.slots(worker))
+                require(afterWorker.copy(items = worker.items, inventory = worker.inventory, hasCollectedItems = worker.hasCollectedItems) == worker)
+                require(transaction.after.copy(stock = collected.food?.stockBefore ?: transaction.after.stock,
+                    workers = transaction.after.workers.map { if (it.id == worker.id) worker else it },
+                    revision = claim.city.revision) == claim.city)
+                if (collected.food != null) reject(collected.containers.any { !foodCanModify(claim.city, it.container) }, "lands-denied")
+            }
+            CARGO_DROPOFF -> requireNotNull(transaction.cargoDropoff).let { receipt ->
+                require(claim.city.workers.single { it.id == receipt.workerBefore.id } == receipt.workerBefore)
+                val cargo = requireNotNull(receipt.workerBefore.cargo)
+                require(transaction.after == CivsLogistics.unload(claim.city, receipt.workerBefore.id, cargo.id, receipt.acceptedAt))
+                requireNativeBefore(classifyCargoTransfer(transaction, expectedBefore = true), "cargo delivery")
+            }
+            CARGO_PICKUP -> {
+                require(transaction.cargoPickup?.before(transaction.after) == claim.city)
+                requireNativeBefore(cargoPickupBeforeState(transaction), "cargo pickup")
+            }
+            MINE -> requireNotNull(transaction.mine).let { receipt ->
+                val key = receipt.buildingBefore.id.toString()
+                require(receipt.buildingBefore == claim.city.building(receipt.buildingBefore.id) &&
+                    receipt.planBefore == claim.city.minePlans?.get(key) && receipt.legacyBefore == claim.city.mineProgress?.get(key))
+                if (receipt.workerBefore != null) require(receipt.before(transaction.after) == claim.city)
+            }
+            AUTO_SUPPLY -> require(transaction.after == claim.city.copy(revision = transaction.after.revision)) {
                 "Auto supply may only change native slots and the city revision"
             }
-        }
-        transaction.bufferPickup?.let { require(it.before(transaction.after) == claim.city) }
-        transaction.containerRelocation?.let {
-            require(it.before(transaction.after) == claim.city)
-            require(it.building == claim.city.building(it.building.id))
-            when (val state = classifyRelocation(transaction, expectedBefore = true)) {
-                CivInventoryApplyResult.Applied -> Unit
-                is CivInventoryApplyResult.Retry -> throw CivsRejection("storage-unavailable", state.values)
-                is CivInventoryApplyResult.Conflict -> throw CivsRejection("inventory-conflict", state.values)
-                null -> error("Unclassified container relocation")
+            CONTAINER_RELOCATION -> requireNotNull(transaction.containerRelocation).let {
+                require(it.before(transaction.after) == claim.city)
+                require(it.building == claim.city.building(it.building.id))
+                requireNativeBefore(classifyRelocation(transaction, expectedBefore = true), "container relocation")
             }
         }
         claim.positions.keys.filterNot { it in positions }.forEach {
@@ -410,7 +403,8 @@ class CivsStorage(private val plugin: Plugin,
             viewersAllowed = viewersAllowed, itemOnly = itemOnly, sealed = transaction)
         worldPositions.forEach { lockedWorld[Key(claim.city.worldId, it)] = transaction.id }
         groundItems.forEach { lockedGround[it] = transaction.id }
-        if (itemOnly) containers.invalidateSupplyPositions(before.worldId, positions.keys)
+        // A trade still has to recheck its quote against this stock before journal admission.
+        if (itemOnly && transaction.operation != TRADE) containers.invalidateSupplyPositions(before.worldId, positions.keys)
         // Retain full frozen source membership for stock reads; native locks cover only receipt coordinates.
         if (!viewersAllowed) closeViewers(transaction.id, claim.playerId)
     }
@@ -793,9 +787,18 @@ class CivsStorage(private val plugin: Plugin,
         if (onWrite == null) transaction.validated() else check(claim.sealed === transaction)
         require(claim.city.id == transaction.cityId && claim.city.owner == transaction.after.owner &&
             claim.city.worldId == transaction.after.worldId && claim.city.revision in transaction.beforeRevision..transaction.after.revision)
+        val operation = transaction.operation
         val playerId = transaction.playerId()
-        val playerChanges = transaction.trade?.changes ?: transaction.residentTransfer?.changes ?: transaction.resurrection?.let { listOf(it.change) } ?: transaction.playerDebit?.changes.orEmpty().map {
-            CivNativePlayerSlot(it.slot, CivResidentItem(it.before.material, it.before.amount), it.after?.let { item -> CivResidentItem(item.material, item.amount) })
+        val playerChanges = when (operation) {
+            TRADE -> requireNotNull(transaction.trade).changes
+            RESIDENT_TRANSFER -> requireNotNull(transaction.residentTransfer).changes
+            RESURRECTION -> listOf(requireNotNull(transaction.resurrection).change)
+            PLAYER_DEBIT -> requireNotNull(transaction.playerDebit).changes.map { change ->
+                CivNativePlayerSlot(change.slot, CivResidentItem(change.before.material, change.before.amount),
+                    change.after?.let { CivResidentItem(it.material, it.amount) })
+            }
+            STANDARD, COLLECTED, FORESTRY, UPKEEP, AUTONOMOUS_VISUAL, MINE, AUTO_SUPPLY, CONTAINER_RELOCATION,
+            CARGO_DROPOFF, CARGO_PICKUP, GATE_REFIT, WAREHOUSE_REFIT, BUFFER_PICKUP, MINE_OPENING, AUTHORED_VEGETATION -> emptyList()
         }
         playerChanges.forEach { change ->
             if (runCatching { change.before?.stack(); change.after?.stack() }.isFailure)
@@ -881,45 +884,22 @@ class CivsStorage(private val plugin: Plugin,
         if (playerState is CivInventoryApplyResult.Conflict || playerState is CivInventoryApplyResult.Retry) return playerState
         val containerState = classify(transaction, resolved, fresh = onWrite != null)
         if (containerState is CivInventoryApplyResult.Conflict) return containerState
-        when (val cargoState = classifyCargoTransfer(transaction)) {
-            is CivInventoryApplyResult.Retry -> return cargoState
-            is CivInventoryApplyResult.Conflict -> return cargoState
-            else -> Unit
+        val authority = when (operation) {
+            CARGO_DROPOFF, CARGO_PICKUP -> classifyCargoTransfer(transaction)
+            UPKEEP -> validateUpkeepNative(transaction)
+            AUTONOMOUS_VISUAL -> validateAutonomousVisualNative(transaction)
+            MINE -> validateMineNative(transaction)
+            MINE_OPENING -> validateMineOpeningNative(transaction)
+            AUTHORED_VEGETATION -> validateAuthoredVegetationNative(transaction)
+            WAREHOUSE_REFIT -> validateWarehouseRefitNative(transaction)
+            GATE_REFIT -> validateGateRefitNative(transaction)
+            STANDARD, PLAYER_DEBIT, RESIDENT_TRANSFER, RESURRECTION, COLLECTED, FORESTRY,
+            AUTO_SUPPLY, CONTAINER_RELOCATION, TRADE, BUFFER_PICKUP -> null
         }
-        if (transaction.upkeep != null) when (val authority = validateUpkeepNative(transaction)) {
+        when (authority) {
             is CivInventoryApplyResult.Retry -> return authority
             is CivInventoryApplyResult.Conflict -> return authority
-            else -> Unit
-        }
-        if (transaction.autonomousVisual != null) when (val authority = validateAutonomousVisualNative(transaction)) {
-            is CivInventoryApplyResult.Retry -> return authority
-            is CivInventoryApplyResult.Conflict -> return authority
-            else -> Unit
-        }
-        if (transaction.mine != null) when (val authority = validateMineNative(transaction)) {
-            is CivInventoryApplyResult.Retry -> return authority
-            is CivInventoryApplyResult.Conflict -> return authority
-            else -> Unit
-        }
-        if (transaction.mineOpening != null) when (val authority = validateMineOpeningNative(transaction)) {
-            is CivInventoryApplyResult.Retry -> return authority
-            is CivInventoryApplyResult.Conflict -> return authority
-            else -> Unit
-        }
-        if (transaction.authoredVegetation != null) when (val authority = validateAuthoredVegetationNative(transaction)) {
-            is CivInventoryApplyResult.Retry -> return authority
-            is CivInventoryApplyResult.Conflict -> return authority
-            else -> Unit
-        }
-        if (transaction.warehouseRefit != null) when (val authority = validateWarehouseRefitNative(transaction)) {
-            is CivInventoryApplyResult.Retry -> return authority
-            is CivInventoryApplyResult.Conflict -> return authority
-            else -> Unit
-        }
-        if (transaction.gateRefit != null) when (val authority = validateGateRefitNative(transaction)) {
-            is CivInventoryApplyResult.Retry -> return authority
-            is CivInventoryApplyResult.Conflict -> return authority
-            else -> Unit
+            CivInventoryApplyResult.Applied, null -> Unit
         }
         val nativeAuthorityBuilding = transaction.autoSupplyBuildingId ?: transaction.upkeep
             ?.takeIf { transaction.after.inventory?.mode == CivStorageMode.PHYSICAL }?.work?.buildingId
@@ -949,14 +929,15 @@ class CivsStorage(private val plugin: Plugin,
                 if (persisted != CivInventoryApplyResult.Applied) return persisted
                     ?: CivInventoryApplyResult.Retry(mapOf("reason" to "player-write-incomplete"))
             }
+            val cargoTransfer = operation == CARGO_DROPOFF || operation == CARGO_PICKUP
             transaction.changes.forEach { change ->
-                if ((transaction.cargoDropoff != null || transaction.cargoPickup != null)) when (val state = cargoTransferSlotState(transaction, change)) {
+                if (cargoTransfer) when (val state = cargoTransferSlotState(transaction, change)) {
                     is CivInventoryApplyResult.Retry -> return state
                     is CivInventoryApplyResult.Conflict -> return state
                     else -> Unit
                 }
-                val inventory = if (transaction.cargoDropoff == null && transaction.cargoPickup == null) resolved.getValue(change.container).inventory
-                    else containers.resolve(transaction.after, change.container, change.containerType).inventory
+                val inventory = if (cargoTransfer) containers.resolve(transaction.after, change.container, change.containerType).inventory
+                    else resolved.getValue(change.container).inventory
                 if (!matches(inventory.getItem(change.slot), change.after)) {
                     inventory.setItem(change.slot, change.after?.let { stack(it.material, it.amount) })
                 }
@@ -1000,19 +981,20 @@ class CivsStorage(private val plugin: Plugin,
     /** Collected transfers fence both states; typed cargo persists its native credit before city debit. */
     internal fun persistCollected(transaction: CivInventoryTransaction, beforeJournal: Boolean = false, durable: Boolean = true): CompletableFuture<Unit> {
         checkMain(); requireOpen()
-        if (transaction.collected == null && transaction.containerRelocation == null && transaction.cargoDropoff == null && transaction.cargoPickup == null && transaction.trade == null && !transaction.mixedBufferPickup())
-            return CompletableFuture.completedFuture(Unit)
+        val fence = transaction.nativeItemFence() ?: return CompletableFuture.completedFuture(Unit)
         fun checkState() {
-            val state = if (transaction.trade != null) tradeNativeState(transaction, beforeJournal)
-                else if (transaction.bufferPickup != null) bufferedPickupState(transaction, beforeJournal)
-                else if (transaction.containerRelocation != null) classifyRelocation(transaction, beforeJournal)
-                else if (transaction.cargoDropoff != null || transaction.cargoPickup != null) classifyCargoTransfer(transaction, beforeJournal)
-                else classifyCollected(transaction, beforeJournal)
+            val state = when (fence) {
+                CivNativeItemFence.TRADE -> tradeNativeState(transaction, beforeJournal)
+                CivNativeItemFence.BUFFER_PICKUP -> bufferedPickupState(transaction, beforeJournal)
+                CivNativeItemFence.RELOCATION -> classifyRelocation(transaction, beforeJournal)
+                CivNativeItemFence.CARGO_DROPOFF, CivNativeItemFence.CARGO_PICKUP -> classifyCargoTransfer(transaction, beforeJournal)
+                CivNativeItemFence.COLLECTED -> classifyCollected(transaction, beforeJournal)
+            }
             when (state) {
                 CivInventoryApplyResult.Applied -> Unit
                 is CivInventoryApplyResult.Retry -> {
                     val failure = CivsRejection("inventory-recovery", state.values)
-                    if (transaction.trade != null && !beforeJournal)
+                    if (fence == CivNativeItemFence.TRADE && !beforeJournal)
                         throw CivsNativePersistenceRetry("Trade native endpoint is temporarily unavailable", failure)
                     throw failure
                 }
@@ -1025,8 +1007,8 @@ class CivsStorage(private val plugin: Plugin,
             return CompletableFuture.completedFuture(Unit)
         }
         return nativeBarrier({
-            if (beforeJournal && transaction.trade != null)
-                playerDataPersistence.persist(requireNotNull(plugin.server.getPlayer(transaction.trade.playerId)))
+            if (beforeJournal && fence == CivNativeItemFence.TRADE)
+                playerDataPersistence.persist(requireNotNull(plugin.server.getPlayer(requireNotNull(transaction.trade).playerId)))
             persistCollectedNative(transaction, beforeJournal)
         }, ::checkState)
     }

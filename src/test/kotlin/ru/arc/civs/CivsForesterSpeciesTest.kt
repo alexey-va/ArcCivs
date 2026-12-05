@@ -234,6 +234,20 @@ class CivsForesterSpeciesTest : FunSpec({
         }
     }
 
+    test("changing a forester's timber preserves the protection index while moving its entrance rebuilds it") {
+        speciesService(false) { h ->
+            fun generation() = h.service.debugState("overview", h.city.id, null)["geometry_generation"] as Long
+            val before = generation()
+            h.await(h.service.setForesterSpecies(h.player, h.city.id, h.mill.id, "BIRCH_LOG"))
+            generation() shouldBe before
+            val city = h.current()
+            val mill = requireNotNull(city.building(h.mill.id))
+            val moved = mill.copy(entrance = mill.entrance.copy(x = mill.entrance.x + 1))
+            h.await(h.service.publish(city.copy(buildings = city.buildings.map { if (it.id == mill.id) moved else it })))
+            generation() shouldBe before + 1
+        }
+    }
+
     test("queued Auto species changes recheck administrator permission before persistence") {
         speciesService(true) { h ->
             val pending = CompletableFuture<Settlement>()

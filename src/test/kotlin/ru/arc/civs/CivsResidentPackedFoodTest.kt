@@ -12,7 +12,7 @@ class CivsResidentPackedFoodTest : FunSpec({
             h.city = h.city.copy(workers = h.city.workers.map { it.copy(hunger = 14, inventory = mapOf("BREAD" to 4L)) })
             h.owner.residentLifeEnabled = true
             var meals = 0
-            h.owner.finishResidentMeal = { id, plan ->
+            h.finishResidentMeal = { id, plan ->
                 h.owner.validateResidentMeal(id, plan)
                 h.city = CivsResidentLife.finishMeal(h.city, plan)
                 meals++

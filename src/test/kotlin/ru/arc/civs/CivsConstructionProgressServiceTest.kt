@@ -36,9 +36,10 @@ class CivsConstructionProgressServiceTest : FunSpec({
             verify(exactly = 0) { h.store.saveInventoryTransaction(any()); h.blueprints.paste(any(), any(), any(), any(), any()) }
             h.saves.single().first.construction!!.phase shouldBe ConstructionPhase.WAITING_MATERIALS
             h.commit()
-            h.time += 5_000; h.paper.performTicks(20)
+            repeat(3) { h.time += 5_000; h.paper.performTicks(20) }
             h.service.city(h.player)!!.construction!!.phase shouldBe ConstructionPhase.WAITING_MATERIALS
             h.saves.size shouldBe 1
+            verify(exactly = 1) { h.blueprints.recover(any()); h.worldAdapter.revalidate(any(), h.owner) }
             verify(exactly = 0) { storage.prepareConstructionDebitBackground(any(), any(), any()) }
             verify(exactly = 0) { storage.prepareDebit(any(), any()); h.store.saveInventoryTransaction(any()) }
         }
@@ -74,6 +75,7 @@ class CivsConstructionProgressServiceTest : FunSpec({
             verify(exactly = 0) { h.store.saveInventoryTransaction(any()) }
             h.time += 5_000; h.paper.performTicks(20)
             CivsEquipment.plainCount(h.service.city(h.player)!!.workers.first(), "STONE") shouldBe 1
+            verify(exactly = 2) { h.blueprints.recover(any()); h.worldAdapter.revalidate(any(), h.owner) }
             val payment = requireNotNull(receipt)
             payment.beforeRevision shouldBe supplied.revision
             payment.changes shouldBe emptyList()
@@ -92,6 +94,92 @@ class CivsConstructionProgressServiceTest : FunSpec({
             placement.pasted.complete(ArcSchematicMutationResult(1, 0, false)); h.tick(); h.commit()
             h.service.city(h.player)!!.construction!!.workDone shouldBe 1
             h.service.city(h.player)!!.construction!!.payment shouldBe CivConstructionPayment()
+        }
+    }
+
+    test("a reload or changed material request rechecks the captured row") {
+        serviceScenario { h ->
+            h.incrementalPlacement()
+            h.start(); h.commit()
+            val waiting = h.service.city(h.player)!!
+            val order = requireNotNull(waiting.construction)
+            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(waiting))
+            h.start()
+            verify(exactly = 2) { h.blueprints.recover(any()); h.worldAdapter.revalidate(any(), h.owner) }
+            h.saves.size shouldBe 1
+
+            val changed = h.service.mutate(waiting.id) {
+                CivsRules.awaitMaterials(it, it.owner, order.id, order.workDone, mapOf("OAK_PLANKS" to 1L))
+            }
+            h.commit(); changed.join()
+            h.time += 5_000; h.paper.performTicks(20)
+            verify(exactly = 3) { h.blueprints.recover(any()); h.worldAdapter.revalidate(any(), h.owner) }
+            h.saves.last().first.construction!!.payment!!.awaiting shouldBe mapOf("STONE" to 1L)
+            verify(exactly = 0) { h.store.saveInventoryTransaction(any()) }
+        }
+    }
+
+    test("a confirmed town pause during preflight leaves a funded row unpaid until resume") {
+        serviceScenario { h ->
+            val base = h.incrementalPlacement().city
+            val order = requireNotNull(base.construction)
+            val required = mapOf("STONE" to 1L)
+            val village = CivsRules.awaitMaterials(base.copy(autonomy = CivAutonomy(), workers =
+                base.workers.mapIndexed { index, worker -> if (index == 0) CivsEquipment.collectSupplies(worker, required) else worker }),
+                base.owner, order.id, order.workDone, required)
+            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(village))
+            val preflight = CompletableFuture<Unit>()
+            every { h.worldAdapter.revalidate(any(), h.owner) } returns preflight
+            every { h.store.saveInventoryTransaction(any()) } answers { CompletableFuture.completedFuture(firstArg()) }
+            every { h.store.deleteInventoryTransaction(any()) } returns CompletableFuture.completedFuture(true)
+            h.start()
+            verify(exactly = 1) { h.worldAdapter.revalidate(any(), h.owner) }
+            val pause = h.service.setAutonomousPaused(h.player, village.id, true)
+            h.commit(); pause.join()
+            val paused = h.service.settlements().single()
+            paused.autonomy!!.paused shouldBe true
+            preflight.complete(Unit); h.tick()
+            h.service.settlements().single() shouldBe paused
+            paused.construction shouldBe village.construction
+            constructionRuntime(h.service).isPlacing(village.id) shouldBe false
+            verify(exactly = 0) { h.store.saveInventoryTransaction(any()); h.blueprints.paste(any(), any(), any(), any(), any()) }
+
+            val resume = h.service.setAutonomousPaused(h.player, village.id, false)
+            h.commit(); resume.join()
+            h.time += 5_000; h.paper.performTicks(20)
+            h.saves.last().first.construction!!.payment!!.reservedBatch shouldBe order.workDone
+            h.commit()
+            val paid = h.service.settlements().single()
+            paid.construction!!.id shouldBe order.id
+            CivsEquipment.plainCount(paid.workers.first(), "STONE") shouldBe 0
+            verify(exactly = 2) { h.worldAdapter.revalidate(any(), h.owner) }
+            verify(exactly = 1) { h.store.saveInventoryTransaction(any()); h.blueprints.paste(any(), any(), any(), any(), any()) }
+        }
+    }
+
+    test("a paid row that finishes cropping during a pause starts native placement once on resume") {
+        serviceScenario { h ->
+            val village = h.incrementalPlacement(ConstructionPhase.PLACING, paid = true).city.copy(autonomy = CivAutonomy())
+            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(village))
+            val crop = CompletableFuture<List<ArcSchematicSnapshot>>()
+            lateinit var snapshot: ArcSchematicSnapshot
+            every { h.blueprints.pasteParts(any(), any(), any(), any()) } answers { snapshot = firstArg(); crop }
+            h.start()
+            val pause = h.service.setAutonomousPaused(h.player, village.id, true)
+            h.commit(); pause.join()
+            val paused = h.service.settlements().single()
+            crop.complete(listOf(snapshot)); h.tick()
+            h.service.settlements().single() shouldBe paused
+            paused.construction shouldBe village.construction
+            constructionRuntime(h.service).isPlacing(village.id) shouldBe false
+            verify(exactly = 0) { h.blueprints.paste(any(), any(), any(), any(), any()) }
+
+            val resume = h.service.setAutonomousPaused(h.player, village.id, false)
+            h.commit(); resume.join()
+            h.paper.performTicks(20)
+            h.service.settlements().single().construction shouldBe village.construction
+            verify(exactly = 1) { h.blueprints.paste(any(), any(), any(), any(), any()) }
+            verify(exactly = 0) { h.store.saveInventoryTransaction(any()) }
         }
     }
 

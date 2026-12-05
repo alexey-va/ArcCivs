@@ -159,6 +159,21 @@
     }
   },
   "prices": [],
+  "personal_tavern_bakery_0_1_356": {
+    "basis": "One empty personal PHYSICAL tavern, five residents, four private reserves of five loaves, one baker, enough wheat and a staffed courier route. One fill without concurrent consumption.",
+    "venue_target": 20,
+    "reachable_bread": [20, 8, 0],
+    "before_bread_baked": [0, 0, 0],
+    "before_wheat_consumed": [0, 0, 0],
+    "after_bread_baked": [0, 12, 20],
+    "after_wheat_consumed": [0, 36, 60]
+  },
+  "paused_market_bread_purchase_0_1_356": {
+    "basis": "One still-valid offer on the paused PHYSICAL market. The buyer and market exchange existing items.",
+    "before_buyer_change": {"BREAD": 0, "EMERALD": 0},
+    "after_buyer_change": {"BREAD": 8, "EMERALD": -1},
+    "after_market_change": {"BREAD": -8, "EMERALD": 1}
+  },
   "one_time_native_bread_buffer": {
     "basis": "One empty unstaffed level1 tavern per town; initial shelf fill only, not a recurring daily or weekly mint.",
     "towns": [

@@ -176,49 +176,6 @@ object CivsLogistics {
         return materials?.let { CivsRules.constructionStorageInputs(city, order.buildingId, CivsMaterials.unpaid(it)) }
     }
 
-    fun plan(city: Settlement, worker: CivWorker, stock: (UUID) -> Map<String, Long>): CivCourierPlan? =
-        plan(city, worker, stock, emptyMap()) { _, _ -> MAX_CARGO }
-
-    fun plan(city: Settlement, worker: CivWorker, stock: (UUID) -> Map<String, Long>,
-        workerSources: Map<UUID, CivPosition>, storageRoom: (UUID, String) -> Long): CivCourierPlan? {
-        if (city.inventory == null || city.pendingDeletion != null) return null
-        worker.cargo?.let { cargo ->
-            val destination = destination(city, cargo) ?: return null
-            return CivCourierPlan(cargo, destination.id, destination.entrance, true)
-        }
-        val warehouse = worker.assignment?.let(city::building)?.takeIf {
-            it.type == BuildingType.WAREHOUSE && it.phase == BuildingPhase.ACTIVE && it.control != null
-        } ?: return null
-        val available = stock(warehouse.id)
-        val candidates = mutableListOf<CivCourierPlan>()
-        for (request in requests(city, stock)) {
-            val target = if (request.construction) city.construction?.let {
-                constructionDestination(city, it.buildingId, requireNotNull(warehouse.control))
-            } else city.building(request.buildingId)?.takeIf { it.control != null }
-            if (target == null) continue
-            if (target.id == warehouse.id || !withinRoute(city, requireNotNull(warehouse.control), requireNotNull(target.control))) continue
-            val amount = minOf(MAX_CARGO, (request.needed - request.inTransit).coerceAtLeast(0), available[request.material] ?: 0,
-                CivsEquipment.supplyRoom(worker, org.bukkit.Material.valueOf(request.material)).toLong())
-            if (amount > 0) {
-                val candidate = job(city, worker, warehouse, warehouse, target, request.material, amount)
-                if (request.construction) return candidate
-                candidates += candidate
-            }
-        }
-        for (source in city.buildings) {
-            if (source.phase != BuildingPhase.ACTIVE || source.control == null || CivsRules.isBuilder(city, source)) continue
-            if (!withinRoute(city, source.control, requireNotNull(warehouse.control))) continue
-            val material = CivsProduction.material(source) ?: continue
-            val reserve = desiredStock(city, source)[material] ?: 0L
-            val amount = minOf(MAX_CARGO, ((stock(source.id)[material] ?: 0L) - reserve).coerceAtLeast(0),
-                CivsEquipment.supplyRoom(worker, org.bukkit.Material.valueOf(material)).toLong())
-            if (amount > 0) candidates += job(city, worker, warehouse, source, warehouse, material, amount)
-        }
-        // The durable completed-trip counter rotates ordinary supply and collection together.
-        return if (candidates.isEmpty()) null
-            else candidates[Math.floorMod(worker.completedCycles, candidates.size.toLong()).toInt()]
-    }
-
     internal fun redistributionAllowed(city: Settlement, cargo: CivCargo): Boolean {
         if (!cargo.redistribution || cargo.inventoryBacked || cargo.deliveryBuildingId != null ||
             city.autonomy?.paused != false || city.inventory?.mode != CivStorageMode.PHYSICAL ||
@@ -281,13 +238,6 @@ object CivsLogistics {
                 mapOf(CivsForestry.sapling(requireNotNull(CivsProduction.material(building))) to 4L, "DIRT" to 4L), workInputs)
             else -> emptyMap()
         }
-    }
-
-    private fun job(city: Settlement, worker: CivWorker, warehouse: CivBuilding, source: CivBuilding,
-        target: CivBuilding, material: String, amount: Long): CivCourierPlan {
-        val id = shipmentId(city.id, worker.id, worker.completedCycles, source.id, target.id, material)
-        return CivCourierPlan(CivCargo(id, warehouse.id, source.id, target.id, source.entrance, material, amount),
-            target.id, target.entrance, false)
     }
 
     internal fun shipmentId(city: UUID, worker: UUID, cycle: Long, source: UUID, target: UUID, material: String,

@@ -57,7 +57,7 @@ internal class CivsConstructionRuntime(
         var repairing = false
         var feedbackFailed = false
         var builderWait: BuilderWait? = null
-        var yieldingForBuilder = false
+        var yieldRequested = false
         fun covers(position: CivPosition): Boolean {
             if (!repairing) return position in materials
             val box = plan.building.bounds
@@ -118,6 +118,7 @@ internal class CivsConstructionRuntime(
     fun clearQueueFailures() { queueFailures.clear() }
     fun resetSites() {
         constructionSites.clear()
+        constructionSupplyNeeds.clear()
         queuedAdmissions.clear()
         materialTurns.clear()
         queueTurns.clear()
@@ -307,11 +308,12 @@ internal class CivsConstructionRuntime(
 
     fun pulse() {
         if (!ready()) return
-        yieldBuilderWaits()
+        yieldUnavailablePlacements()
         if (placing.size < 2) {
             val at = now()
             val city = materialTurns.next(cities, at, 5_000L) { city ->
-                city.construction?.phase == ConstructionPhase.WAITING_MATERIALS && at >= (placementWaits[city.construction.id]?.retryAt ?: 0L) && city.id !in busy && city.id !in queuedAdmissions && city.id !in unhealthy && city.pendingDeletion == null &&
+                city.autonomy?.paused != true && city.construction?.phase == ConstructionPhase.WAITING_MATERIALS &&
+                    at >= (placementWaits[city.construction.id]?.retryAt ?: 0L) && city.id !in busy && city.id !in queuedAdmissions && city.id !in unhealthy && city.pendingDeletion == null &&
                     city.id !in placing && city.pendingControls.orEmpty().none { it.buildingId == city.construction.buildingId } &&
                     plugin.server.getWorld(city.worldId)?.let { target ->
                         city.construction.plannedBuilding?.entrance?.let { target.isChunkLoaded(it.x shr 4, it.z shr 4) }
@@ -319,8 +321,8 @@ internal class CivsConstructionRuntime(
             }
             if (city != null) {
                 val order = requireNotNull(city.construction)
-                // Reprice the unpaid row from its immutable plan, including old free-water requests.
-                startPlacement(city, order)
+                // A saved wait must first be verified against its capture, including legacy free-water requests.
+                if (supplyNeed(city) != order.payment?.awaiting || !missingRow(city, order)) startPlacement(city, order)
             }
         }
         val candidates = cities.values.toList()
@@ -357,44 +359,49 @@ internal class CivsConstructionRuntime(
 
     /** Observe absence through the same native gate that authorizes work. */
     private fun builderReady(cityId: UUID, order: CivConstruction, access: PlacementAccess): Boolean {
-        if (access.yieldingForBuilder) return false
         val arrived = citizens.constructionReady(cityId, order.id)
         if (arrived) access.builderWait = null
         else if (access.builderWait == null) access.builderWait = BuilderWait(order.id, order.workDone, now())
         return arrived
     }
 
-    private fun yieldBuilderWaits() {
+    private fun yieldUnavailablePlacements() {
         val time = now()
         for ((cityId, access) in placementAccess.toList()) {
-            val wait = access.builderWait ?: continue
-            if (access.yieldingForBuilder || time - wait.since < BUILDER_WAIT_MILLIS) continue
-            val order = cities[cityId]?.construction
-            if (order?.phase != ConstructionPhase.PLACING || !wait.matches(order)) continue
-            if (citizens.constructionReady(cityId, wait.orderId)) {
+            if (access.yieldRequested || access.repairing) continue
+            val city = cities[cityId] ?: continue
+            val order = city.construction ?: continue
+            if (order.phase != ConstructionPhase.PLACING) continue
+            if (city.autonomy?.paused == true) {
                 access.builderWait = null
-                continue
+            } else {
+                val wait = access.builderWait ?: continue
+                if (time - wait.since < BUILDER_WAIT_MILLIS || !wait.matches(order)) continue
+                if (citizens.constructionReady(cityId, order.id)) {
+                    access.builderWait = null
+                    continue
+                }
             }
             val operation = operations[cityId]
             val terrain = terraformOperations[cityId]
             if (operation?.completion?.isDone == true || terrain?.isDone == true) continue
             // The exact operation retains its slot and access until its native completion callback.
-            access.yieldingForBuilder = true
+            access.yieldRequested = true
             val requested = runCatching { operation?.cancel() ?: terrain?.cancel(false) ?: false }
-                .onFailure { log("yield construction ${wait.orderId}", it, cityId) }.getOrDefault(false)
+                .onFailure { log("yield construction ${order.id}", it, cityId) }.getOrDefault(false)
             if (!requested) {
-                access.yieldingForBuilder = false
+                access.yieldRequested = false
                 access.builderWait = null
             }
         }
     }
 
-    private fun releaseForBuilder(cityId: UUID, access: PlacementAccess) {
-        val wait = requireNotNull(access.builderWait)
-        yieldedBuilderWaits[cityId] = wait
+    private fun releaseYielded(cityId: UUID, order: CivConstruction, access: PlacementAccess) {
+        val wait = access.builderWait
+        if (wait != null) yieldedBuilderWaits[cityId] = wait
         releasePlacement(cityId)
-        CivsDiagnostics.event("construction_yielded_for_builder", "city" to cityId, "order" to wait.orderId,
-            "batch" to wait.batch, "terrain" to (access.batch?.terrainStart != null))
+        CivsDiagnostics.event(if (wait == null) "construction_yielded_on_pause" else "construction_yielded_for_builder",
+            "city" to cityId, "order" to order.id, "batch" to order.workDone, "terrain" to (access.batch?.terrainStart != null))
         tasks.runLater(1) { pulse() }
     }
 
@@ -480,6 +487,7 @@ internal class CivsConstructionRuntime(
         }.whenCompleteSync(tasks) { recovered, failure ->
             if (closed || placementRuns[city.id] != run) return@whenCompleteSync
             if (failure != null) return@whenCompleteSync placementFailed(city.id, order.id, failure)
+            if (releasePausedPreparation(city.id)) return@whenCompleteSync
             val (plan, snapshot, access, batch, batchPlan, retainedContainers) = requireNotNull(recovered)
             val terrainBatch = batch?.terrainStart != null
             val validation = if (plan.terrain?.paidGateFloors.isNullOrEmpty() && (terrainBatch || batchPlan.blocks.isEmpty()))
@@ -492,8 +500,7 @@ internal class CivsConstructionRuntime(
                     if (batch?.terrainStart != null && order.phase == ConstructionPhase.WAITING_MATERIALS &&
                         order.payment?.awaiting != null) {
                         // Older routed prefixes could wait for an authored material before their empty debit was corrected.
-                        afterCityAvailable(city.id) {
-                            rejectIf(placementRuns[city.id] != run, "stale-construction")
+                        prepareWhenAvailable(city.id, run) {
                             mutate(city.id) { current ->
                                 rejectIf(current.construction != order || order.payment.reservedBatch != null, "stale-construction")
                                 CivsRules.changed(current, current.copy(construction = order.copy(
@@ -513,9 +520,7 @@ internal class CivsConstructionRuntime(
                     val required = if (order.payment != null && order.payment.reservedBatch == null)
                         if (batch?.terrainStart != null) emptyMap() else CivsMaterials.required(batchPlan) else null
                     if (required != null) constructionSupplyNeeds[city.id] = ConstructionSupplyNeed(order.id, order.workDone, required)
-                    fun beginBatch(): CompletableFuture<Settlement> = afterCityAvailable(city.id) {
-                        rejectIf(placementRuns[city.id] != run, "stale-construction")
-                        val current = cities[city.id] ?: throw CivsRejection("no-city")
+                    fun beginBatch(): CompletableFuture<Settlement> = prepareWhenAvailable(city.id, run) { current ->
                         rejectIf(current.construction?.id != order.id || current.construction.workDone != order.workDone,
                             "stale-construction")
                         if (finalHallBatch) {
@@ -543,15 +548,20 @@ internal class CivsConstructionRuntime(
                                 else placementFailed(city.id, order.id, beginFailure)
                                 return@whenCompleteSync
                             }
+                            // An accepted payment still commits. Defer its native work if a pause has since published.
+                            if (releasePausedPreparation(city.id)) return@whenCompleteSync
                             if (required != null && paid?.construction?.payment?.reservedBatch != order.workDone) {
                                 releasePlacement(city.id)
                                 runCatching {
                                     afterCityAvailable(city.id) {
-                                        mutate(city.id) { CivsRules.awaitMaterials(it, it.owner, order.id, order.workDone, required) }
+                                        mutate(city.id) { current ->
+                                            if (current.autonomy?.paused == true) current
+                                            else CivsRules.awaitMaterials(current, current.owner, order.id, order.workDone, required)
+                                        }
                                     }
-                                        .whenComplete { _, waitFailure ->
+                                        .whenComplete { waiting, waitFailure ->
                                             if (waitFailure != null) log("wait for construction materials ${order.id}", waitFailure, city.id)
-                                            else CivsDiagnostics.event("construction_waiting_materials", "city" to city.id,
+                                            else if (waiting.autonomy?.paused != true) CivsDiagnostics.event("construction_waiting_materials", "city" to city.id,
                                                 "order" to order.id, "batch" to order.workDone, "materials" to required)
                                         }
                                 }.onFailure { placementFailed(city.id, order.id, it) }
@@ -578,15 +588,25 @@ internal class CivsConstructionRuntime(
         }
     }
 
+    /** No native operation is in flight at these handoffs. Invalidate this run without changing its durable row. */
+    private fun releasePausedPreparation(cityId: UUID): Boolean {
+        if (cities[cityId]?.autonomy?.paused != true) return false
+        releasePlacement(cityId)
+        return true
+    }
+
+    private fun prepareWhenAvailable(cityId: UUID, run: UUID,
+        action: (Settlement) -> CompletableFuture<Settlement>): CompletableFuture<Settlement> = afterCityAvailable(cityId) {
+        rejectIf(placementRuns[cityId] != run, "stale-construction")
+        val current = cities[cityId] ?: throw CivsRejection("no-city")
+        if (releasePausedPreparation(cityId)) CompletableFuture.completedFuture(current) else action(current)
+    }
+
     private fun prepareFinalHallBatch(city: Settlement, order: CivConstruction, plan: CivPlacementPlan, run: UUID,
-        beginBatch: () -> CompletableFuture<Settlement>): CompletableFuture<Settlement> {
+        beginBatch: () -> CompletableFuture<Settlement>): CompletableFuture<Settlement> = prepareWhenAvailable(city.id, run) { current ->
+        rejectIf(civsAutonomousHallHandoff(current) != order, "stale-construction")
         val result = CompletableFuture<Settlement>()
-        afterCityAvailable(city.id) {
-            rejectIf(placementRuns[city.id] != run, "stale-construction")
-            val current = cities[city.id] ?: throw CivsRejection("no-city")
-            rejectIf(civsAutonomousHallHandoff(current) != order, "stale-construction")
-            handoffHallControl(current, order)
-        }.thenCompose { moved ->
+        handoffHallControl(current, order).thenCompose { moved ->
             rejectIf(moved.construction != order || moved.building(order.buildingId)?.control != plan.building.control ||
                 moved.pendingControls.orEmpty().any { it.buildingId == order.buildingId }, "control-location-changed")
             // The unique order remains authoritative through a crash here; publish the retained capture before final debit.
@@ -601,7 +621,7 @@ internal class CivsConstructionRuntime(
                 }
             }.onFailure(result::completeExceptionally)
         }
-        return result
+        result
     }
 
     private fun pasteCaptured(cityId: UUID, order: CivConstruction, plan: CivPlacementPlan, parts: List<ArcSchematicSnapshot>,
@@ -609,6 +629,7 @@ internal class CivsConstructionRuntime(
         val orderId = order.id
         runCatching {
             rejectIf(!ready() || cityId !in placing || cityId in unhealthy, "not-ready")
+            if (releasePausedPreparation(cityId)) return
             if (parts.isEmpty()) {
                 placementAccess[cityId] = access
                 completePlacementBatch(cityId, order, plan, fullSnapshot, access)
@@ -627,7 +648,7 @@ internal class CivsConstructionRuntime(
                     val liveTicks = if (intervalTicks == CivsLabGrowth.ORDINARY_PLACEMENT_TICKS) intervalTicks
                         else CivsLabGrowth.placementTicks(current, order, plan, access.batch, acceleratedPlacement)
                     ready() && cityId !in busy && cityId !in unhealthy &&
-                        current?.autonomy?.paused != true && placementAccess[cityId] === access && !access.repairing &&
+                        current?.autonomy?.paused != true && placementAccess[cityId] === access && !access.repairing && !access.yieldRequested &&
                         current?.construction?.let { it.id == orderId && it.workDone == order.workDone } == true &&
                         constructionFocus[cityId]?.let {
                             it.orderId != orderId || Bukkit.getCurrentTick() - it.tick >= liveTicks
@@ -641,11 +662,11 @@ internal class CivsConstructionRuntime(
                     "batch" to order.workDone, "part" to partIndex + 1, "changed" to mutation?.changed,
                     "skipped" to mutation?.skipped, "cancelled" to mutation?.cancelled,
                     "reason" to CivsDiagnostics.rejection(failure)?.reason)
-                if (failure == null && mutation?.cancelled == true && access.yieldingForBuilder) {
-                    releaseForBuilder(cityId, access)
+                if (failure == null && mutation?.cancelled == true && access.yieldRequested) {
+                    releaseYielded(cityId, order, access)
                     return@whenCompleteSync
                 }
-                access.yieldingForBuilder = false
+                access.yieldRequested = false
                 access.builderWait = null
                 if (failure != null || mutation?.cancelled != false) {
                     placementFailed(cityId, orderId, failure ?: CivsRejection("placement-cancelled"))
@@ -667,7 +688,7 @@ internal class CivsConstructionRuntime(
         val operation = world.applyTerraform(plan, city.owner, cells, requireNotNull(access.batch?.terrainStart), {
             ready() && city.id !in busy && city.id !in unhealthy &&
                 placementRuns[city.id] == run && placementAccess[city.id] === access &&
-                cities[city.id]?.autonomy?.paused != true &&
+                cities[city.id]?.autonomy?.paused != true && !access.yieldRequested &&
                 cities[city.id]?.construction?.let { it.id == order.id && it.workDone == order.workDone } == true &&
                 (lastPlacedTick == Int.MIN_VALUE || Bukkit.getCurrentTick() - lastPlacedTick >= 1) &&
                 (automaticPreparation || builderReady(city.id, order, access))
@@ -684,8 +705,8 @@ internal class CivsConstructionRuntime(
         operation.whenCompleteSync(tasks) { _, failure ->
             if (placementRuns[city.id] != run || placementAccess[city.id] !== access ||
                 !terraformOperations.remove(city.id, operation)) return@whenCompleteSync
-            if (failure is CancellationException && operation.isCancelled && access.yieldingForBuilder) {
-                releaseForBuilder(city.id, access)
+            if (failure is CancellationException && operation.isCancelled && access.yieldRequested) {
+                releaseYielded(city.id, order, access)
                 return@whenCompleteSync
             }
             if (failure != null) placementFailed(city.id, order.id, failure)

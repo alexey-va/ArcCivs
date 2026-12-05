@@ -92,13 +92,16 @@ open class ArcCivsPlugin : JavaPlugin() {
     }
 
     internal fun ownExecutors(lifecycle: PaperPluginRuntime, nativeDrains: List<CompletableFuture<*>>,
-        terminal: CompletableFuture<Unit>, closeNetwork: () -> CompletableFuture<Unit>): Pair<BoundedAsyncExecutor, BoundedAsyncExecutor> {
+        terminal: CompletableFuture<Unit>, currentStore: () -> CivsStore?,
+        closeNetwork: () -> CompletableFuture<Unit>): Pair<BoundedAsyncExecutor, BoundedAsyncExecutor> {
         val executor = BoundedAsyncExecutor("ArcCivs-storage", 1, 256)
         var planner: BoundedAsyncExecutor? = null
         lifecycle.own(AutoCloseable {
             // The runtime has already fenced tasks and closed the service/native owners in reverse order.
             planningClose = planner?.closeAsync() ?: CompletableFuture.completedFuture(Unit)
-            storageClose = executor.closeAsync().thenCompose { closeNetwork() }
+            val files = currentStore()?.closeAsync(executor) ?: executor.closeAsync()
+            val network = files.handle { _, _ -> closeNetwork() }.thenCompose { it }
+            storageClose = CompletableFuture.allOf(files, network).thenApply { Unit }
             nativeRetirementClose = CompletableFuture.allOf(*nativeDrains.toTypedArray()).thenApply { Unit }
             nativeClose = CompletableFuture.allOf(storageClose, planningClose, nativeRetirementClose).thenApply { Unit }
             planningClose.whenComplete { _, failure ->
@@ -124,7 +127,8 @@ open class ArcCivsPlugin : JavaPlugin() {
         lifecycle.own(PaperSqlServices.installConsumer(this, terminal))
         val nativeDrains = mutableListOf<CompletableFuture<*>>()
         var network: CivsNetworkStore? = null
-        val (executor, planningExecutor) = ownExecutors(lifecycle, nativeDrains, terminal) {
+        var currentStore: CivsStore? = null
+        val (executor, planningExecutor) = ownExecutors(lifecycle, nativeDrains, terminal, { currentStore }) {
             network?.closeAsync() ?: CompletableFuture.completedFuture(Unit)
         }
         try {
@@ -158,7 +162,7 @@ open class ArcCivsPlugin : JavaPlugin() {
             val dataRoot = root
             val provider = requireNotNull(schematicService) { "ArcCore schematic service is not available" }
             network = CivsNetworkStore.open(dataRoot, serverId, settings.maximumCities, executor)
-            val store = lifecycle.own(CivsStore(dataRoot.resolve("settlements"), executor, settings.maximumCities, network))
+            val store = CivsStore(dataRoot.resolve("settlements"), executor, settings.maximumCities, network).also { currentStore = it }
             val transfer = lifecycle.own(BungeeBackendTransfer(this) { failure -> logger.log(Level.WARNING, "ArcCivs backend transfer request failed", failure) })
             val blueprints = lifecycle.own(CivsBlueprints(provider, settings.schematicRoot, store.schematicRoot(), executor,
                 settings.maximumVolume, dataVersion = server.unsafe.dataVersion))

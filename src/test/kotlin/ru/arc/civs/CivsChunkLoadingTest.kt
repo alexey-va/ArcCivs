@@ -305,6 +305,20 @@ class CivsChunkLoadingTest : FunSpec({
         (CivsChunkArea.of(city.copy(radius = Int.MAX_VALUE)).size > 8192) shouldBe true
     }
 
+    test("a forester's timber change keeps the loaded town eligible for handoff") {
+        chunkRuntime { h ->
+            val mill = chunkBuilding(CivPosition(1, 64, 1)).copy(type = BuildingType.FORESTER, production = "OAK_LOG")
+            val city = chunkCity(h.world.uid).copy(buildings = listOf(mill))
+            h.cities = listOf(city)
+            h.loaded = true
+            h.level = Chunk.LoadLevel.ENTITY_TICKING
+            repeat(30) { h.pulse() }
+            h.runtime.handoffReady(city) shouldBe true
+            h.runtime.handoffReady(city.copy(buildings = listOf(mill.copy(production = "BIRCH_LOG")))) shouldBe true
+            h.runtime.handoffReady(city.copy(buildings = listOf(mill.copy(entrance = CivPosition(64, 64, 1))))) shouldBe false
+        }
+    }
+
     test("unused future territory is not held permanently and does not exhaust the city cap") {
         chunkRuntime(limit = 16) { h ->
             val city = chunkCity(h.world.uid, radius = 160)

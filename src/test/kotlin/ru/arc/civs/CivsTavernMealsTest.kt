@@ -191,7 +191,7 @@ class CivsTavernMealsTest : FunSpec({
                     pickups++
                     CompletableFuture.completedFuture(h.city)
                 }
-                h.owner.deliverTavernMeal = { cityId, proof ->
+                h.deliverTavernMeal = { cityId, proof ->
                     h.owner.validateTavernDelivery(cityId, proof)
                     npc.isSeated shouldBe true
                     h.usingMainHand shouldBe false
@@ -199,7 +199,7 @@ class CivsTavernMealsTest : FunSpec({
                     deliveries++
                     CompletableFuture.completedFuture(h.city)
                 }
-                h.owner.finishResidentMeal = { cityId, plan ->
+                h.finishResidentMeal = { cityId, plan ->
                     h.owner.validateResidentMeal(cityId, plan)
                     deliveries shouldBe 1
                     npc.isSeated shouldBe true
@@ -245,7 +245,7 @@ class CivsTavernMealsTest : FunSpec({
                 h.tavernServiceSource = CivResidentFoodSource(tavern.id, requireNotNull(tavern.control), CivPosition(8, 64, 0))
                 var proof: CivTavernDelivery? = null
                 val pending = CompletableFuture<Settlement>()
-                h.owner.deliverTavernMeal = { cityId, offered ->
+                h.deliverTavernMeal = { cityId, offered ->
                     h.owner.validateTavernDelivery(cityId, offered)
                     proof = offered
                     pending
@@ -287,7 +287,7 @@ class CivsTavernMealsTest : FunSpec({
                 h.tavernServiceSource = CivResidentFoodSource(tavern.id, requireNotNull(tavern.control), CivPosition(8, 64, 0))
                 var proof: CivTavernDelivery? = null
                 val pending = CompletableFuture<Settlement>()
-                h.owner.deliverTavernMeal = { cityId, offered ->
+                h.deliverTavernMeal = { cityId, offered ->
                     h.owner.validateTavernDelivery(cityId, offered)
                     proof = offered
                     pending

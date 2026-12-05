@@ -24,9 +24,7 @@ class CivsCitizenCourierHandoffTest : FunSpec({
                 }
             }
             h.owner.pulse(2_000)
-            val offered = requireNotNull(CivsLogistics.plan(h.city, h.city.workers.last()) {
-                if (it == source.id) mapOf("WHEAT" to 32L) else emptyMap()
-            })
+            val offered = offeredCourierCollection(h.city, h.city.workers.last(), source, "WHEAT", 32L)
             h.courierProvider = { _, worker -> if (worker.id != courierId) null else
                 worker.cargo?.let { offered.copy(cargo = it, carrying = true) } ?: offered }
             h.onPickup = { cityId, workerId, cargo ->

@@ -410,7 +410,7 @@ internal class CivsChunkLoading(
     }
 
     private fun sameFootprint(first: Settlement, second: Settlement): Boolean = first.center == second.center &&
-        first.buildings == second.buildings && first.sameConstructionFootprints(second) &&
+        civsSameBuildingLayout(first.buildings, second.buildings) && first.sameConstructionFootprints(second) &&
         first.inventory?.containers == second.inventory?.containers && first.pendingControls == second.pendingControls &&
         sameMines(first.minePlans.orEmpty(), second.minePlans.orEmpty()) &&
         sameForestry(first.forestryJobs.orEmpty(), second.forestryJobs.orEmpty()) &&

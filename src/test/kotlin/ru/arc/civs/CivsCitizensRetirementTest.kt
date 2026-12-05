@@ -17,7 +17,12 @@ class CivsCitizensRetirementTest : FunSpec({
             every { packets.closeAsync() } returns terminal
             val owner = CivsCitizens(paper.createSimplePlugin("ResidentRetirement"), { emptyList() },
                 { _, _, _, _, _, _, _ -> CompletableFuture.failedFuture(AssertionError("no work during close")) },
-                { _, _, _ -> error("no interaction during close") }, packetOwner = packets)
+                { _, _, _ -> error("no interaction during close") },
+                finishResidentMeal = { _, _ -> throw AssertionError("Unexpected resident meal") },
+                deliverTavernMeal = { _, _ -> throw AssertionError("Unexpected tavern delivery") },
+                finishResidentLesson = { _, _ -> throw AssertionError("Unexpected resident lesson") },
+                finishResidentRest = { _, _, _ -> throw AssertionError("Unexpected resident rest") },
+                packetOwner = packets)
             val first = owner.closeAsync()
             first.isDone shouldBe false
             first.cancel(false)
@@ -40,7 +45,12 @@ class CivsCitizensRetirementTest : FunSpec({
             every { packets.closeAsync() } returns terminal
             val owner = CivsCitizens(paper.createSimplePlugin("ResidentRetirementFailure"), { emptyList() },
                 { _, _, _, _, _, _, _ -> CompletableFuture.failedFuture(AssertionError("no delivery")) },
-                { _, _, _ -> }, packetOwner = packets)
+                { _, _, _ -> },
+                finishResidentMeal = { _, _ -> throw AssertionError("Unexpected resident meal") },
+                deliverTavernMeal = { _, _ -> throw AssertionError("Unexpected tavern delivery") },
+                finishResidentLesson = { _, _ -> throw AssertionError("Unexpected resident lesson") },
+                finishResidentRest = { _, _, _ -> throw AssertionError("Unexpected resident rest") },
+                packetOwner = packets)
             val observed = owner.closeAsync()
             terminal.completeExceptionally(IllegalStateException("channel cleanup failed"))
             observed.isCompletedExceptionally shouldBe true

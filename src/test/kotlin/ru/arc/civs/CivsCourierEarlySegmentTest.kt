@@ -31,9 +31,7 @@ class CivsCourierEarlySegmentTest : FunSpec({
             val sourceBin = (world.getBlockAt(60, 64, -1).state as Barrel).inventory
             val depotBin = (world.getBlockAt(0, 64, -1).state as Barrel).inventory
             sourceBin.setItem(0, ItemStack(Material.OAK_LOG, 54))
-            val offered = requireNotNull(CivsLogistics.plan(city, worker) {
-                if (it == forester.id) mapOf("OAK_LOG" to 54L) else emptyMap()
-            })
+            val offered = offeredCourierCollection(city, worker, forester, "OAK_LOG", 54L)
             val trip = CivsPaths().begin(city)
             val inbound = earlySegmentRoute(world, depot, source, null, lineOnly = true).also(::prepareEarlySegment)
             walkEarlySegment(world, inbound, depot) { trip.observe(it) } shouldBe source

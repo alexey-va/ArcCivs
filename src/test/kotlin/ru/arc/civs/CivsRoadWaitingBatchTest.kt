@@ -7,6 +7,7 @@ import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import org.bukkit.Material
 import ru.arc.core.LifecycleTaskScope
 import ru.arc.core.TestTaskScheduler
 import ru.arc.paper.testing.MockBukkitTestRuntime
@@ -52,42 +53,58 @@ class CivsRoadWaitingBatchTest : FunSpec({
     }
 
     test("one builder pays a captured repair while the 188th house row lacks one spruce log") {
-        val h = WaitingHouse()
-        val worker = h.city.workers.first()
-        citizenPlan(h.city, worker)?.idleReason shouldBe "waiting-materials"
-        h.observe()
-        val plan = requireNotNull(h.planning.plan(h.city, worker))
-        val work = requireNotNull(plan.worldWork)
-        plan.token.constructionId shouldBe null
-        plan.workplace shouldBe work.standing
-        plan.suppliesNeeded shouldBe false
-        val cycle = plan.cycle().also { it.start() }
-        cycle.phase shouldBe CitizenPhase.TO_WORK
-        plan.travelTarget(cycle.phase) shouldBe work.standing
-        plan.idleReason shouldBe null
-        work.upkeep?.waitingBatch shouldBe CivRoadWaitingBatch(h.order.id, 188)
-        h.city.workers.drop(1).forEach { dedicated ->
-            h.planning.plan(h.city, dedicated)?.token?.constructionId shouldBe h.order.id
-            h.supplies.workInputsReady(h.city, dedicated) shouldBe false
+        serviceScenario { service ->
+            val h = WaitingHouse(service = service)
+            val worker = h.city.workers.first()
+            citizenPlan(h.city, worker)?.idleReason shouldBe "waiting-materials"
+            h.observe()
+            val plan = requireNotNull(h.planning.plan(h.city, worker))
+            val work = requireNotNull(plan.worldWork)
+            plan.token.constructionId shouldBe null
+            plan.workplace shouldBe work.standing
+            plan.suppliesNeeded shouldBe false
+            val cycle = plan.cycle().also { it.start() }
+            cycle.phase shouldBe CitizenPhase.TO_WORK
+            plan.travelTarget(cycle.phase) shouldBe work.standing
+            plan.idleReason shouldBe null
+            work.upkeep?.waitingBatch shouldBe CivRoadWaitingBatch(h.order.id, 188)
+            h.city.workers.drop(1).forEach { dedicated ->
+                h.planning.plan(h.city, dedicated)?.token?.constructionId shouldBe h.order.id
+                h.supplies.workInputsReady(h.city, dedicated) shouldBe false
+            }
+            h.maintenance.requirements(h.city) shouldBe emptyMap()
+            h.maintenance.admitDevelopment(h.city) shouldBe true
+            h.maintenance.plan(h.city, worker) shouldBe work
+            h.supplies.workInputsReady(h.city, worker) shouldBe true
+
+            val receipts = mutableListOf<CivInventoryTransaction>()
+            every { service.store.saveInventoryTransaction(capture(receipts)) } answers { CompletableFuture.completedFuture(firstArg()) }
+            every { service.store.deleteInventoryTransaction(any()) } returns CompletableFuture.completedFuture(true)
+            val patch = work.changes.single()
+            val block = service.world.getBlockAt(patch.position.x, patch.position.y, patch.position.z)
+            block.blockData.asString shouldBe patch.before
+            val result = deliverServiceWorker(service.service, h.city.id, plan.token, worker.id, service.time)
+            service.tickUntil("waiting builder road commit") { result.isDone || service.saves.isNotEmpty() }
+            if (result.isCompletedExceptionally) result.join()
+            service.saves.size shouldBe 1
+            service.commit()
+            val after = service.await(result)
+            val tx = receipts.single().validated()
+            tx.upkeep?.work shouldBe work
+            tx.changes shouldBe emptyList()
+            Gson().fromJson(Gson().toJson(tx), CivInventoryTransaction::class.java).validated() shouldBe tx
+            service.service.settlements().single() shouldBe after
+            block.blockData.asString shouldBe patch.after
+            after.construction shouldBe h.order
+            work.inputs shouldBe mapOf("COBBLESTONE" to 1L)
+            after.workers.map { CivsEquipment.usableCount(it, "COBBLESTONE") } shouldBe listOf(3, 1, 3)
+            after.workers.drop(1) shouldBe h.city.workers.drop(1)
+            fun demand(state: Settlement) = CivsLogistics.requests(state) { emptyMap() }
+                .single { it.construction && it.material == "COBBLESTONE" }.needed
+            demand(h.city) shouldBe 33L
+            demand(after) shouldBe 34L
+            shouldThrow<IllegalArgumentException> { CivsRoadMaintenance.complete(after, work, service.time) }
         }
-        h.maintenance.requirements(h.city) shouldBe emptyMap()
-        h.maintenance.admitDevelopment(h.city) shouldBe true
-        h.maintenance.plan(h.city, worker) shouldBe work
-        h.supplies.workInputsReady(h.city, worker) shouldBe true
-        val after = CivsRoadMaintenance.complete(h.city, work, 3_000)
-        val receipt = CivRoadUpkeepReceipt(worker, h.city.stock, work, 3_000)
-        val tx = CivInventoryTransaction(UUID(0, 20), h.city.id, h.city.revision, after, emptyList(),
-            worldChanges = work.changes, upkeep = receipt).validated()
-        Gson().fromJson(Gson().toJson(tx), CivInventoryTransaction::class.java).validated() shouldBe tx
-        after.construction shouldBe h.order
-        work.inputs shouldBe mapOf("COBBLESTONE" to 1L)
-        after.workers.map { CivsEquipment.usableCount(it, "COBBLESTONE") } shouldBe listOf(3, 1, 3)
-        after.workers.drop(1) shouldBe h.city.workers.drop(1)
-        fun demand(state: Settlement) = CivsLogistics.requests(state) { emptyMap() }
-            .single { it.construction && it.material == "COBBLESTONE" }.needed
-        demand(h.city) shouldBe 33L
-        demand(after) shouldBe 34L
-        shouldThrow<IllegalArgumentException> { CivsRoadMaintenance.complete(after, work, 3_001) }
     }
 
     test("an occupied builder cannot claim the job and an admitted free worker keeps it") {
@@ -253,8 +270,9 @@ class CivsRoadWaitingBatchTest : FunSpec({
     }
 })
 
-private class WaitingHouse(bags: List<Int> = listOf(4, 1, 3), registerSurface: ((UUID, CivPosition) -> Unit)? = null) {
-    private val base = roadAdmissionCity()
+private class WaitingHouse(bags: List<Int> = listOf(4, 1, 3), registerSurface: ((UUID, CivPosition) -> Unit)? = null,
+    service: ServiceScenario? = null) {
+    private val base = roadAdmissionCity().let { if (service == null) it else it.copy(worldId = service.world.uid) }
     private val route = (0..4).map { CivPosition(0, 64, it) }
     private val source = base.buildings.last().copy(type = BuildingType.HOUSE, transit = null, entrance = route.last(),
         anchor = CivPosition(0, 63, 5), bounds = CivBox(CivPosition(0, 63, 5), CivPosition(3, 69, 8)))
@@ -283,8 +301,9 @@ private class WaitingHouse(bags: List<Int> = listOf(4, 1, 3), registerSurface: (
     var healthy = false
     var unavailable = false
     var probes = 0
-    val native = mockk<CivsWorld>()
-    val maintenance = CivsRoadMaintenance(native, registerSurface, constructionSite = { _, _ -> site }) { tick }
+    val native = service?.worldAdapter ?: mockk<CivsWorld>()
+    val maintenance = service?.let { serviceRoadMaintenance(it.service) }
+        ?: CivsRoadMaintenance(native, registerSurface, constructionSite = { _, _ -> site }) { tick }
     val supplies = CivsResidentSupplies(mockk(), mockk(), { mockk() }, mockk(), mockk(), CivsResidentFoods.BREAD_ONLY,
         native, maintenance, mockk(), mockk(), mockk(), mockk(), mockk())
     private val workRuntime = mockk<CivsCitizenWork> { every { constructionWorkplace(any(), any()) } returns building.entrance }
@@ -307,6 +326,16 @@ private class WaitingHouse(bags: List<Int> = listOf(4, 1, 3), registerSurface: (
                         changes = listOf(CivPlanBlock(target.floor, before, target.after)))
                 }
             }
+        }
+        if (service != null) {
+            val block = service.world.getBlockAt(floor.x, floor.y, floor.z)
+            block.type = Material.COARSE_DIRT
+            every { native.roadUpkeepPending(any(), any()) } answers { block.type == Material.COARSE_DIRT }
+            every { native.captureRoadUpkeep(any(), any(), any(), any()) } returns null
+            every { service.store.load() } returns CompletableFuture.completedFuture(listOf(city))
+            every { service.store.loadPlan(source.id) } returns CompletableFuture.completedFuture(paid)
+            every { service.store.loadPlan(order.id) } returns CompletableFuture.completedFuture(housePlan)
+            service.start()
         }
         maintenance.publish(city, network)
     }

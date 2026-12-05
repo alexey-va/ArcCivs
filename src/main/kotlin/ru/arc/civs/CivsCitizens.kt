@@ -39,6 +39,10 @@ class CivsCitizens(
     private val cityProvider: () -> Collection<Settlement>,
     private val delivery: (UUID, UUID, UUID, Long, Long, UUID?, Long) -> CompletableFuture<Settlement>,
     private val interact: (Player, UUID, UUID) -> Unit,
+    finishResidentMeal: (UUID, CivResidentMeal) -> CompletableFuture<Settlement>,
+    deliverTavernMeal: (UUID, CivTavernDelivery) -> CompletableFuture<Settlement>,
+    finishResidentLesson: (UUID, CivResidentLessonProof) -> CompletableFuture<Settlement>,
+    finishResidentRest: (UUID, UUID, Long) -> CompletableFuture<Settlement>,
     private val maxActive: Int = CivsSettings.DEFAULT_NPCS,
     private val viewerRange: Int = 96,
     private val hurt: (UUID, UUID, Double) -> CompletableFuture<Settlement> = { _, _, _ ->
@@ -105,14 +109,6 @@ class CivsCitizens(
         set(value) { runtime.residentLifeEnabled = value }
     internal var returnResidentOutputs: (UUID, UUID, UUID) -> CompletableFuture<Settlement> = { _, _, _ ->
         CompletableFuture.failedFuture(CivsRejection("storage-unavailable")) }
-    internal var finishResidentMeal: (UUID, CivResidentMeal) -> CompletableFuture<Settlement> = { _, _ ->
-        CompletableFuture.failedFuture(CivsRejection("not-ready")) }
-    internal var deliverTavernMeal: (UUID, CivTavernDelivery) -> CompletableFuture<Settlement> = { _, _ ->
-        CompletableFuture.failedFuture(CivsRejection("not-ready")) }
-    internal var finishResidentRest: (UUID, UUID, Long) -> CompletableFuture<Settlement> = { _, _, _ ->
-        CompletableFuture.failedFuture(CivsRejection("not-ready")) }
-    internal var finishResidentLesson: (UUID, CivResidentLessonProof) -> CompletableFuture<Settlement> = { _, _ ->
-        CompletableFuture.failedFuture(CivsRejection("not-ready")) }
     internal var worksiteTerrainChanged: (UUID, CivPosition) -> Unit = { _, _ -> }
     internal var worksiteWorldUnloaded: (UUID) -> Unit = {}
     internal var worksiteChunkUnloaded: (UUID, Int, Int) -> Unit = { _, _, _ -> }
@@ -408,10 +404,10 @@ class CivsCitizens(
         life = CivsCitizenLife(runtime, residentFoods, threats,
             residentStepAllowed = { npc, from, to -> residentStepAllowed(npc, from, to) },
             tavernFoodSource = tavernFoodSource, pickupResidentFood = pickupResidentFood,
-            finishResidentMeal = { city, meal -> finishResidentMeal(city, meal) },
-            deliverTavernMeal = { city, proof -> deliverTavernMeal(city, proof) },
-            finishResidentLesson = { city, proof -> finishResidentLesson(city, proof) },
-            finishResidentRest = { city, worker, minute -> finishResidentRest(city, worker, minute) },
+            finishResidentMeal = finishResidentMeal,
+            deliverTavernMeal = deliverTavernMeal,
+            finishResidentLesson = finishResidentLesson,
+            finishResidentRest = finishResidentRest,
             collisionsOwner = { collisions }, routesOwner = { routes }, workOwner = { workRuntime },
             leisureOwner = { leisure }, logisticsOwner = { logistics }, equipmentOwner = { equipment })
         packets.onInteract = { player, npc, action ->

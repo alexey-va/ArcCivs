@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import ru.arc.civs.CivInventoryOperation.*
 import java.util.UUID
 
 data class CivPlainItem(val material: String, val amount: Int) {
@@ -65,6 +66,41 @@ data class CivStorageSupplyPlan(val plan: CivStoragePlan, val result: CivsSupply
 data class CivResidentTransferPlan(val plan: CivStoragePlan, val worker: CivWorker)
 data class CivCorpseTransferPlan(val worker: CivWorker, val transfer: CivResidentTransfer?)
 
+/** Older journal documents identify the operation by its one optional proof. No proof is an ordinary receipt. */
+internal enum class CivInventoryOperation(private val proof: (CivInventoryTransaction) -> Any?) {
+    STANDARD({ null }),
+    PLAYER_DEBIT(CivInventoryTransaction::playerDebit),
+    RESIDENT_TRANSFER(CivInventoryTransaction::residentTransfer),
+    RESURRECTION(CivInventoryTransaction::resurrection),
+    COLLECTED(CivInventoryTransaction::collected),
+    FORESTRY(CivInventoryTransaction::forestry),
+    UPKEEP(CivInventoryTransaction::upkeep),
+    AUTONOMOUS_VISUAL(CivInventoryTransaction::autonomousVisual),
+    MINE(CivInventoryTransaction::mine),
+    AUTO_SUPPLY(CivInventoryTransaction::autoSupplyBuildingId),
+    CONTAINER_RELOCATION(CivInventoryTransaction::containerRelocation),
+    CARGO_DROPOFF(CivInventoryTransaction::cargoDropoff),
+    CARGO_PICKUP(CivInventoryTransaction::cargoPickup),
+    GATE_REFIT(CivInventoryTransaction::gateRefit),
+    WAREHOUSE_REFIT(CivInventoryTransaction::warehouseRefit),
+    TRADE(CivInventoryTransaction::trade),
+    BUFFER_PICKUP(CivInventoryTransaction::bufferPickup),
+    MINE_OPENING(CivInventoryTransaction::mineOpening),
+    AUTHORED_VEGETATION(CivInventoryTransaction::authoredVegetation);
+
+    companion object {
+        fun of(transaction: CivInventoryTransaction): CivInventoryOperation {
+            var selected = STANDARD
+            for (operation in entries) {
+                if (operation.proof(transaction) == null) continue
+                require(selected == STANDARD) { "Inventory receipt ${transaction.id} has both $selected and $operation" }
+                selected = operation
+            }
+            return selected
+        }
+    }
+}
+
 /** Exact slot receipt reserved before applying its native item changes. */
 data class CivInventoryTransaction(
     val id: UUID, val cityId: UUID, val beforeRevision: Long,
@@ -97,81 +133,19 @@ data class CivInventoryTransaction(
     /** Explicit AIR-only repair from the current verified source; never a production reward. */
     val authoredVegetation: CivAuthoredVegetationReceipt? = null,
 ) {
+    @Transient @Volatile private var classifiedOperation: CivInventoryOperation? = null
+    internal val operation: CivInventoryOperation
+        get() = classifiedOperation ?: CivInventoryOperation.of(this).also { classifiedOperation = it }
+
     fun validated(): CivInventoryTransaction = apply {
         require(id != null && cityId != null && after != null && changes != null)
         require(beforeRevision in 0 until Long.MAX_VALUE && after.id == cityId && after.revision == beforeRevision + 1)
         CivsRules.validate(after)
-        require(after.inventory != null || resurrection != null || collected != null || forestry != null || upkeep != null ||
-            autonomousVisual != null || containerRelocation != null || gateRefit != null || warehouseRefit != null || mineOpening != null || authoredVegetation != null || after.autonomy != null && residentTransfer != null)
-        require(listOfNotNull(playerDebit, residentTransfer, resurrection, collected, forestry, upkeep, autonomousVisual, mine,
-            autoSupplyBuildingId, containerRelocation, cargoDropoff, cargoPickup, gateRefit, warehouseRefit, trade, bufferPickup, mineOpening, authoredVegetation).size <= 1)
-        bufferPickup?.let {
-            require(worldChanges.isNullOrEmpty())
-            it.validate(after, changes)
-        }
-        trade?.let {
-            require(worldChanges.isNullOrEmpty())
-            it.validated(after, changes)
-        }
-        containerRelocation?.let {
-            require(changes.isEmpty() && worldChanges.orEmpty().isEmpty())
-            it.validated(after)
-        }
-        collected?.let {
-            require(changes.isEmpty() && worldChanges.orEmpty().isEmpty())
-            it.validated(after)
-        }
-        resurrection?.let {
-            require(changes.isEmpty() && worldChanges.orEmpty().isEmpty())
-            it.validated(after)
-        }
-        if (after.inventory == null) require(changes.isEmpty() && (forestry != null || upkeep != null || autonomousVisual != null || gateRefit != null || warehouseRefit != null || mineOpening != null || authoredVegetation != null || worldChanges.orEmpty().isEmpty()))
-        authoredVegetation?.let {
-            require(changes.isEmpty() && worldChanges.orEmpty() == it.cells)
-            it.validated(after)
-        }
-        mineOpening?.let {
-            require(changes.isEmpty() && worldChanges.orEmpty() == it.cells)
-            it.validated(after)
-        }
-        warehouseRefit?.let {
-            require(changes.isEmpty() && worldChanges.orEmpty() == it.changes())
-            it.validated(after)
-        }
-        gateRefit?.let {
-            require(changes.isEmpty() && worldChanges.orEmpty() == it.changes())
-            it.validated(after)
-        }
-        forestry?.let {
-            require(changes.isEmpty() && worldChanges.orEmpty() == it.work.changes)
-            it.validated(after)
-        }
-        upkeep?.let {
-            require(worldChanges.orEmpty() == it.work.changes)
-            it.validated(after, changes)
-        }
-        autonomousVisual?.let {
-            require(changes.isEmpty() && worldChanges.orEmpty() == it.work.changes)
-            it.validated(after)
-        }
-        mine?.let {
-            require(after.inventory != null && !CivsAutonomy.legacyStock(after) && worldChanges.orEmpty() == it.work.changes &&
-                it.work.forestry == null && it.work.upkeep == null)
-            if (it.workerBefore != null) require(changes.isEmpty() && worldChanges.orEmpty().isEmpty())
-            it.validated(after)
-        }
-        cargoDropoff?.let {
-            require(worldChanges.isNullOrEmpty())
-            it.validated(after, changes)
-        }
-        cargoPickup?.let {
-            require(worldChanges.isNullOrEmpty())
-            it.validated(after, changes)
-        }
-        residentTransfer?.validated(after)
-        val maximumWorldChanges = when {
-            warehouseRefit != null -> CivsWarehouseRefit.MAX_CHANGES
-            mineOpening != null -> CivsMineOpening.MAX_CELLS
+        val kind = operation
+        if (after.inventory == null) require(changes.isEmpty())
+        val maximumWorldChanges = when (kind) {
+            WAREHOUSE_REFIT -> CivsWarehouseRefit.MAX_CHANGES
+            MINE_OPENING -> CivsMineOpening.MAX_CELLS
             else -> 128
         }
         require(worldChanges.orEmpty().size <= maximumWorldChanges && worldChanges.orEmpty().map { it.position }.distinct().size == worldChanges.orEmpty().size)
@@ -188,40 +162,113 @@ data class CivInventoryTransaction(
             change.before?.validated()
             change.after?.validated()
         }
-        autoSupplyBuildingId?.let { buildingId ->
-            require(after.autonomy != null && after.inventory?.mode == CivStorageMode.PHYSICAL &&
-                changes.isNotEmpty() && worldChanges.isNullOrEmpty())
-            val building = requireNotNull(after.building(buildingId))
-            val added = linkedMapOf<String, Long>()
-            changes.forEach { change ->
-                require(change.container == building.control || building.phase == BuildingPhase.ACTIVE &&
-                    building.bounds.contains(change.container.x, change.container.y, change.container.z))
-                require(after.buildings.none { it.id != buildingId && it.control == change.container })
-                val item = requireNotNull(change.after)
-                require(change.before == null || change.before.material == item.material && change.before.amount < item.amount)
-                added.merge(item.material, (item.amount - (change.before?.amount ?: 0)).toLong(), Math::addExact)
+        when (kind) {
+            STANDARD -> require(after.inventory != null)
+            RESIDENT_TRANSFER -> {
+                require(after.inventory != null || after.autonomy != null && worldChanges.isNullOrEmpty())
+                requireNotNull(residentTransfer).validated(after)
             }
-            require(added.size <= 8 && added.values.all { it in 1..64L })
+            BUFFER_PICKUP -> {
+                require(after.inventory != null && worldChanges.isNullOrEmpty())
+                requireNotNull(bufferPickup).validate(after, changes)
+            }
+            TRADE -> {
+                require(after.inventory != null && worldChanges.isNullOrEmpty())
+                requireNotNull(trade).validated(after, changes)
+            }
+            CONTAINER_RELOCATION -> {
+                require(changes.isEmpty() && worldChanges.isNullOrEmpty())
+                requireNotNull(containerRelocation).validated(after)
+            }
+            COLLECTED -> {
+                require(changes.isEmpty() && worldChanges.isNullOrEmpty())
+                requireNotNull(collected).validated(after)
+            }
+            RESURRECTION -> {
+                require(changes.isEmpty() && worldChanges.isNullOrEmpty())
+                requireNotNull(resurrection).validated(after)
+            }
+            AUTHORED_VEGETATION -> requireNotNull(authoredVegetation).let {
+                require(changes.isEmpty() && worldChanges.orEmpty() == it.cells)
+                it.validated(after)
+            }
+            MINE_OPENING -> requireNotNull(mineOpening).let {
+                require(changes.isEmpty() && worldChanges.orEmpty() == it.cells)
+                it.validated(after)
+            }
+            WAREHOUSE_REFIT -> requireNotNull(warehouseRefit).let {
+                require(changes.isEmpty() && worldChanges.orEmpty() == it.changes())
+                it.validated(after)
+            }
+            GATE_REFIT -> requireNotNull(gateRefit).let {
+                require(changes.isEmpty() && worldChanges.orEmpty() == it.changes())
+                it.validated(after)
+            }
+            FORESTRY -> requireNotNull(forestry).let {
+                require(changes.isEmpty() && worldChanges.orEmpty() == it.work.changes)
+                it.validated(after)
+            }
+            UPKEEP -> requireNotNull(upkeep).let {
+                require(worldChanges.orEmpty() == it.work.changes)
+                it.validated(after, changes)
+            }
+            AUTONOMOUS_VISUAL -> requireNotNull(autonomousVisual).let {
+                require(changes.isEmpty() && worldChanges.orEmpty() == it.work.changes)
+                it.validated(after)
+            }
+            MINE -> requireNotNull(mine).let {
+                require(after.inventory != null && !CivsAutonomy.legacyStock(after) && worldChanges.orEmpty() == it.work.changes &&
+                    it.work.forestry == null && it.work.upkeep == null)
+                if (it.workerBefore != null) require(changes.isEmpty() && worldChanges.isNullOrEmpty())
+                it.validated(after)
+            }
+            CARGO_DROPOFF -> {
+                require(after.inventory != null && worldChanges.isNullOrEmpty())
+                requireNotNull(cargoDropoff).validated(after, changes)
+            }
+            CARGO_PICKUP -> {
+                require(after.inventory != null && worldChanges.isNullOrEmpty())
+                requireNotNull(cargoPickup).validated(after, changes)
+            }
+            AUTO_SUPPLY -> validateAutoSupply(requireNotNull(autoSupplyBuildingId))
+            PLAYER_DEBIT -> validatePlayerDebit(requireNotNull(playerDebit))
         }
-        playerDebit?.let { debit ->
-            require(debit.playerId != null && after.canManage(debit.playerId) && debit.changes != null)
-            require(after.inventory?.mode == CivStorageMode.PHYSICAL)
-            require(debit.changes.size in 1..PLAYER_STORAGE_SLOTS && debit.changes.map { it.slot }.distinct().size == debit.changes.size)
-            val removed = linkedMapOf<String, Long>()
-            debit.changes.forEach { change ->
-                require(change != null && change.slot in 0 until PLAYER_STORAGE_SLOTS && change.before != null)
-                change.before.validated(); change.after?.validated()
-                require(change.after == null || change.after.material == change.before.material && change.after.amount < change.before.amount)
-                removed.merge(change.before.material, (change.before.amount - (change.after?.amount ?: 0)).toLong(), Math::addExact)
-            }
-            val added = linkedMapOf<String, Long>()
-            changes.forEach { change ->
-                val item = requireNotNull(change.after)
-                require(change.before == null || change.before.material == item.material && change.before.amount < item.amount)
-                added.merge(item.material, (item.amount - (change.before?.amount ?: 0)).toLong(), Math::addExact)
-            }
-            require(removed == added) { "Player transfer does not conserve materials" }
+    }
+
+    private fun validateAutoSupply(buildingId: UUID) {
+        require(after.autonomy != null && after.inventory?.mode == CivStorageMode.PHYSICAL &&
+            changes.isNotEmpty() && worldChanges.isNullOrEmpty())
+        val building = requireNotNull(after.building(buildingId))
+        val added = linkedMapOf<String, Long>()
+        changes.forEach { change ->
+            require(change.container == building.control || building.phase == BuildingPhase.ACTIVE &&
+                building.bounds.contains(change.container.x, change.container.y, change.container.z))
+            require(after.buildings.none { it.id != buildingId && it.control == change.container })
+            val item = requireNotNull(change.after)
+            require(change.before == null || change.before.material == item.material && change.before.amount < item.amount)
+            added.merge(item.material, (item.amount - (change.before?.amount ?: 0)).toLong(), Math::addExact)
         }
+        require(added.size <= 8 && added.values.all { it in 1..64L })
+    }
+
+    private fun validatePlayerDebit(debit: CivPlayerDebit) {
+        require(debit.playerId != null && after.canManage(debit.playerId) && debit.changes != null)
+        require(after.inventory?.mode == CivStorageMode.PHYSICAL)
+        require(debit.changes.size in 1..PLAYER_STORAGE_SLOTS && debit.changes.map { it.slot }.distinct().size == debit.changes.size)
+        val removed = linkedMapOf<String, Long>()
+        debit.changes.forEach { change ->
+            require(change != null && change.slot in 0 until PLAYER_STORAGE_SLOTS && change.before != null)
+            change.before.validated(); change.after?.validated()
+            require(change.after == null || change.after.material == change.before.material && change.after.amount < change.before.amount)
+            removed.merge(change.before.material, (change.before.amount - (change.after?.amount ?: 0)).toLong(), Math::addExact)
+        }
+        val added = linkedMapOf<String, Long>()
+        changes.forEach { change ->
+            val item = requireNotNull(change.after)
+            require(change.before == null || change.before.material == item.material && change.before.amount < item.amount)
+            added.merge(item.material, (item.amount - (change.before?.amount ?: 0)).toLong(), Math::addExact)
+        }
+        require(removed == added) { "Player transfer does not conserve materials" }
     }
 }
 
@@ -235,18 +282,41 @@ internal fun CivMineReceipt.detached(): CivMineReceipt = copy(
         miningAccessSections = work.miningAccessSections?.toMap(), miningDeferredSeals = work.miningDeferredSeals?.toSet()),
 )
 
-internal fun CivInventoryTransaction.mixedBufferPickup() = bufferPickup != null && changes.isNotEmpty()
+internal fun CivInventoryTransaction.mixedBufferPickup() = operation == BUFFER_PICKUP && changes.isNotEmpty()
 
-internal fun CivInventoryTransaction.playerId(): UUID? = playerDebit?.playerId ?: residentTransfer?.playerId ?: resurrection?.playerId ?: trade?.playerId
+internal fun CivInventoryTransaction.playerId(): UUID? = when (operation) {
+    PLAYER_DEBIT -> requireNotNull(playerDebit).playerId
+    RESIDENT_TRANSFER -> requireNotNull(residentTransfer).playerId
+    RESURRECTION -> requireNotNull(resurrection).playerId
+    TRADE -> requireNotNull(trade).playerId
+    STANDARD, COLLECTED, FORESTRY, UPKEEP, AUTONOMOUS_VISUAL, MINE, AUTO_SUPPLY, CONTAINER_RELOCATION,
+    CARGO_DROPOFF, CARGO_PICKUP, GATE_REFIT, WAREHOUSE_REFIT, BUFFER_PICKUP, MINE_OPENING, AUTHORED_VEGETATION -> null
+}
+
+internal enum class CivNativeItemFence { COLLECTED, RELOCATION, CARGO_DROPOFF, CARGO_PICKUP, TRADE, BUFFER_PICKUP }
+
+/** The native endpoints whose before/after state fences a durable receipt. */
+internal fun CivInventoryTransaction.nativeItemFence(): CivNativeItemFence? = when (operation) {
+    COLLECTED -> CivNativeItemFence.COLLECTED
+    CONTAINER_RELOCATION -> CivNativeItemFence.RELOCATION
+    CARGO_DROPOFF -> CivNativeItemFence.CARGO_DROPOFF
+    CARGO_PICKUP -> CivNativeItemFence.CARGO_PICKUP
+    TRADE -> CivNativeItemFence.TRADE
+    BUFFER_PICKUP -> if (changes.isEmpty()) null else CivNativeItemFence.BUFFER_PICKUP
+    STANDARD, PLAYER_DEBIT, RESIDENT_TRANSFER, RESURRECTION, FORESTRY, UPKEEP, AUTONOMOUS_VISUAL, MINE,
+    AUTO_SUPPLY, GATE_REFIT, WAREHOUSE_REFIT, MINE_OPENING, AUTHORED_VEGETATION -> null
+}
 
 /** Cold, external and proof-backed endpoints retain their storage-worker admission. */
 internal fun CivInventoryTransaction.localInventoryEndpoints(): Boolean =
-    after.inventory?.mode == CivStorageMode.PHYSICAL && playerId() == null &&
-        collected?.ground.isNullOrEmpty() && collected?.forestryLeafLoot == null &&
-        (collected?.food?.materialized ?: 0) == 0 && collected?.food?.servingFor == null &&
-        containerRelocation == null && bufferPickup == null && autoSupplyBuildingId == null && forestry == null && upkeep == null &&
-        autonomousVisual == null && mine == null && mineOpening == null && authoredVegetation == null &&
-        gateRefit == null && warehouseRefit == null
+    after.inventory?.mode == CivStorageMode.PHYSICAL && when (operation) {
+        STANDARD, CARGO_DROPOFF, CARGO_PICKUP -> true
+        COLLECTED -> requireNotNull(collected).let {
+            it.ground.isEmpty() && it.forestryLeafLoot == null && (it.food?.materialized ?: 0) == 0 && it.food?.servingFor == null
+        }
+        PLAYER_DEBIT, RESIDENT_TRANSFER, RESURRECTION, FORESTRY, UPKEEP, AUTONOMOUS_VISUAL, MINE, AUTO_SUPPLY,
+        CONTAINER_RELOCATION, GATE_REFIT, WAREHOUSE_REFIT, TRADE, BUFFER_PICKUP, MINE_OPENING, AUTHORED_VEGETATION -> false
+    }
 
 sealed interface CivInventoryApplyResult {
     data object Applied : CivInventoryApplyResult

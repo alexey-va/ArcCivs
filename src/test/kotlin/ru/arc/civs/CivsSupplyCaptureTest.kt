@@ -124,6 +124,11 @@ class CivsSupplyCaptureTest : FunSpec({
             val buildings = h.city.buildings.mapTo(hashSetOf(), CivBuilding::id)
             captures.planningPositions(h.city, h.city.buildings) shouldBe null
             val initial = capture()
+            val producerStock = requireNotNull(captures.planningBuildingStock(h.city, h.producer.id))
+            h.city = h.city.copy(buildings = h.city.buildings.map {
+                if (it.id == h.producer.id) it.copy(production = "STONE") else it
+            })
+            captures.planningBuildingStock(h.city, h.producer.id) shouldBe producerStock
             repeat(4) { n ->
                 h.city = h.city.copy(revision = h.city.revision + 1, stock = Stock(food = n.toLong()),
                     workers = h.city.workers.map { it.copy(hunger = n) })

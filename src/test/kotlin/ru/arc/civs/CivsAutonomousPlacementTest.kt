@@ -785,47 +785,62 @@ class CivsAutonomousPlacementTest : FunSpec({
         }
     }
 
-    test("native terrain rejects water steep ground and technical barriers while admitting an ordinary wall") {
+    test("dry building grading rejects a wet footprint from the native height field") {
         spatialScenario { s ->
+            s.city = s.city.copy(radius = 24)
             val b = spatialBlueprint(UUID.randomUUID(), s.city.worldId, CivPosition(18, 64, 10), 0, 1).building
             val p = b.bounds.min
-            s.world.getBlockAt(p.x, 64, p.z).type = Material.WATER
-            val wet = s.worldAccess.autonomousSurface(s.city, b)
-            s.finish(wet)
-            spatialFailure(wet) shouldBe "autonomy-terrain"
-            s.world.getBlockAt(p.x, 64, p.z).type = Material.GRASS_BLOCK
-            s.world.getBlockAt(p.x, 65, p.z).type = Material.DIRT
-            s.world.getBlockAt(p.x, 66, p.z).type = Material.GRASS_BLOCK
-            val steep = s.worldAccess.autonomousSurface(s.city, b)
-            s.finish(steep)
-            spatialFailure(steep) shouldBe "autonomy-slope"
-            s.world.getBlockAt(p.x, 65, p.z).type = Material.AIR
-            s.world.getBlockAt(p.x, 66, p.z).type = Material.AIR
-            s.world.getBlockAt(p.x, 65, p.z).type = Material.OAK_PLANKS
-            val occupied = s.worldAccess.validateAutonomousSite(s.city, b)
-            s.finish(occupied)
-            occupied.join() shouldBe Unit
-            s.world.getBlockAt(p.x, 65, p.z).type shouldBe Material.OAK_PLANKS
-            s.world.getBlockAt(p.x, 65, p.z).type = Material.BARRIER
-            val forbidden = s.worldAccess.validateAutonomousSite(s.city, b)
-            s.finish(forbidden)
-            spatialFailure(forbidden) shouldBe "autonomy-terrain"
-            s.world.getBlockAt(p.x, 65, p.z).type shouldBe Material.BARRIER
+            val water = s.world.getBlockAt(p.x, p.y, p.z).also { it.type = Material.WATER }
+            val field = s.worldAccess.autonomousHeightField(s.city, b)
+            s.finish(field)
+
+            val rejections = mutableListOf<Pair<String, CivPosition>>()
+            val options = CivsAutonomousTerraform.options(s.city, listOf(CivsAutonomousCandidate(b)), field.join()) { reason, at ->
+                rejections += reason to at
+            }
+            options shouldBe emptyList()
+            rejections shouldBe listOf("autonomy-terrain" to p)
+            water.type shouldBe Material.WATER
+        }
+    }
+
+    test("automatic schematic capture records permitted walls and refuses barriers and Lands denial") {
+        spatialScenario { s ->
+            val blueprint = spatialBlueprint(UUID.randomUUID(), s.city.worldId, CivPosition(18, 64, 10), 0, 1)
+            val b = blueprint.building
+            val p = b.bounds.min.copy(y = 65)
+            val block = s.world.getBlockAt(p.x, p.y, p.z).also { it.type = Material.OAK_PLANKS }
+            fun capture() = s.worldAccess.captureAutonomousSite(s.city.id, s.city.owner, s.city.worldId, b, blueprint.cells)
+                .also(s::finish)
+
+            capture().join().blocks.single { it.position == p } shouldBe CivPlanBlock(p, "minecraft:oak_planks", "minecraft:air")
+            block.type shouldBe Material.OAK_PLANKS
+
+            block.type = Material.BARRIER
+            spatialFailure(capture()) shouldBe "autonomy-terrain"
+            block.type shouldBe Material.BARRIER
+
+            block.type = Material.OAK_PLANKS
+            val lands = s.paper.createSimplePlugin("Lands")
+            lands.server.pluginManager.disablePlugin(lands)
+            spatialFailure(capture()) shouldBe "lands-denied"
+            block.type shouldBe Material.OAK_PLANKS
         }
     }
 
     test("a late filled barrel is refused by the final automatic capture without losing its items") {
         spatialScenario { s ->
-            val blueprint = spatialBlueprint(UUID.randomUUID(), s.city.worldId, CivPosition(18, 64, 10), 0, 1)
+            val search = s.planner.search(s.city, BuildingType.HOUSE, 1, UUID.randomUUID())
+            s.finish(search)
+            val design = search.join()
+            val blueprint = design.blueprint
             val b = blueprint.building
-            val checked = s.worldAccess.validateAutonomousSite(s.city, b)
-            s.finish(checked)
-            checked.join() shouldBe Unit
             val p = b.bounds.min.copy(y = 65)
             (p == b.control) shouldBe false
             val block = s.world.getBlockAt(p.x, p.y, p.z).also { it.type = Material.BARREL }
             (block.state as Barrel).inventory.setItem(0, ItemStack(Material.DIAMOND, 1))
-            val captured = s.worldAccess.captureAutonomousSite(s.city.id, s.city.owner, s.city.worldId, b, blueprint.cells)
+            val captured = s.worldAccess.captureAutonomousSite(s.city.id, s.city.owner, s.city.worldId, b, blueprint.cells,
+                requireNotNull(design.terrain))
             s.finish(captured)
             spatialFailure(captured) shouldBe "autonomy-terrain"
             block.type shouldBe Material.BARREL
@@ -1006,15 +1021,15 @@ class CivsAutonomousPlacementTest : FunSpec({
         }
     }
 
-    test("large terrain validation yields to the next tick and close cancels it") {
+    test("large automatic site capture yields to the next tick and close cancels it") {
         spatialScenario { s ->
             val b = spatialBlueprint(UUID.randomUUID(), s.city.worldId, CivPosition(18, 64, 10), 0, 1).building.copy(
                 bounds = CivBox(CivPosition(10, 64, 4), CivPosition(29, 84, 23)))
-            val validation = s.worldAccess.validateAutonomousSite(s.city, b)
+            val captured = s.worldAccess.captureAutonomousSite(s.city.id, s.city.owner, s.city.worldId, b, spatialCells(b))
             s.scheduler.tick()
-            validation.isDone shouldBe false
+            captured.isDone shouldBe false
             s.worldAccess.close()
-            validation.isCancelled shouldBe true
+            captured.isCancelled shouldBe true
         }
     }
 })
@@ -1146,7 +1161,7 @@ private fun InfrastructurePlacementScenario.keepFamilyPatch(entry: String, id: U
     CivsAutonomousTerraform.options(city, choices, surface).isNotEmpty() shouldBe true
 }
 
-private class AutonomousSpatialScenario(paper: MockBukkitTestRuntime) : AutoCloseable {
+private class AutonomousSpatialScenario(val paper: MockBukkitTestRuntime) : AutoCloseable {
     val world = CivsWorksiteWorldFixture("autonomous-placement").also(paper.server::addWorld)
     var city = spatialCity(world.uid)
     val scheduler = TestTaskScheduler()

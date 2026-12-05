@@ -28,9 +28,9 @@ import kotlin.math.abs
 /** Opt-in ordinary world-work replay over a union of measured native voxels. An unmeasured read fails. */
 class CivsTownHallNativeReplayTest : FunSpec({
     afterEach { CivsWorksiteLayouts.installCatalog(emptyMap()) }
-    test("measured town hall approaches recover through paid columns and walk their finished treads both ways") {
-        val input = System.getenv("CIVS_HALL_REPLAY_INPUT") ?: return@test
-        val config = JsonParser.parseString(Files.readString(Path.of(input))).asJsonObject
+    val input = System.getenv("CIVS_HALL_REPLAY_INPUT")
+    test("measured town hall approaches recover through paid columns and walk their finished treads both ways").config(enabled = input != null) {
+        val config = JsonParser.parseString(Files.readString(Path.of(requireNotNull(input)))).asJsonObject
         val index = Files.newBufferedReader(Path.of(config["catalog"].asString)).use { JsonParser.parseReader(it).asJsonObject }
         val sites = (index.getAsJsonArray("entries").toList() + index.getAsJsonArray("retainedEntries").toList())
             .map { it.asJsonObject }.filter { it["verdict"].asString == "READY" && it.has("worksite") && !it["worksite"].isJsonNull }

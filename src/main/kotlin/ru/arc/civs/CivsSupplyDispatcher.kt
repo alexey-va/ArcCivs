@@ -61,7 +61,8 @@ internal data class CivSupplySnapshot(val cityId: UUID, val inputKey: Any,
     val craftEpoch: UUID = UUID.randomUUID(), val constructionId: UUID? = null,
     val stockTargets: Map<UUID, Map<String, Long>> = emptyMap(), val autonomousStock: Boolean = false,
     val maximumTransferDistance: Int = CivsRules.MAX_WORK_ROUTE_DISTANCE,
-    val productionSurvey: CivProductionSurvey? = null, val provisions: CivProvisionStaffing? = null) {
+    val productionSurvey: CivProductionSurvey? = null, val provisions: CivProvisionStaffing? = null,
+    val observationOnly: Boolean = false) {
     internal fun detached() = copy(inputKey = Unit,
         stores = stores.mapValues { (_, value) -> value.copy(stock = value.stock.toMap(), desiredStock = value.desiredStock.toMap(),
             alternateOutputs = value.alternateOutputs.toSet(),
@@ -329,6 +330,19 @@ internal class CivsSupplyDispatcher(
 
     fun remove(cityId: UUID) { checkOwner(); pending.remove(cityId); cities.remove(cityId)?.job?.cancel() }
 
+    fun suspendPlanning(cityId: UUID) {
+        checkOwner()
+        val city = cities[cityId] ?: return
+        pending.remove(cityId)
+        city.generation++
+        city.job?.cancel()
+        city.job = null
+        city.requested = false
+        city.after = Long.MIN_VALUE
+        city.provisionStaffing = emptyMap()
+        city.production = city.production.copy(reviewedAt = null)
+    }
+
     /** Retire every city generation during reload without replacing the shared work resources. */
     fun clear() {
         checkOwner()
@@ -392,6 +406,16 @@ internal class CivsSupplyDispatcher(
                 requireNotNull(job.native).join() // Already complete; never waits on the owner.
                 job.native = null
                 val snapshot = requireNotNull(job.snapshot)
+                if (snapshot.observationOnly) {
+                    if (validate(snapshot, emptyMap())) {
+                        city.observation = snapshot
+                        city.acceptedGeneration = job.generation
+                        failure(id, city, null)
+                    } else failure(id, city, "stale-input")
+                    job.cancel()
+                    city.job = null
+                    return
+                }
                 val productionOnly = (snapshot.inputKey as? CivSupplyObservation)?.itemReceipt != null
                 val data = snapshot.detached()
                 val ages = city.ages.toMap()
@@ -766,13 +790,10 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
             val target = stores[targetId] ?: continue
             offer(warehouse, target, key.material, minOf(needed, stock[warehouse.id]?.get(key.material) ?: 0), key)
             // A full depot must not strand a real producer's surplus while an accepted input has room.
-            if ((!key.construction || snapshot.constructionId != null && target.type == BuildingType.BUILDER_HUT) &&
-                !snapshot.autonomousStock && target.id != warehouse.id && warehouse.capacity.virtualRoom == null &&
-                target.capacity.virtualRoom == null && roomFor(warehouse.id, key.material) == 0L)
+            if (snapshot.directInputTarget(warehouse, target, key.construction) && roomFor(warehouse.id, key.material) == 0L)
                 for (source in stores.values) {
                     checkBudget()
-                    if (source.id != warehouse.id && source.outputMaterial != null &&
-                        (key.construction || source.produces(key.material)) && source.capacity.virtualRoom == null) {
+                    if (source.id != warehouse.id && snapshot.directInputRoute(source, target, key.material, key.construction)) {
                         val available = ((stock[source.id]?.get(key.material) ?: 0L) -
                             (source.desiredStock[key.material] ?: 0L)).coerceAtLeast(0)
                         offer(source, target, key.material, minOf(needed, available), key, directInput = true)
@@ -849,7 +870,11 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
         served += selected.key
     }
     val production = snapshot.productionSurvey?.let { survey ->
-        previousProduction?.let { CivsProductionOrders.allocate(survey, snapshot, crafts.jobs, it, now) }
+        previousProduction?.let { previous ->
+            CivsProductionOrders.allocate(survey, snapshot, crafts.jobs, previous, now, assigned.values) { store, material ->
+                roomFor(store.id, material)
+            }
+        }
     }
     val staffing = snapshot.provisions?.let { (city, tower) ->
         val occupied = city.workers.groupingBy(CivWorker::assignment).eachCount()

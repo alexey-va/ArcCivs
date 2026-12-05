@@ -5,9 +5,12 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.verify
+import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
+import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import org.bukkit.Material
 import org.bukkit.entity.Item
 import org.bukkit.inventory.ItemStack
@@ -348,6 +351,40 @@ class CivsSettlementLifecycleServiceTest : FunSpec({
             h.service.city(h.player) shouldBe persisted
             h.service.city(h.player)!!.stock.food shouldBe 24
         }
+    }
+
+    test("a rejected protection rebuild after a membership save releases the city for authoritative reload") {
+        val root = Files.createTempDirectory("civs-membership-publication-")
+        val direct = Executor(Runnable::run)
+        val full = RejectedExecutionException("Storage queue is full")
+        var rejectNext = false
+        val executor = Executor { task ->
+            if (rejectNext) {
+                rejectNext = false
+                throw full
+            }
+            task.run()
+        }
+        try {
+            CivsStore(root, direct).use { store ->
+                serviceScenario(actualStore = store, serviceExecutor = executor) { h ->
+                    store.save(h.city).join()
+                    h.start()
+                    val member = h.paper.addPlayer("SavedMember")
+                    rejectNext = true
+                    val change = h.service.addMember(h.player, member.name)
+                    CivsDiagnostics.cause(shouldThrow<CompletionException> { h.await(change) }) shouldBe full
+                    val saved = CivsStore(root, direct).use { it.load().join().single() }
+                    saved.members shouldBe setOf(member.uniqueId)
+                    saved.revision shouldBe h.city.revision + 1
+                    h.service.city(member) shouldBe null
+                    h.service.cityBusy(h.player) shouldBe true
+                    h.await(h.service.reload(h.player))
+                    h.service.cityBusy(h.player) shouldBe false
+                    h.service.city(member) shouldBe saved
+                }
+            }
+        } finally { root.toFile().deleteRecursively() }
     }
 
     test("stale persistence completion after shutdown cannot publish a replacement state") {

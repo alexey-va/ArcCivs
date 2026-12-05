@@ -33,7 +33,7 @@ class CivsResidentMealsTest : FunSpec({
             h.owner.residentLifeEnabled = true
             h.owner.collisionActors().single().teleport(Location(h.world, .5, 64.0, .5))
             val committedAt = mutableListOf<Long>()
-            h.owner.finishResidentMeal = { cityId, plan ->
+            h.finishResidentMeal = { cityId, plan ->
                 h.owner.validateResidentMeal(cityId, plan)
                 h.city = CivsResidentLife.finishMeal(h.city, plan)
                 committedAt += requireNotNull(h.navigationNow)
@@ -72,7 +72,7 @@ class CivsResidentMealsTest : FunSpec({
             shelterState()["seeking"] shouldBe true
             shelterState()["sleeping"] shouldBe false
             var meals = 0
-            h.owner.finishResidentMeal = { cityId, plan ->
+            h.finishResidentMeal = { cityId, plan ->
                 h.owner.validateResidentMeal(cityId, plan)
                 h.city = CivsResidentLife.finishMeal(h.city, plan)
                 meals++
@@ -105,7 +105,7 @@ class CivsResidentMealsTest : FunSpec({
             actors.forEachIndexed { index, npc -> npc.teleport(Location(h.world, 6.5, 64.0, if (index == 0) 4.5 else -4.5)) }
             h.prepareHallMeals(actors.mapTo(hashSetOf()) { it.uniqueId })
             val meals = mutableMapOf<UUID, Int>()
-            h.owner.finishResidentMeal = { cityId, plan ->
+            h.finishResidentMeal = { cityId, plan ->
                 h.owner.validateResidentMeal(cityId, plan)
                 h.city = CivsResidentLife.finishMeal(h.city, plan)
                 meals[plan.workerId] = meals.getOrDefault(plan.workerId, 0) + 1
@@ -130,7 +130,7 @@ class CivsResidentMealsTest : FunSpec({
             h.owner.collisionActors().single().teleport(Location(h.world, 1.5, 64.0, .5))
             val pending = CompletableFuture<Settlement>()
             var proof: CivResidentMeal? = null
-            h.owner.finishResidentMeal = { cityId, plan ->
+            h.finishResidentMeal = { cityId, plan ->
                 h.owner.validateResidentMeal(cityId, plan)
                 proof = plan
                 pending

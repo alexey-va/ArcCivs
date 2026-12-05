@@ -22,12 +22,12 @@ import kotlin.math.floor
 /** Opt-in native terrain replay; every unknown cell is an error, never implicit fixture AIR. */
 class CivsRoadApronNativeReplayTest : FunSpec({
     afterEach { CivsWorksiteLayouts.installCatalog(emptyMap()) }
-    test("the captured Auto1 house apron completes through paid receipts and real local tread walks") {
-        val capturePath = System.getenv("CIVS_APRON_NATIVE_INPUT") ?: return@test
+    val capturePath = System.getenv("CIVS_APRON_NATIVE_INPUT")
+    test("the captured Auto1 house apron completes through paid receipts and real local tread walks").config(enabled = capturePath != null) {
         val layoutPath = requireNotNull(System.getenv("CIVS_APRON_LAYOUT_INPUT"))
         val output = Path.of(requireNotNull(System.getenv("CIVS_APRON_REPLAY_OUT"))).also(Files::createDirectories)
         val gson = GsonBuilder().setPrettyPrinting().serializeNulls().create()
-        val captureBytes = Files.readAllBytes(Path.of(capturePath))
+        val captureBytes = Files.readAllBytes(Path.of(requireNotNull(capturePath)))
         val layoutBytes = Files.readAllBytes(Path.of(layoutPath))
         val capture = JsonParser.parseString(String(captureBytes)).asJsonObject
         val layout = JsonParser.parseString(String(layoutBytes)).asJsonObject

@@ -105,22 +105,101 @@ class CivsConstructionSchedulingTest : FunSpec({
         }
     }
 
-    test("a native success that beats the builder yield commits its paid row once") {
+    test("pausing two active towns yields their paid rows only after each native operation stops") {
+        MockBukkitTestRuntime.open().use { paper ->
+            ConstructionSchedulingFixture(paper).use { h ->
+                val first = h.addCity(1)
+                val second = h.addCity(2, terrain = true)
+                h.arrived.addAll(listOf(first, second))
+                h.pulse()
+                val paste = h.pastes.getValue(first).single()
+                paste.write()
+                val earth = h.terrain.getValue(second)
+                earth.first() shouldBe true
+                val pausedFirst = h.setPaused(first, true)
+                val pausedSecond = h.setPaused(second, true)
+                val third = h.addCity(3, paid = false)
+                h.arrived += third
+                paste.ready.asBoolean shouldBe false
+                earth.first() shouldBe false
+
+                h.pulse()
+                paste.cancellations shouldBe 1
+                h.runtime.isPlacing(first) shouldBe true
+                earth.second.isCancelled shouldBe true
+                h.runtime.isPlacing(second) shouldBe false
+                h.runtime.isPlacing(third) shouldBe true
+                h.city(second) shouldBe pausedSecond
+                h.payments shouldBe listOf(third)
+                h.pulse()
+                paste.cancellations shouldBe 1
+                h.runtime.isPlacing(first) shouldBe true
+
+                paste.completion.complete(ArcSchematicMutationResult(1, 0, true))
+                h.tick()
+                h.runtime.isPlacing(first) shouldBe false
+                h.city(first) shouldBe pausedFirst
+                val resumed = h.setPaused(first, false)
+                h.pulse()
+                h.city(first) shouldBe resumed
+                h.validations.count { it == first } shouldBe 2
+                val retry = h.pastes.getValue(first).last()
+                retry.write()
+                retry.completion.complete(ArcSchematicMutationResult(0, 1, false))
+                h.tick()
+                h.order(first).workDone shouldBe 1
+                h.order(first).payment?.reservedBatch shouldBe null
+                h.nativeWrites shouldBe listOf(first)
+                h.setPaused(second, false)
+                h.pulse()
+                val resumedEarth = h.terrain.getValue(second)
+                resumedEarth.first() shouldBe true
+                resumedEarth.second.complete(Unit)
+                h.tick()
+                h.order(second).workDone shouldBe 1
+                h.payments shouldBe listOf(third)
+            }
+        }
+    }
+
+    for (paused in listOf(false, true)) test("native success racing a yield commits its paid row once, paused=$paused") {
         MockBukkitTestRuntime.open().use { paper ->
             ConstructionSchedulingFixture(paper).use { h ->
                 val city = h.addCity(1)
                 h.pulse()
                 val paste = h.pastes.getValue(city).single()
-                paste.ready.asBoolean shouldBe false
-                h.time += 30_000
+                if (paused) h.setPaused(city, true) else {
+                    paste.ready.asBoolean shouldBe false
+                    h.time += 30_000
+                }
+                val before = h.city(city)
                 h.pulse()
                 paste.cancellations shouldBe 1
                 paste.completion.complete(ArcSchematicMutationResult(1, 0, false))
                 h.tick()
                 h.order(city).workDone shouldBe 1
                 h.order(city).payment?.reservedBatch shouldBe null
+                h.city(city).revision shouldBe before.revision + 1
                 h.runtime.activeCount shouldBe 0
                 h.payments shouldBe emptyList()
+            }
+        }
+    }
+
+    test("a paused material wait leaves the first turn to another town and is eligible on resume") {
+        MockBukkitTestRuntime.open().use { paper ->
+            ConstructionSchedulingFixture(paper).use { h ->
+                val first = h.addCity(1, paid = false)
+                val paused = h.setPaused(first, true)
+                val second = h.addCity(2, paid = false)
+                h.pulse()
+                h.payments shouldBe listOf(second)
+                h.validations shouldBe listOf(second)
+                h.city(first) shouldBe paused
+                h.setPaused(first, false)
+                h.pulse()
+                h.payments shouldBe listOf(second, first)
+                h.validations shouldBe listOf(second, first)
             }
         }
     }
@@ -255,7 +334,8 @@ private class ConstructionSchedulingFixture(private val paper: MockBukkitTestRun
                 construction = CivConstruction(UUID(303, number.toLong()), building.id, 1, if (terrain) 3 else 2, 0,
                     if (paid) ConstructionPhase.PLACING else ConstructionPhase.WAITING_MATERIALS, Stock(),
                     plannedBuilding = building, batches = CivConstructionBatches(if (terrain) 3 else 2, 16),
-                    materials = mapOf("STONE" to 2L), payment = CivConstructionPayment(reservedBatch = if (paid) 0 else null),
+                    materials = mapOf("STONE" to 2L), payment = if (paid) CivConstructionPayment(reservedBatch = 0)
+                        else CivConstructionPayment(awaiting = mapOf("STONE" to 1L)),
                     blocksRequired = if (terrain) 3 else 2, blocksPlaced = 0))
         }
         val order = requireNotNull(city.construction)
@@ -288,6 +368,7 @@ private class ConstructionSchedulingFixture(private val paper: MockBukkitTestRun
 
     private fun save(city: Settlement) = CompletableFuture.completedFuture(city.also { cities[it.id] = it })
     fun city(id: UUID): Settlement = cities.getValue(id)
+    fun setPaused(id: UUID, paused: Boolean): Settlement = CivsAutonomy.setPaused(city(id), paused).also { cities[id] = it }
     fun addQueuedSite(id: UUID): CivBuilding {
         val city = staffedQueueTestCity(city(id))
         val previous = requireNotNull(order(id).plannedBuilding)

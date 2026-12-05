@@ -18,7 +18,9 @@ internal data class CivSupplyCapturedStore(
 
 internal data class CivSupplyCaptureResult(val cityId: UUID, val stores: Map<UUID, CivSupplyCapturedStore>,
     /** Plain native holdings counted once per physical holder, never once per owning building. */
-    val plainStock: Map<String, Long>? = null, val startedAtMillis: Long? = null, val complete: Boolean = false, val coverageRevision: Long? = null)
+    val plainStock: Map<String, Long>? = null, val startedAtMillis: Long? = null, val complete: Boolean = false, val coverageRevision: Long? = null,
+    /** Overlap only: the same native bread is visible in each of these buildings' store totals. */
+    val sharedBread: Map<Set<UUID>, Long> = emptyMap())
 
 /** Detached slot values also detect native writers which do not emit inventory events. */
 internal data class CivSupplyCapturedSlot(val material: String?, val amount: Int, val plain: Boolean, val stackSize: Int)
@@ -86,7 +88,7 @@ internal class CivsSupplyCaptures(
 
         fun matches(city: Settlement): Boolean {
             if (world != city.worldId || owner != city.owner || center != city.center || radius != city.radius ||
-                buildings != city.buildings || registered != city.inventory?.containers.orEmpty() ||
+                !civsSameBuildingLayout(buildings, city.buildings) || registered != city.inventory?.containers.orEmpty() ||
                 mode != city.inventory?.mode || autonomous != (city.autonomy != null)) return false
             val upgrade = civsStorageUpgrade(city)
             return upgradeId == upgrade?.id && upgradingBuilding == upgrade?.buildingId
@@ -439,6 +441,9 @@ internal class CivsSupplyCapture(
     private val totals = keys.mapValues { Totals() }
     private val startedAtMillis = clock()
     private val plainStock = linkedMapOf<String, Long>()
+    private val sharedBread = if (city.autonomy == null && city.inventory?.mode == CivStorageMode.PHYSICAL &&
+        keys.values.any { it.type == BuildingType.BAKERY } && keys.values.any { it.type == BuildingType.TAVERN })
+        linkedMapOf<Set<UUID>, Long>() else null
     private val completeAtStart = coverage()
     private val plainRevisionAtStart = plainRevision()
     private var plainHoldersAvailable = true
@@ -464,6 +469,8 @@ internal class CivsSupplyCapture(
         if (containers.hasNext()) {
             val (position, entry) = containers.next()
             val captured = read(city, position, entry.first)
+            if (sharedBread != null && entry.second.size > 1)
+                captured?.stock?.get("BREAD")?.let { sharedBread.merge(entry.second.toSet(), it, Math::addExact) }
             if (position in plainPositions) {
                 if (captured == null) plainHoldersAvailable = false
                 captured?.stock?.forEach { (material, amount) -> plainStock.merge(material, amount, Math::addExact) }
@@ -492,7 +499,8 @@ internal class CivsSupplyCapture(
                 sum.contents.values.sumOf { it?.slots?.size ?: 0 }, sum.contents.size, sum.contents.values.count { it == null })
         }, plainStock.toMap().takeIf { keys.values.all { it.mode == CivStorageMode.PHYSICAL } },
             minOf(startedAtMillis, oldestReadAt(plainPositions) ?: startedAtMillis),
-            completeAtStart && plainHoldersAvailable && coverage() && plainRevisionAtStart == plainRevision(), plainRevisionAtStart)
+            completeAtStart && plainHoldersAvailable && coverage() && plainRevisionAtStart == plainRevision(), plainRevisionAtStart,
+            sharedBread.orEmpty())
             .also(publish)
         return true
     }

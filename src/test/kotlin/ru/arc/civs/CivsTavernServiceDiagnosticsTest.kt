@@ -61,7 +61,7 @@ class CivsTavernServiceDiagnosticsTest : FunSpec({
                     }, revision = h.city.revision + 1)
                     CompletableFuture.completedFuture(h.city)
                 }
-                h.owner.deliverTavernMeal = { cityId, proof ->
+                h.deliverTavernMeal = { cityId, proof ->
                     h.owner.validateTavernDelivery(cityId, proof)
                     if (raisedCounter) {
                         val servingNpc = h.owner.collisionActors().first { it.uniqueId == keeperId }
@@ -77,7 +77,7 @@ class CivsTavernServiceDiagnosticsTest : FunSpec({
                     served += proof.guestId
                     CompletableFuture.completedFuture(h.city)
                 }
-                h.owner.finishResidentMeal = { cityId, plan ->
+                h.finishResidentMeal = { cityId, plan ->
                     h.owner.validateResidentMeal(cityId, plan)
                     h.city = CivsResidentLife.finishMeal(h.city, plan)
                     eaten += plan.workerId

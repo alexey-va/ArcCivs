@@ -29,17 +29,19 @@ import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
 internal fun serviceScenario(empty: Boolean = false, maximumCities: Int = 500, worldName: String = "vanilla",
     allowedWorlds: Set<String> = setOf("vanilla"), storageFactory: ((org.bukkit.plugin.Plugin) -> CivsStorage)? = null,
     nativeGeometry: Boolean = false, serverFixture: ServerMock? = null, actualStore: CivsStore? = null,
+    serviceExecutor: Executor = Executor(Runnable::run),
     action: (ServiceScenario) -> Unit) =
     failOnUnsupportedMockBukkitOperation {
         val runtime = if (serverFixture == null) MockBukkitTestRuntime.open() else MockBukkitTestRuntime.open(serverFixture)
         runtime.use { paper ->
-            ServiceScenario(paper, empty, maximumCities, worldName, allowedWorlds, storageFactory, nativeGeometry, actualStore).use(action)
+            ServiceScenario(paper, empty, maximumCities, worldName, allowedWorlds, storageFactory, nativeGeometry, actualStore,
+                serviceExecutor).use(action)
         }
     }
 
 internal class ServiceScenario(val paper: MockBukkitTestRuntime, empty: Boolean, maximumCities: Int,
     worldName: String, allowedWorlds: Set<String>, storageFactory: ((org.bukkit.plugin.Plugin) -> CivsStorage)?,
-    nativeGeometry: Boolean, actualStore: CivsStore?) : AutoCloseable {
+    nativeGeometry: Boolean, actualStore: CivsStore?, serviceExecutor: Executor) : AutoCloseable {
     val plugin = paper.createSimplePlugin("CivsServiceTest")
     val world = if (nativeGeometry) CivsWorksiteWorldFixture(worldName).also(paper.server::addWorld) else paper.addSimpleWorld(worldName)
     val player = mockk<Player>(relaxed = true)
@@ -122,7 +124,7 @@ internal class ServiceScenario(val paper: MockBukkitTestRuntime, empty: Boolean,
             CompletableFuture<Settlement>().also { saves += firstArg<Settlement>() to it }
         }
         service = CivsService(plugin, tasks, CivsSettings(Path.of("/tmp/civs-unused"), allowedWorlds, 96,
-            maximumCities, 50_000, 4, 120, 48, 96), actualStore ?: store, blueprints, Executor(Runnable::run), worldAdapter, renderer, citizens,
+            maximumCities, 50_000, 4, 120, 48, 96), actualStore ?: store, blueprints, serviceExecutor, worldAdapter, renderer, citizens,
             backendTransfer = transfer, clock = { time }, boundaryRenderer = boundary,
             storageAdapter = storageFactory?.invoke(plugin) ?: CivsStorage(plugin, supplyClock = { time }) { emptyArray() },
             supplyExecutor = Executor(Runnable::run))

@@ -1,6 +1,7 @@
 package ru.arc.civs
 
 import org.bukkit.plugin.Plugin
+import ru.arc.civs.CivInventoryOperation.*
 import ru.arc.core.LifecycleTaskScope
 import ru.arc.core.whenCompleteSync
 import ru.arc.paper.chunk.PaperChunkKey
@@ -9,9 +10,6 @@ import java.util.concurrent.CompletableFuture
 import java.util.logging.Level
 
 private val STORAGE_BLOCK_IDS = CIVS_STORAGE_TYPES.mapTo(hashSetOf()) { it.lowercase() }
-
-private fun CivInventoryTransaction.hasNativeItemFence(): Boolean = collected != null || containerRelocation != null ||
-    cargoDropoff != null || cargoPickup != null || trade != null || mixedBufferPickup()
 
 /** Main-thread inventory state machine. New intents live in RAM; only pre-existing disk receipts use crash fences. */
 internal class CivsInventoryJournal(
@@ -83,7 +81,7 @@ internal class CivsInventoryJournal(
     /** An evacuation owns the city and its exact source before asynchronous native persistence starts. */
     fun submitCargoPickup(city: Settlement, tx: CivInventoryTransaction, local: Boolean = false,
         freshAdmission: () -> Unit = {}): CompletableFuture<Settlement> {
-        require((tx.cargoPickup != null || tx.mixedBufferPickup()) && tx.cityId == city.id)
+        require((tx.operation == CARGO_PICKUP || tx.mixedBufferPickup()) && tx.cityId == city.id)
         rejectIf(city.id in busy || city.id in unhealthy || cities[city.id] != city, "city-busy")
         busy += city.id
         return submitNative(city, tx, local, freshAdmission)
@@ -91,15 +89,18 @@ internal class CivsInventoryJournal(
 
     fun submitTrade(city: Settlement, tx: CivInventoryTransaction,
         freshAdmission: () -> Unit = {}): CompletableFuture<Settlement> {
-        require(tx.trade != null && tx.cityId == city.id)
+        require(tx.operation == TRADE && tx.cityId == city.id)
         rejectIf(city.id in busy || city.id in unhealthy || cities[city.id] != city, "city-busy")
         busy += city.id
-        return submitNative(city, tx, freshAdmission = freshAdmission)
+        return submitNative(city, tx) {
+            freshAdmission()
+            storage.invalidateSupplyPositions(city.worldId, tx.changes.mapTo(linkedSetOf(), CivInventorySlotChange::container))
+        }
     }
 
     fun submitRelocation(city: Settlement, tx: CivInventoryTransaction,
         freshAdmission: () -> Unit = {}): CompletableFuture<Settlement> {
-        require(tx.containerRelocation != null)
+        require(tx.operation == CONTAINER_RELOCATION)
         return submitNative(city, tx, freshAdmission = freshAdmission)
     }
 
@@ -154,58 +155,58 @@ internal class CivsInventoryJournal(
 
     /** No changed city or resident may inherit a prepared native transfer after an asynchronous wait. */
     private fun requireCollectedCity(tx: CivInventoryTransaction) {
-        tx.bufferPickup?.let { receipt ->
-            val current = cities[tx.cityId] ?: throw CivsRejection("no-city")
-            rejectIf(current != receipt.before(tx.after) && current != tx.after, "stale-delivery")
+        fun city() = cities[tx.cityId] ?: throw CivsRejection("no-city")
+        when (tx.operation) {
+            BUFFER_PICKUP -> {
+                val current = city()
+                rejectIf(current != requireNotNull(tx.bufferPickup).before(tx.after) && current != tx.after, "stale-delivery")
+            }
+            TRADE -> rejectIf(city() != tx.after.copy(revision = tx.beforeRevision), "stale-delivery")
+            CONTAINER_RELOCATION -> {
+                val current = city()
+                val relocation = requireNotNull(tx.containerRelocation)
+                rejectIf(current != relocation.before(tx.after) && !(relocation.buffer != null && current == tx.after), "stale-delivery")
+            }
+            CARGO_DROPOFF -> {
+                val worker = requireNotNull(tx.cargoDropoff).workerBefore
+                val before = tx.after.copy(workers = tx.after.workers.map { if (it.id == worker.id) worker else it },
+                    revision = tx.beforeRevision)
+                rejectIf(city() != before, "stale-delivery")
+            }
+            CARGO_PICKUP -> rejectIf(city() != requireNotNull(tx.cargoPickup).before(tx.after), "stale-delivery")
+            COLLECTED -> {
+                val current = city()
+                val transfer = requireNotNull(tx.collected)
+                val worker = current.workers.singleOrNull { it.id == transfer.workerId } ?: throw CivsRejection("stale-delivery")
+                val afterWorker = tx.after.workers.single { it.id == transfer.workerId }
+                rejectIf(current.revision != tx.beforeRevision || current.pendingDeletion != null ||
+                    transfer.food?.let { current.stock != it.stockBefore } == true ||
+                    CivsEquipment.slots(worker) != transfer.before ||
+                    worker.copy(items = afterWorker.items, inventory = afterWorker.inventory,
+                        hasCollectedItems = afterWorker.hasCollectedItems) != afterWorker ||
+                    current.copy(stock = if (transfer.food != null) tx.after.stock else current.stock,
+                        workers = current.workers.map { if (it.id == worker.id) afterWorker else it },
+                        revision = tx.after.revision) != tx.after, "stale-delivery")
+            }
+            STANDARD, PLAYER_DEBIT, RESIDENT_TRANSFER, RESURRECTION, FORESTRY, UPKEEP, AUTONOMOUS_VISUAL,
+            MINE, AUTO_SUPPLY, GATE_REFIT, WAREHOUSE_REFIT, MINE_OPENING, AUTHORED_VEGETATION -> Unit
         }
-        if (tx.trade != null) {
-            val current = cities[tx.cityId] ?: throw CivsRejection("no-city")
-            rejectIf(current != tx.after.copy(revision = tx.beforeRevision), "stale-delivery")
-        }
-        if (tx.containerRelocation != null) {
-            val current = cities[tx.cityId] ?: throw CivsRejection("no-city")
-            rejectIf(current != tx.containerRelocation.before(tx.after) &&
-                !(tx.containerRelocation.buffer != null && current == tx.after), "stale-delivery")
-        }
-        tx.cargoDropoff?.let { receipt ->
-            val current = cities[tx.cityId] ?: throw CivsRejection("no-city")
-            val before = tx.after.copy(workers = tx.after.workers.map {
-                if (it.id == receipt.workerBefore.id) receipt.workerBefore else it
-            }, revision = tx.beforeRevision)
-            rejectIf(current != before, "stale-delivery")
-        }
-        tx.cargoPickup?.let { receipt ->
-            val current = cities[tx.cityId] ?: throw CivsRejection("no-city")
-            rejectIf(current != receipt.before(tx.after), "stale-delivery")
-        }
-        val transfer = tx.collected ?: return
-        val current = cities[tx.cityId] ?: throw CivsRejection("no-city")
-        val worker = current.workers.singleOrNull { it.id == transfer.workerId } ?: throw CivsRejection("stale-delivery")
-        val afterWorker = tx.after.workers.single { it.id == transfer.workerId }
-        rejectIf(current.revision != tx.beforeRevision || current.pendingDeletion != null ||
-            transfer.food?.let { current.stock != it.stockBefore } == true ||
-            CivsEquipment.slots(worker) != transfer.before ||
-            worker.copy(items = afterWorker.items, inventory = afterWorker.inventory,
-                hasCollectedItems = afterWorker.hasCollectedItems) != afterWorker ||
-            current.copy(stock = if (transfer.food != null) tx.after.stock else current.stock,
-                workers = current.workers.map { if (it.id == worker.id) afterWorker else it },
-                revision = tx.after.revision) != tx.after, "stale-delivery")
     }
 
-    private fun requireFreshNative(tx: CivInventoryTransaction) {
-        require(tx.collected != null || tx.containerRelocation != null || tx.cargoPickup != null || tx.trade != null || tx.mixedBufferPickup())
+    private fun requireFreshNative(tx: CivInventoryTransaction, fence: CivNativeItemFence = requireNotNull(tx.nativeItemFence())) {
         requireCollectedCity(tx)
-        if (tx.collected != null) validateNativeCollected(tx)
-        else when (val state = when {
-            tx.trade != null -> storage.tradeNativeState(tx, expectedBefore = true)
-            tx.mixedBufferPickup() -> storage.bufferedPickupState(tx, true)
-            tx.cargoPickup != null -> storage.cargoPickupBeforeState(tx)
-            else -> storage.relocationBeforeState(tx)
+        when (val state = when (fence) {
+            CivNativeItemFence.COLLECTED -> return validateNativeCollected(tx)
+            CivNativeItemFence.TRADE -> storage.tradeNativeState(tx, expectedBefore = true)
+            CivNativeItemFence.BUFFER_PICKUP -> storage.bufferedPickupState(tx, true)
+            CivNativeItemFence.CARGO_PICKUP -> storage.cargoPickupBeforeState(tx)
+            CivNativeItemFence.RELOCATION -> storage.relocationBeforeState(tx)
+            CivNativeItemFence.CARGO_DROPOFF -> error("Cargo dropoff is admitted when its source is sealed")
         }) {
             CivInventoryApplyResult.Applied -> Unit
             is CivInventoryApplyResult.Retry -> throw CivsRejection("storage-unavailable", state.values)
             is CivInventoryApplyResult.Conflict -> throw CivsRejection("inventory-conflict", state.values)
-            null -> error("Unclassified container relocation")
+            null -> error("Unclassified native inventory fence: $fence")
         }
     }
 
@@ -269,8 +270,23 @@ internal class CivsInventoryJournal(
         return result
     }
 
+    /** These proofs must still match the exact accepted city even when its revision was already published. */
+    private fun recoveryVerifier(tx: CivInventoryTransaction): ((CivInventoryTransaction) -> CompletableFuture<Unit>)? =
+        when (tx.operation) {
+            BUFFER_PICKUP -> store::verifyConstructionReceipt
+            CONTAINER_RELOCATION -> if (tx.containerRelocation?.buffer != null) store::verifyConstructionReceipt else null
+            UPKEEP -> if (tx.upkeep?.work?.upkeep?.let {
+                    it.hall != null || it.preparedCentre || it.forkPartner != null || CivsGateSharedApproaches.repair(tx.after, it) != null
+                } == true) verifyHallCaptures else null
+            WAREHOUSE_REFIT -> verifyWarehouseCaptures
+            GATE_REFIT -> verifyGateCaptures
+            AUTHORED_VEGETATION -> verifyAuthoredVegetationSource
+            STANDARD, PLAYER_DEBIT, RESIDENT_TRANSFER, RESURRECTION, COLLECTED, FORESTRY, AUTONOMOUS_VISUAL,
+            MINE, AUTO_SUPPLY, CARGO_DROPOFF, CARGO_PICKUP, TRADE, MINE_OPENING -> null
+        }
+
     /** One immutable receipt covers native slots and the exact next city revision. */
-    private fun applyInventory(tx: CivInventoryTransaction, result: CompletableFuture<Settlement>?, gateVerified: Boolean = false) {
+    private fun applyInventory(tx: CivInventoryTransaction, result: CompletableFuture<Settlement>?, proofVerified: Boolean = false) {
         if (closed) { result?.completeExceptionally(CivsRejection("not-ready")); return }
         val local = tx.id in localReceipts
         val freshLocal = local && result != null
@@ -284,57 +300,28 @@ internal class CivsInventoryJournal(
             result?.completeExceptionally(error)
             updateHealth()
         }
-        if ((tx.containerRelocation?.buffer != null || tx.bufferPickup != null) && !gateVerified) {
-            store.verifyConstructionReceipt(tx).whenCompleteSync(tasks) { _, error ->
-                if (error != null) fail(error) else applyInventory(tx, result, gateVerified = true)
-            }
+        if (!proofVerified) recoveryVerifier(tx)?.let { verify ->
+            runCatching { verify(tx) }.getOrElse { CompletableFuture.failedFuture(it) }
+                .whenCompleteSync(tasks) { _, failure ->
+                    if (failure != null) fail(failure) else applyInventory(tx, result, proofVerified = true)
+                }
             return
         }
         if (tx.containerRelocation?.buffer != null || tx.bufferPickup != null) {
             val before = tx.containerRelocation?.before(tx.after) ?: requireNotNull(tx.bufferPickup).before(tx.after)
             if (cities[tx.cityId] != before && cities[tx.cityId] != tx.after) return fail(CivsRejection("stale-city"))
         }
-        if (tx.upkeep?.work?.upkeep?.let { it.hall != null || it.preparedCentre || it.forkPartner != null ||
-                CivsGateSharedApproaches.repair(tx.after, it) != null } == true && !gateVerified) {
-            runCatching { verifyHallCaptures(tx) }.getOrElse { CompletableFuture.failedFuture(it) }
-                .whenCompleteSync(tasks) { _, failure ->
-                    if (failure != null) fail(failure) else applyInventory(tx, result, gateVerified = true)
-                }
-            return
-        }
-        if (tx.warehouseRefit != null && !gateVerified) {
-            runCatching { verifyWarehouseCaptures(tx) }.getOrElse { CompletableFuture.failedFuture(it) }
-                .whenCompleteSync(tasks) { _, failure ->
-                    if (failure != null) fail(failure) else applyInventory(tx, result, gateVerified = true)
-                }
-            return
-        }
-        if (tx.gateRefit != null && !gateVerified) {
-            runCatching { verifyGateCaptures(tx) }.getOrElse { CompletableFuture.failedFuture(it) }
-                .whenCompleteSync(tasks) { _, failure ->
-                    if (failure != null) fail(failure) else applyInventory(tx, result, gateVerified = true)
-                }
-            return
-        }
-        if (tx.authoredVegetation != null && !gateVerified) {
-            runCatching { verifyAuthoredVegetationSource(tx) }.getOrElse { CompletableFuture.failedFuture(it) }
-                .whenCompleteSync(tasks) { _, failure ->
-                    if (failure != null) fail(failure) else applyInventory(tx, result, gateVerified = true)
-                }
-            return
-        }
         runCatching {
-            if (tx.collected != null || tx.containerRelocation != null || tx.cargoPickup != null || tx.trade != null || tx.mixedBufferPickup()) {
-                if (result != null) {
-                    if (tx.collected?.food != null) {
-                        val state = storage.collectedBeforeState(tx)
-                        if (state is CivInventoryApplyResult.Retry)
-                            return fail(CivsRejection(if (freshLocal) "storage-unavailable" else "inventory-recovery", state.values), retry = true)
-                    }
-                    // This invocation has not written any native endpoint yet; fresh absence is never our own debit.
-                    val failure = runCatching { requireFreshNative(tx) }.exceptionOrNull()
-                    if (failure != null) return abortUntouchedInventory(tx, result, failure)
+            val fence = tx.nativeItemFence()
+            if (result != null && fence != null && fence != CivNativeItemFence.CARGO_DROPOFF) {
+                if (tx.collected?.food != null) {
+                    val state = storage.collectedBeforeState(tx)
+                    if (state is CivInventoryApplyResult.Retry)
+                        return fail(CivsRejection(if (freshLocal) "storage-unavailable" else "inventory-recovery", state.values), retry = true)
                 }
+                // This invocation has not written any native endpoint yet; fresh absence is never our own debit.
+                val failure = runCatching { requireFreshNative(tx, fence) }.exceptionOrNull()
+                if (failure != null) return abortUntouchedInventory(tx, result, failure)
             }
             tx.resurrection?.let {
                 when (val state = storage.resurrectionDebitState(tx)) {
@@ -422,7 +409,7 @@ internal class CivsInventoryJournal(
                 // RAM mode performs the after-state check synchronously and never schedules native persistence.
                 storage.persistCollected(tx, durable = false)
                 commit()
-            } else if (!tx.hasNativeItemFence()) commit()
+            } else if (fence == null) commit()
             else persistCollectedReceipt(tx).whenCompleteSync(tasks) { _, persistenceFailure ->
                 if (persistenceFailure != null) fail(CivsRejection("inventory-recovery").also { it.initCause(persistenceFailure) },
                     retry = isNativePersistenceRetry(persistenceFailure))
@@ -454,7 +441,7 @@ internal class CivsInventoryJournal(
         generateSequence(failure) { it.cause }.take(8).any { it is CivsNativePersistenceRetry }
 
     private fun deferNativeRecovery(tx: CivInventoryTransaction) {
-        if (tx.hasNativeItemFence() || tx.id in localReceipts) inventoryRetryAt[tx.id] = now() + 5_000
+        if (tx.nativeItemFence() != null || tx.id in localReceipts) inventoryRetryAt[tx.id] = now() + 5_000
     }
 
     /** Untouched native endpoints can cancel safely; uncertain journal deletion retains the recovery lock. */
@@ -536,24 +523,23 @@ internal class CivsInventoryJournal(
             storage.lock(tx)
             if (city.revision == tx.beforeRevision) applyInventory(tx, null)
             else if (city.revision >= tx.after.revision && (city.revision != tx.after.revision || city == tx.after)) {
-                if (tx.gateRefit != null || tx.warehouseRefit != null || tx.authoredVegetation != null ||
-                    tx.upkeep?.work?.upkeep?.let { it.hall != null || it.preparedCentre || it.forkPartner != null ||
-                        CivsGateSharedApproaches.repair(tx.after, it) != null } == true ||
-                    tx.containerRelocation?.buffer != null || tx.bufferPickup != null) {
+                if (recoveryVerifier(tx) != null) {
                     rejectIf(city != tx.after, "stale-city")
                     applyInventory(tx, null)
                     return@runCatching
                 }
-                if (city.revision == tx.after.revision || tx.trade != null || tx.residentTransfer != null || tx.resurrection != null || tx.collected != null ||
-                    tx.containerRelocation != null || tx.cargoDropoff != null || tx.cargoPickup != null) when (val applied = storage.reconcile(tx, persistPlayer = tx.id !in activeRamReceipts)) {
-                    is CivInventoryApplyResult.Retry -> {
-                        deferNativeRecovery(tx)
-                        busy -= city.id; unhealthy += city.id; return@runCatching
+                val fence = tx.nativeItemFence()
+                if (city.revision == tx.after.revision || fence != null || tx.operation == RESIDENT_TRANSFER || tx.operation == RESURRECTION) {
+                    when (val applied = storage.reconcile(tx, persistPlayer = tx.id !in activeRamReceipts)) {
+                        is CivInventoryApplyResult.Retry -> {
+                            deferNativeRecovery(tx)
+                            busy -= city.id; unhealthy += city.id; return@runCatching
+                        }
+                        is CivInventoryApplyResult.Conflict -> throw CivsRejection("inventory-conflict", applied.values)
+                        CivInventoryApplyResult.Applied -> Unit
                     }
-                    is CivInventoryApplyResult.Conflict -> throw CivsRejection("inventory-conflict", applied.values)
-                    CivInventoryApplyResult.Applied -> Unit
                 }
-                if (tx.collected == null && tx.containerRelocation == null && tx.cargoDropoff == null && tx.cargoPickup == null && tx.trade == null) {
+                if (fence == null) {
                     requestResurrectionAdmission(tx)
                     finishInventory(tx, null)
                 } else persistCollectedReceipt(tx).whenCompleteSync(tasks) { _, failure ->
@@ -598,8 +584,8 @@ internal class CivsInventoryJournal(
                     val (receipts, consumed) = requireNotNull(loaded)
                     // Only the typed, validated no-value scenery format is retired. Native blocks and the
                     // saved city remain authoritative; neither old after-state nor its cursor is replayed.
-                    val cosmetic = receipts.filter { it.autonomousVisual != null }.onEach { it.validated() }
-                    val retained = receipts.filter { it.autonomousVisual == null }
+                    val (cosmetic, retained) = receipts.partition { it.operation == AUTONOMOUS_VISUAL }
+                    cosmetic.forEach { it.validated() }
                     require(retained.map { it.cityId }.distinct().size == retained.size) { "Multiple inventory receipts for one city" }
                     fun completeBootstrap() {
                         inventoryRecovery.values.forEach { storage.unlock(it.id) }

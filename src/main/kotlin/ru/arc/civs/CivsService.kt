@@ -130,11 +130,15 @@ class CivsService(
     private val testingPermissions = CivsChunkPermissions(plugin, clock, CIVS_TESTING_PERMISSION)
     private val controlInstallations = CivsControlInstallations(plugin, world, storage, chunkLoading, { cities },
         busy, unhealthy, ::ready) { id, transform -> mutate(id, transform = transform) }
-    private val citizens = (citizenRuntime ?: CivsCitizens(plugin, ::residentSettlements,
+    private val citizens: CivsCitizens = (citizenRuntime ?: CivsCitizens(plugin, ::residentSettlements,
         ::deliver, { player, cityId, workerId ->
             if (cities[cityId]?.autonomy != null && player.hasPermission("arccivs.admin")) ui.openWorker(player, cityId, workerId)
             else if (city(player)?.id == cityId) ui.openWorker(player, cityId, workerId)
-        }, settings.maximumNpcs, settings.viewerRange, hurt = ::hurtResident,
+        }, finishResidentMeal = { cityId, meal -> residentLife.finishMeal(cityId, meal) },
+        deliverTavernMeal = ::deliverTavernMeal,
+        finishResidentLesson = { cityId, proof -> residentLife.finishLesson(cityId, proof) },
+        finishResidentRest = { cityId, workerId, minute -> residentLife.finishRest(cityId, workerId, minute) },
+        maxActive = settings.maximumNpcs, viewerRange = settings.viewerRange, hurt = ::hurtResident,
         surfaceSpeed = footTraffic, workPlan = { city, worker -> roadMaintenance.plan(city, worker) ?: worksites.plan(city, worker) },
         workIdleReason = worksites::idleReason, courierPlan = ::courierPlan, pickupCargo = ::pickupCargo, dropoffCargo = ::dropoffCargo,
         doorBlocked = { worldId, point -> !ready() || storage.isWorldLocked(worldId, point) },
@@ -431,10 +435,6 @@ class CivsService(
         worksites.deliveringWorldWork = citizens::deliveringWorldWork
         citizens.residentLifeEnabled = true
         citizens.returnResidentOutputs = { cityId, workerId, buildingId -> residentSupplies.returnResidentOutputs(cityId, workerId, buildingId) }
-        citizens.finishResidentMeal = residentLife::finishMeal
-        citizens.deliverTavernMeal = { cityId, delivery -> residentSupplies.deliverTavernMeal(cityId, delivery) }
-        citizens.finishResidentRest = residentLife::finishRest
-        citizens.finishResidentLesson = residentLife::finishLesson
         citizens.worksiteTerrainChanged = { worldId, point ->
             worksites.changed(worldId, point)
             autonomousDevelopment.terrainChanged(worldId, point)
@@ -1056,10 +1056,15 @@ class CivsService(
         val result = tracked<Settlement>()
         (if (buffered) store.stage(next) else store.save(next)).whenCompleteSync(tasks) { saved, failure ->
             if (failure == null) {
-                publish(requireNotNull(saved)).whenCompleteSync(tasks) { _, publishFailure ->
+                val accepted = requireNotNull(saved)
+                publish(accepted).whenCompleteSync(tasks) { _, publishFailure ->
                     busy -= cityId
-                    if (publishFailure == null) result.complete(saved)
-                    else { unhealthy += cityId; result.completeExceptionally(publishFailure) }
+                    if (publishFailure == null) result.complete(accepted)
+                    else {
+                        unhealthy += cityId
+                        log("publish accepted settlement $cityId revision ${accepted.revision}", publishFailure, cityId)
+                        result.completeExceptionally(publishFailure)
+                    }
                     updateHealth()
                 }
             } else {
@@ -1078,7 +1083,6 @@ class CivsService(
     }
 
     private var cityFlush: CompletableFuture<Unit>? = null
-    private var persistenceDrain: CompletableFuture<Unit> = CompletableFuture.completedFuture(Unit)
 
     private fun flushCities() {
         if (!ready() || cityFlush?.isDone == false) return
@@ -1183,10 +1187,16 @@ class CivsService(
     /** Publish geometry together with its prepared protection index; concurrent cities retry a stale candidate. */
     internal fun publish(city: Settlement): CompletableFuture<Unit> = publish(city.id, city)
 
-    internal fun publish(cityId: UUID, city: Settlement?): CompletableFuture<Unit> {
+    internal fun publish(cityId: UUID, city: Settlement?): CompletableFuture<Unit> = try {
+        publishCity(cityId, city)
+    } catch (failure: Exception) {
+        CompletableFuture.failedFuture(failure)
+    }
+
+    private fun publishCity(cityId: UUID, city: Settlement?): CompletableFuture<Unit> {
         if (closed || loading) return CompletableFuture.failedFuture(CivsRejection("not-ready"))
         val previous = cities[cityId]
-        if (city != null && previous != null && previous.buildings == city.buildings && previous.sameConstructionFootprints(city) && previous.members == city.members &&
+        if (city != null && previous != null && civsSameBuildingLayout(previous.buildings, city.buildings) && previous.sameConstructionFootprints(city) && previous.members == city.members &&
             previous.inventory?.containers == city.inventory?.containers && previous.pendingControls == city.pendingControls && previous.pendingDeletion == city.pendingDeletion &&
             previous.owner == city.owner && previous.worldId == city.worldId && cityPlans.initialMinesUnchanged(previous, city)) {
             cities[city.id] = city
@@ -1198,12 +1208,12 @@ class CivsService(
         }
         val expected = geometryGeneration
         val snapshot = cities.values.filter { it.id != cityId } + listOfNotNull(city)
-        val result = tracked<Unit>()
         val refreshInitialMines = city != null && !cityPlans.initialMinesUnchanged(previous, city)
         val initialMines = if (refreshInitialMines) cityPlans.prepareInitialMines(requireNotNull(city))
             else CompletableFuture.completedFuture<List<CivsCityPlans.InitialMineProof>>(emptyList())
-        CompletableFuture.supplyAsync({ CivsProtection.prepare(snapshot) }, executor)
-            .thenCombine(initialMines) { prepared, proofs -> prepared to proofs }.whenCompleteSync(tasks) { candidate, failure ->
+        val protectionIndex = CompletableFuture.supplyAsync({ CivsProtection.prepare(snapshot) }, executor)
+        val result = tracked<Unit>()
+        protectionIndex.thenCombine(initialMines) { prepared, proofs -> prepared to proofs }.whenCompleteSync(tasks) { candidate, failure ->
             if (closed || loading) result.completeExceptionally(CivsRejection("not-ready"))
             else if (failure != null) result.completeExceptionally(failure)
             else if (geometryGeneration != expected) publish(cityId, city).whenComplete { _, retryFailure ->
@@ -1469,9 +1479,6 @@ class CivsService(
         if (closed) return
         closed = true
         initialized = false
-        persistenceDrain = store.flush().whenComplete { _, failure ->
-            if (failure != null) log("flush settlements during shutdown", failure)
-        }
         villageSites.close()
         layoutDebug.close()
         planBoardSnapshots.close()
@@ -1514,7 +1521,7 @@ class CivsService(
     }
 
     fun drained(): CompletableFuture<Void> = CompletableFuture.allOf(renderer.drained(), boundary.drained(), citizenDrain,
-        supply.drained(), layoutDebug.drained(), planBoardDrain, planBoardSnapshots.drained(), controlRelocations.drained(), persistenceDrain)
+        supply.drained(), layoutDebug.drained(), planBoardDrain, planBoardSnapshots.drained(), controlRelocations.drained())
 
     internal fun reserveCity(cityId: UUID) { busy += cityId }
     internal fun releaseCity(cityId: UUID) { busy -= cityId }

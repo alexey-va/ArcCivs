@@ -9,6 +9,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.block.Barrel
@@ -20,6 +21,7 @@ import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
 import java.nio.file.Files
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.Executor
 
 class CivsMineReceiptSelfConsistencyTest : FunSpec({
@@ -88,42 +90,17 @@ class CivsMineReceiptSelfConsistencyTest : FunSpec({
                             CivsMinePlan.localPoint(mine, cell.position) shouldBe CivPosition(8, -11, -11)
                             cell.before shouldBe "minecraft:stone"
                             cell.after shouldBe "minecraft:air"
-                            val beforeItems = worker.items?.toList()
                             if (authoredWallDependency) {
                                 work.miningOrdinal shouldBe 771
                                 work.miningExcavation shouldBe state.excavation
                                 geometry.cutOrdinals.getValue(shell).filter { geometry.section(it) == "2/shaft/landing" } shouldBe listOf(834)
                                 geometry.cutOrdinals.getValue(shell.copy(y = shell.y - 1))
                                     .filter { geometry.section(it) == "2/shaft/landing" } shouldBe listOf(835)
-                                // The selector must not send the actor to a task its own unchanged native guard refuses.
-                                runtime.validate(city, work)
-                                if (shellDrift != null) {
-                                    // A refusal invalidates the scan. Each drift has its own fresh runtime;
-                                    // never reuse that refused task or count a missing scan as guard coverage.
-                                    put(shell, shellDrift)
-                                    val failure = shouldThrow<CivsRejection> { runtime.validate(city, work) }
-                                    failure.reason shouldBe "stale-worksite"
-                                    val source = requireNotNull(CivsDiagnostics.rejectionSource(failure))
-                                    source.startsWith("CivsMineWorksite.kt:") shouldBe true
-                                    source.endsWith(":validateLandingClearanceFrontier") shouldBe true
-                                }
                             }
-                            if (diagnosticRefusal) {
-                                work.miningExcavation shouldBe state.excavation
-                                val failure = shouldThrow<CivsRejection> { runtime.validate(city, work) }
-                                failure.reason shouldBe "stale-worksite"
-                                failure.values shouldBe mapOf("frontier" to "landing",
-                                    "exposed" to "9,-11,-8", "block" to "10,-11,-8", "want" to "COBBLESTONE",
-                                    "dep" to "false", "air" to "true", "liq" to "false", "occ" to "false", "grav" to "false",
-                                    "ord" to requireNotNull(work.miningOrdinal).toString(), "clear" to "-")
-                                (failure.values.toString().length <= 240) shouldBe true
-                                val source = requireNotNull(CivsDiagnostics.rejectionSource(failure))
-                                source.startsWith("CivsMineWorksite.kt:") shouldBe true
-                                source.endsWith(":validateLandingClearanceFrontier") shouldBe true
-                            } else if (shellDrift == null) {
-                                // The original sound native fixture still admits its selected receipt.
-                                runtime.validate(city, work)
-                            }
+                            if (diagnosticRefusal) work.miningExcavation shouldBe state.excavation
+                            else runtime.validate(city, work)
+                            if (diagnosticRefusal || shellDrift != null)
+                                landingDependencyReceipts(paper, plugin, tasks, world, city, mine, geometry, shell, work, shellDrift)
                             world.getBlockAt(cell.position.x, cell.position.y, cell.position.z).blockData.asString shouldBe cell.before
                             cave.forEach { local ->
                                 val p = CivsWorksiteLayouts.point(mine, local)
@@ -135,10 +112,6 @@ class CivsMineReceiptSelfConsistencyTest : FunSpec({
                                 val p = CivsWorksiteLayouts.point(mine, CivPosition(xyz[0], xyz[1], xyz[2]))
                                 world.getBlockAt(p.x, p.y, p.z).blockData.asString shouldBe data
                             }
-                            // Items retain their exact equipment data, including tool wear.
-                            city.workers.single().items shouldBe beforeItems
-                            city.workers.single().completedCycles shouldBe 73L
-                            city.minePlans?.get(mine.id.toString()) shouldBe state
                             if (authoredWallDependency && shellDrift == null)
                                 landingDependencyReceipts(paper, plugin, tasks, world, city, mine, geometry, shell)
                         }
@@ -171,7 +144,8 @@ class CivsMineReceiptSelfConsistencyTest : FunSpec({
 
 /** Internal service receipt boundary, not an NPC-arrival test. No future work or mining receipt is fabricated. */
 private fun landingDependencyReceipts(paper: MockBukkitTestRuntime, plugin: Plugin, tasks: LifecycleTaskScope,
-    world: CivsWorksiteWorldFixture, initial: Settlement, mine: CivBuilding, plan: CivsMinePlan, wall: CivPosition) {
+    world: CivsWorksiteWorldFixture, initial: Settlement, mine: CivBuilding, plan: CivsMinePlan, wall: CivPosition,
+    rejectedWork: CivWorldWork? = null, shellDrift: String? = null) {
     val directory = Files.createTempDirectory("mine-landing-dependency-")
     val direct = Executor(Runnable::run)
     var service: CivsService? = null
@@ -201,7 +175,8 @@ private fun landingDependencyReceipts(paper: MockBukkitTestRuntime, plugin: Plug
             // The local support batch leaves the city's real cobblestone reserve unfilled.
             val miner = initial.workers.single()
             val support = CivsEquipment.plainCount(miner, "COBBLESTONE").toLong() - 4
-            val ready = initial.copy(workers = listOf(CivsEquipment.consumeInputs(miner, mapOf("COBBLESTONE" to support))))
+            val ready = if (rejectedWork != null) initial else initial.copy(
+                workers = listOf(CivsEquipment.consumeInputs(miner, mapOf("COBBLESTONE" to support))))
             store.save(ready).join() shouldBe ready
             var at = 1_000_000L
             val storage = CivsStorage(plugin, supplyClock = { at }) { chunk ->
@@ -211,6 +186,7 @@ private fun landingDependencyReceipts(paper: MockBukkitTestRuntime, plugin: Plug
             val access = CivsWorld(plugin, tasks) { service?.settlements() ?: listOf(initial) }
             val citizens = mockk<CivsCitizens>(relaxed = true)
             every { citizens.closeAsync() } returns CompletableFuture.completedFuture(null)
+            every { citizens.pendingStockDelivery(any(), any()) } returns null
             val renderer = mockk<CivsPreviewRenderer>(relaxed = true)
             every { renderer.drained() } returns CompletableFuture.completedFuture(null)
             val boundary = mockk<CivsBoundaryRenderer>(relaxed = true)
@@ -257,9 +233,8 @@ private fun landingDependencyReceipts(paper: MockBukkitTestRuntime, plugin: Plug
                 }
                 error("no valid landing dependency work: ${progressClue()} ${runtime.debug(setOf(initial.workers.single().id))}")
             }
-            fun native(local: CivPosition): String = CivsWorksiteLayouts.point(mine, local).let { point ->
-                world.getBlockAt(point.x, point.y, point.z).blockData.asString
-            }
+            fun blockAt(point: CivPosition) = world.getBlockAt(point.x, point.y, point.z)
+            fun native(local: CivPosition): String = blockAt(CivsWorksiteLayouts.point(mine, local)).blockData.asString
             fun pendingLandingClue(): String {
                 val state = proof()
                 val count = plan.sectionCount("2/shaft/landing", state.nextStep, state.sectionSteps.orEmpty())
@@ -273,6 +248,44 @@ private fun landingDependencyReceipts(paper: MockBukkitTestRuntime, plugin: Plug
                     "native=${neighbours.associateWith(::native)}"
             }
             storage.buildingAvailable(current(), mine.id) shouldBe initialSupply
+            if (rejectedWork != null) {
+                val work = nextWork()
+                work.miningOrdinal shouldBe rejectedWork.miningOrdinal
+                work.miningExcavation shouldBe rejectedWork.miningExcavation
+                work.changes shouldBe rejectedWork.changes
+                val before = current()
+                val worker = before.workers.single()
+                val shell = blockAt(CivsWorksiteLayouts.point(mine, wall))
+                shell.blockData.asString shouldBe "minecraft:air"
+                if (shellDrift != null) {
+                    runtime.validate(before, work)
+                    shell.blockData = Bukkit.createBlockData(shellDrift)
+                }
+                val token = CitizenToken(worker.assignment, worker.completedCycles, worker.nextDeliveryAt, null)
+                withClue("landing ordinal=${work.miningOrdinal} shell=$wall data=${shell.blockData.asString}") {
+                    runtime.plan(before, worker) shouldBe work
+                    val failure = shouldThrow<CompletionException> {
+                        await(deliverServiceWorker(authority, before.id, token, worker.id, at + 5_000))
+                    }
+                    verify(atLeast = 1) { citizens.requireWorldWorkArrival(before.id, worker.id, work) }
+                    val rejection = requireNotNull(CivsDiagnostics.rejection(failure)) { failure.toString() }
+                    rejection.reason shouldBe "stale-worksite"
+                    if (shellDrift == null) {
+                        rejection.values shouldBe mapOf("frontier" to "landing",
+                            "exposed" to "9,-11,-8", "block" to "10,-11,-8", "want" to "COBBLESTONE",
+                            "dep" to "false", "air" to "true", "liq" to "false", "occ" to "false", "grav" to "false",
+                            "ord" to work.miningOrdinal.toString(), "clear" to "-")
+                        (rejection.values.toString().length <= 240) shouldBe true
+                    }
+                    current() shouldBe before
+                    store.load().join().single() shouldBe before
+                    store.loadInventoryTransactions().join() shouldBe emptyList()
+                    storage.buildingAvailable(current(), mine.id) shouldBe initialSupply
+                    shell.blockData.asString shouldBe (shellDrift ?: "minecraft:air")
+                    work.changes.forEach { blockAt(it.position).blockData.asString shouldBe it.before }
+                }
+                return@use
+            }
             val originalCycles = current().workers.single().completedCycles
             val supplyDebits = mutableMapOf<String, Long>()
             var supplyReceipts = 0

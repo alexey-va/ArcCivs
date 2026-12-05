@@ -22,10 +22,7 @@ class CivsCourierReplanHintTest : FunSpec({
             val sourceBin = (h.world.getBlockAt(sourceControl.x, sourceControl.y, sourceControl.z).state as Barrel).inventory
             val depotBin = (h.world.getBlockAt(depotControl.x, depotControl.y, depotControl.z).state as Barrel).inventory
             sourceBin.setItem(0, ItemStack(Material.WHEAT, 17))
-            val offered = requireNotNull(CivsLogistics.plan(h.city, h.city.workers.last()) {
-                if (it == source.id) mapOf("WHEAT" to 17L) else emptyMap()
-            })
-            offered.cargo.amount shouldBe 17L
+            val offered = offeredCourierCollection(h.city, h.city.workers.last(), source, "WHEAT", 17L)
             var offersEnabled = false
             h.courierProvider = { _, worker -> if (worker.id != courierId || !offersEnabled) null else
                 worker.cargo?.let { offered.copy(cargo = it, carrying = true) } ?: offered }

@@ -58,13 +58,19 @@ internal class CivsNativePersistence(
         check(Bukkit.isPrimaryThread())
         check(!closed)
         val transfer = transaction.collected
-        val containerChanges = if (transaction.containerRelocation != null) transaction.containerRelocation.containers.flatMap { holder ->
-            (0 until STORAGE_SLOTS).map { slot -> CivNativeContainerChange(holder.position, holder.type, slot, holder.before[slot], holder.after[slot]) }
-        } else if (transaction.cargoDropoff != null || transaction.cargoPickup != null || transaction.trade != null || transaction.mixedBufferPickup()) transaction.changes.map { change ->
-            CivNativeContainerChange(change.container, change.containerType, change.slot,
-                change.before?.let { CivResidentItem(it.material, it.amount) },
-                change.after?.let { CivResidentItem(it.material, it.amount) })
-        } else transfer?.containers.orEmpty()
+        val containerChanges = when (transaction.nativeItemFence()) {
+            CivNativeItemFence.RELOCATION -> requireNotNull(transaction.containerRelocation).containers.flatMap { holder ->
+                (0 until STORAGE_SLOTS).map { slot -> CivNativeContainerChange(holder.position, holder.type, slot, holder.before[slot], holder.after[slot]) }
+            }
+            CivNativeItemFence.CARGO_DROPOFF, CivNativeItemFence.CARGO_PICKUP,
+            CivNativeItemFence.TRADE, CivNativeItemFence.BUFFER_PICKUP -> transaction.changes.map { change ->
+                CivNativeContainerChange(change.container, change.containerType, change.slot,
+                    change.before?.let { CivResidentItem(it.material, it.amount) },
+                    change.after?.let { CivResidentItem(it.material, it.amount) })
+            }
+            CivNativeItemFence.COLLECTED -> requireNotNull(transfer).containers
+            null -> return CompletableFuture.completedFuture(Unit)
+        }
         if (transfer == null && containerChanges.isEmpty()) return CompletableFuture.completedFuture(Unit)
         // No partial Item tail may migrate to an unjournalled chunk while this asynchronous fence runs.
         require(transfer?.ground.orEmpty().all { it.after == null }) { "Partial ground receipts cannot use this persistence adapter" }

@@ -168,14 +168,6 @@ class CivsWorld(
         return result
     }
 
-    internal fun autonomousSurface(city: Settlement, envelope: CivBuilding): CompletableFuture<Int> = admit {
-        AutonomousSurface(this, city, envelope)
-    }
-
-    internal fun validateAutonomousSite(city: Settlement, envelope: CivBuilding): CompletableFuture<Unit> = admit {
-        AutonomousTerrain(this, city, envelope)
-    }
-
     internal fun autonomousRoute(city: Settlement, envelope: CivBuilding, from: CivPosition,
         executor: Executor, terrain: CivTerraformPlan? = null,
         previous: CivBuilding? = null): CompletableFuture<Unit> =

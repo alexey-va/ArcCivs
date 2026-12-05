@@ -196,7 +196,7 @@ class CivsResidentsRuntimeTest : FunSpec({
                 val npc = prepareCarriedMealAtTavern(h)
                 val mealAt = npc.location
                 var meals = 0
-                h.owner.finishResidentMeal = { cityId, plan ->
+                h.finishResidentMeal = { cityId, plan ->
                     h.owner.validateResidentMeal(cityId, plan)
                     npc.isSeated shouldBe false
                     h.usingMainHand shouldBe true
@@ -258,7 +258,7 @@ class CivsResidentsRuntimeTest : FunSpec({
                 val npc = prepareCarriedMealAtTavern(h, guard = interruption == "night-guard")
                 val pending = CompletableFuture<Settlement>()
                 var proof: CivResidentMeal? = null
-                h.owner.finishResidentMeal = { cityId, plan ->
+                h.finishResidentMeal = { cityId, plan ->
                     h.owner.validateResidentMeal(cityId, plan)
                     proof = plan
                     pending
@@ -325,7 +325,7 @@ class CivsResidentsRuntimeTest : FunSpec({
             })
             h.owner.residentLifeEnabled = true
             var meals = 0
-            h.owner.finishResidentMeal = { id, plan ->
+            h.finishResidentMeal = { id, plan ->
                 h.owner.validateResidentMeal(id, plan)
                 h.observedWork() shouldBe partial
                 h.city = CivsResidentLife.finishMeal(h.city, plan)
@@ -363,7 +363,7 @@ class CivsResidentsRuntimeTest : FunSpec({
                     CivWorker(childId, "Child", null, homeId = hall.id, childMinutes = 6,
                         parentIds = setOf(h.workerId, UUID.randomUUID()), life = CivResidentLife(awakeMinutes = 6))))
             var lessons = 0
-            h.owner.finishResidentLesson = { id, proof ->
+            h.finishResidentLesson = { id, proof ->
                 h.owner.validateResidentLesson(id, proof)
                 h.city = CivsResidentLife.finishLesson(h.city, proof)
                 lessons++
@@ -436,7 +436,7 @@ class CivsResidentsRuntimeTest : FunSpec({
                 workers = h.city.workers.map { it.copy(hunger = 14, life = CivResidentLife(awakeMinutes = 6),
                     inventory = mapOf("BREAD" to 2L)) })
             var meals = 0
-            h.owner.finishResidentMeal = { cityId, plan ->
+            h.finishResidentMeal = { cityId, plan ->
                 h.owner.validateResidentMeal(cityId, plan)
                 h.city = CivsResidentLife.finishMeal(h.city, plan)
                 meals++
@@ -479,7 +479,7 @@ class CivsResidentsRuntimeTest : FunSpec({
             val stock = h.city.stock
             val teleports = h.teleports
             var meals = 0
-            h.owner.finishResidentMeal = { cityId, plan ->
+            h.finishResidentMeal = { cityId, plan ->
                 h.owner.validateResidentMeal(cityId, plan)
                 npc.location.toVector() shouldBe at.toVector()
                 h.city = CivsResidentLife.finishMeal(h.city, plan)
@@ -518,7 +518,7 @@ class CivsResidentsRuntimeTest : FunSpec({
                 inventory = mapOf("BREAD" to 2L), life = CivResidentLife(awakeMinutes = 6)) })
             val pending = CompletableFuture<Settlement>()
             var proof: CivResidentMeal? = null
-            h.owner.finishResidentMeal = { cityId, plan ->
+            h.finishResidentMeal = { cityId, plan ->
                 h.owner.validateResidentMeal(cityId, plan)
                 proof = plan
                 pending
@@ -548,9 +548,7 @@ class CivsResidentsRuntimeTest : FunSpec({
             h.city = h.city.copy(workers = h.city.workers.map { it.copy(items = null) })
             h.idleReason = "searching-work"
             h.owner.pulse(2_000)
-            val accepted = requireNotNull(CivsLogistics.plan(h.city, h.city.workers.last()) {
-                if (it == farm.id) mapOf("WHEAT" to 32L) else emptyMap()
-            })
+            val accepted = offeredCourierCollection(h.city, h.city.workers.last(), farm, "WHEAT", 32L)
             h.courierProvider = { _, worker -> accepted.takeIf { worker.id == courierId } }
             val courier = h.owner.collisionActors().single { it.uniqueId == courierId }
             courier.teleport(Location(h.world, 14.5, 64.0, .5))
@@ -1038,7 +1036,12 @@ class CivsResidentsRuntimeTest : FunSpec({
                         residents = CivsCitizens(plugin, { listOf(city) }, { cityId, workerId, _, _, _, _, at ->
                             cityId shouldBe city.id
                             CompletableFuture<Settlement>().also { queued += Triple(workerId, at, it) }
-                        }, { _, _, _ -> }, workPlan = runtime::plan, workIdleReason = runtime::idleReason, packetOwner = packets)
+                        }, { _, _, _ -> },
+                            finishResidentMeal = { _, _ -> throw AssertionError("Unexpected resident meal") },
+                            deliverTavernMeal = { _, _ -> throw AssertionError("Unexpected tavern delivery") },
+                            finishResidentLesson = { _, _ -> throw AssertionError("Unexpected resident lesson") },
+                            finishResidentRest = { _, _, _ -> throw AssertionError("Unexpected resident rest") },
+                            workPlan = runtime::plan, workIdleReason = runtime::idleReason, packetOwner = packets)
                         fun placeAtWork(worker: CivWorker) {
                             val work = requireNotNull(runtime.plan(city, worker))
                             actors.getValue(worker.id).teleport(work.standing.let { Location(world, it.x + .5, it.y.toDouble(), it.z + .5) })
@@ -4273,9 +4276,7 @@ class CivsResidentsRuntimeTest : FunSpec({
             val producer = h.owner.collisionActors().single()
             producer.teleport(Location(h.world, 30.5, 64.0, .5))
             h.owner.pulse(2_000)
-            val accepted = requireNotNull(CivsLogistics.plan(h.city, h.city.workers.last()) {
-                if (it == farm.id) mapOf("WHEAT" to 32L) else emptyMap()
-            })
+            val accepted = offeredCourierCollection(h.city, h.city.workers.last(), farm, "WHEAT", 32L)
             h.courierProvider = { _, worker -> accepted.takeIf { worker.id == courierId } }
             h.holdNavigation = true
             val courier = h.owner.collisionActors().single { it.uniqueId == courierId }
@@ -4304,9 +4305,7 @@ class CivsResidentsRuntimeTest : FunSpec({
             h.city = h.city.copy(workers = h.city.workers.map { it.copy(items = null) })
             h.idleReason = "searching-work"
             h.owner.pulse(2_000)
-            val accepted = requireNotNull(CivsLogistics.plan(h.city, h.city.workers.last()) {
-                if (it == farm.id) mapOf("WHEAT" to 32L) else emptyMap()
-            })
+            val accepted = offeredCourierCollection(h.city, h.city.workers.last(), farm, "WHEAT", 32L)
             h.courierProvider = { _, worker -> accepted.takeIf { worker.id == courierId } }
             h.onPickup = { cityId, workerId, _ -> h.owner.requireStorageArrival(cityId, workerId, farm.id) }
             h.owner.pulse(3_000)
@@ -5468,6 +5467,15 @@ internal fun residentRuntime(useOwnedNavigationExecutor: Boolean = false, worker
     }
 }
 
+/** An already assigned collection for tests starting at the courier's movement or pickup. */
+internal fun offeredCourierCollection(city: Settlement, worker: CivWorker, source: CivBuilding,
+    material: String, amount: Long): CivCourierPlan {
+    val warehouse = requireNotNull(worker.assignment?.let(city::building))
+    val shipment = CivsLogistics.shipmentId(city.id, worker.id, worker.completedCycles, source.id, warehouse.id, material)
+    val cargo = CivCargo(shipment, warehouse.id, source.id, warehouse.id, source.entrance, material, amount)
+    return CivCourierPlan(cargo, warehouse.id, warehouse.entrance, carrying = false)
+}
+
 internal class ResidentRuntime(val paper: MockBukkitTestRuntime, private val useOwnedNavigationExecutor: Boolean,
     val workerId: UUID, worldFactory: () -> ResidentRuntimeWorld = ::ResidentRuntimeWorld) : AutoCloseable {
     private val plugin = paper.createSimplePlugin("ResidentsTest")
@@ -5514,6 +5522,15 @@ internal class ResidentRuntime(val paper: MockBukkitTestRuntime, private val use
     val tavernServiceSources = mutableMapOf<UUID, CivResidentFoodSource>()
     var physicalFoodPickup: (CivResidentFoodSource) -> CompletableFuture<Settlement> = {
         CompletableFuture.failedFuture(CivsRejection("resident-food-missing"))
+    }
+    var finishResidentMeal: (UUID, CivResidentMeal) -> CompletableFuture<Settlement> = { _, _ ->
+        CompletableFuture.failedFuture(CivsRejection("not-ready"))
+    }
+    var deliverTavernMeal: (UUID, CivTavernDelivery) -> CompletableFuture<Settlement> = { _, _ ->
+        CompletableFuture.failedFuture(CivsRejection("not-ready"))
+    }
+    var finishResidentLesson: (UUID, CivResidentLessonProof) -> CompletableFuture<Settlement> = { _, _ ->
+        CompletableFuture.failedFuture(CivsRejection("not-ready"))
     }
     var workPlans = 0
     val failedWorkPositions = mutableListOf<CivWorldWork>()
@@ -5656,7 +5673,12 @@ internal class ResidentRuntime(val paper: MockBukkitTestRuntime, private val use
                     pendingDelivery
                 }
             },
-            { _, _, _ -> }, hurt = { _, _, hit -> hits++; damage = hit; pending },
+            { _, _, _ -> },
+            finishResidentMeal = { cityId, meal -> finishResidentMeal(cityId, meal) },
+            deliverTavernMeal = { cityId, delivery -> deliverTavernMeal(cityId, delivery) },
+            finishResidentLesson = { cityId, proof -> finishResidentLesson(cityId, proof) },
+            finishResidentRest = { _, _, _ -> CompletableFuture.failedFuture(CivsRejection("not-ready")) },
+            hurt = { _, _, hit -> hits++; damage = hit; pending },
             doorBlocked = { _, _ -> passageLocked },
             footstep = { _, _, _, from, to -> steps += from.clone() to to.clone() },
             surfaceSpeed = { surfaceMultiplier },

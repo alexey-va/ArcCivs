@@ -1,6 +1,7 @@
 package ru.arc.civs
 
 import com.google.gson.Gson
+import ru.arc.core.BoundedAsyncExecutor
 import ru.arc.persistence.AtomicFileStore
 import java.io.ByteArrayInputStream
 import java.io.InputStreamReader
@@ -224,7 +225,7 @@ class CivsStore(
         }
     }
 
-    /** Lifecycle drain only. Periodic work admits one city through flushNext(), never this whole batch. */
+    /** Explicit whole-store checkpoint. Periodic work admits one city through [flushNext]. */
     internal fun flush(): CompletableFuture<Unit> = submit { flushDirtyLocal(CivsCheckpointReason.DRAIN) }
 
     /** Last published counters only; Main never waits for the storage lane. */
@@ -852,16 +853,21 @@ class CivsStore(
     }
 
     override fun close() {
-        synchronized(lifecycleLock) {
-            if (closed) return
-            synchronized(ramLock) { closed = true }
-            // The owning executor is drained after this store. No stopped Main callback is needed.
-            closeDrain = enqueue { flushDirtyLocal(CivsCheckpointReason.DRAIN) }
-        }
+        closeAsync()
     }
 
+    /** The plugin owns its storage lane and reserves its terminal slot. Borrowers observe admission failure via [drained]. */
+    internal fun closeAsync(ownedExecutor: BoundedAsyncExecutor? = null): CompletableFuture<Unit> = synchronized(lifecycleLock) {
+        closeDrain ?: run {
+            require(ownedExecutor == null || ownedExecutor === executor) { "Final checkpoint must use the store's executor" }
+            synchronized(ramLock) { closed = true }
+            val flush = { flushDirtyLocal(CivsCheckpointReason.DRAIN) }
+            ownedExecutor?.closeAsync { synchronized(ioLock, flush) } ?: enqueue(flush)
+        }.also { closeDrain = it }
+    }.copy()
+
     internal fun drained(): CompletableFuture<Unit> = synchronized(lifecycleLock) {
-        closeDrain ?: CompletableFuture.completedFuture(Unit)
+        closeDrain?.copy() ?: CompletableFuture.completedFuture(Unit)
     }
 
     private fun reloadCityIndex(trustedRoot: Path): List<Settlement> {

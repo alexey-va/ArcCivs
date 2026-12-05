@@ -122,9 +122,7 @@ class CivsProducerReturnTest : FunSpec({
             h.idleReason = "waiting-growth"
             val producer = h.owner.collisionActors().single()
             producer.teleport(org.bukkit.Location(h.world, 30.5, 64.0, .5))
-            val accepted = requireNotNull(CivsLogistics.plan(h.city, h.city.workers.last()) {
-                if (it == farm.id) mapOf("WHEAT" to 32L) else emptyMap()
-            })
+            val accepted = offeredCourierCollection(h.city, h.city.workers.last(), farm, "WHEAT", 32L)
             h.onPickup = { cityId, workerId, cargo ->
                 cargo.sourceWorkerId shouldBe null
                 h.owner.requireStorageArrival(cityId, workerId, farm.id)

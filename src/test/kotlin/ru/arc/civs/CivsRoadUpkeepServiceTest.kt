@@ -687,14 +687,19 @@ private class ServiceRoadUpkeep(private val h: ServiceScenario, physical: Boolea
     }
 
     fun publish() {
-        val runtime = CivsService::class.java.getDeclaredField("roadMaintenance").also { it.isAccessible = true }
-            .get(h.service) as CivsRoadMaintenance
-        runtime.publish(city, CivsRoadMaintenance.prepare(city, listOf(plan)))
+        serviceRoadMaintenance(h.service).publish(city, CivsRoadMaintenance.prepare(city, listOf(plan)))
     }
 
-    @Suppress("UNCHECKED_CAST")
-    fun deliver(): CompletableFuture<Settlement> = CivsService::class.java.getDeclaredMethod("deliver", UUID::class.java,
-        UUID::class.java, UUID::class.java, java.lang.Long.TYPE, java.lang.Long.TYPE, UUID::class.java, java.lang.Long.TYPE)
-        .also { it.isAccessible = true }.invokeService(h.service, city.id, worker.id, hut.id, worker.completedCycles,
-            worker.nextDeliveryAt, null, h.time) as CompletableFuture<Settlement>
+    fun deliver(): CompletableFuture<Settlement> = deliverServiceWorker(h.service, city.id,
+        CitizenToken(hut.id, worker.completedCycles, worker.nextDeliveryAt, null), worker.id, h.time)
 }
+
+internal fun serviceRoadMaintenance(service: CivsService): CivsRoadMaintenance =
+    CivsService::class.java.getDeclaredField("roadMaintenance").also { it.isAccessible = true }.get(service) as CivsRoadMaintenance
+
+@Suppress("UNCHECKED_CAST")
+internal fun deliverServiceWorker(service: CivsService, cityId: UUID, token: CitizenToken,
+    workerId: UUID, at: Long): CompletableFuture<Settlement> = CivsService::class.java.getDeclaredMethod("deliver", UUID::class.java,
+    UUID::class.java, UUID::class.java, java.lang.Long.TYPE, java.lang.Long.TYPE, UUID::class.java, java.lang.Long.TYPE)
+    .also { it.isAccessible = true }.invokeService(service, cityId, workerId, requireNotNull(token.assignmentId), token.completedCycles,
+        token.nextDeliveryAt, token.constructionId, at) as CompletableFuture<Settlement>

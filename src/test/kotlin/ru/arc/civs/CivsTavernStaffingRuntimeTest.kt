@@ -59,7 +59,7 @@ class CivsTavernStaffingRuntimeTest : FunSpec({
                 val pending = CompletableFuture<Settlement>()
                 var proof: CivResidentMeal? = null
                 var meals = 0
-                h.owner.finishResidentMeal = { cityId, plan ->
+                h.finishResidentMeal = { cityId, plan ->
                     h.owner.validateResidentMeal(cityId, plan)
                     proof = plan
                     meals++
