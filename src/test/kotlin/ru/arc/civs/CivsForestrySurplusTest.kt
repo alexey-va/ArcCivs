@@ -294,6 +294,54 @@ class CivsForestrySurplusTest : FunSpec({
         review(consumed, 1, next).orders.getValue(farmer.id).fromCycle shouldBe 4L
     }
 
+    test("a waiting cobblestone row orders only what can still be mined for its builders") {
+        val base = surplusCity()
+        val hall = base.buildings.first()
+        fun site(id: Long, type: BuildingType) = hall.copy(id = UUID(0, id), type = type)
+        val quarry = site(20, BuildingType.QUARRY)
+        val crusher = site(21, BuildingType.CRUSHER)
+        val house = site(22, BuildingType.HOUSE)
+        val hut = site(23, BuildingType.BUILDER_HUT)
+        val depot = site(24, BuildingType.WAREHOUSE)
+        val material = "COBBLESTONE"
+        fun items(count: Int) = MutableList<CivResidentItem?>(CivsEquipment.SLOTS) { null }.also {
+            if (count > 0) it[CivsEquipment.BAG] = CivResidentItem(material, count)
+        }
+        val miner = base.workers.single().copy(assignment = quarry.id, items = items(32))
+        val builder = miner.copy(id = UUID(0, 25), assignment = hut.id, items = null)
+        val courier = builder.copy(id = UUID(0, 26), assignment = depot.id)
+        val crusherWorker = builder.copy(id = UUID(0, 27), assignment = crusher.id)
+        val city = surplusDemand(base.copy(buildings = listOf(hall, quarry, crusher, hut, depot, house),
+            workers = listOf(miner, builder, courier, crusherWorker), autonomy = CivAutonomy()), mapOf(material to 31L))
+        val order = requireNotNull(city.construction)
+        val awaiting = CivConstructionPayment(awaiting = mapOf(material to 3L))
+        fun review(quarryStock: Long = 32, personal: Int = 32, delivered: Int = 0, publicStock: Long = 0,
+            inTransit: Long = 0, paid: Boolean = false, previous: CivProductionBoard = CivProductionBoard()): CivProductionBoard {
+            val shipment = if (inTransit == 0L) null else CivCargo(UUID(0, 28), depot.id, depot.id, hut.id,
+                depot.entrance, material, inTransit, inventoryBacked = true)
+            val town = city.copy(construction = order.copy(payment = if (paid) CivConstructionPayment(reservedBatch = 0) else awaiting),
+                workers = listOf(miner.copy(items = items(personal)), builder.copy(items = items(delivered)),
+                    courier.copy(cargo = shipment, items = items(inTransit.toInt())), crusherWorker))
+            val snapshot = surplusSnapshot(town, mapOf(material to quarryStock + 1 + publicStock), mapOf(
+                quarry.id to mapOf(material to quarryStock), house.id to mapOf(material to 1L), depot.id to mapOf(material to publicStock)))
+            val cargo = listOfNotNull(shipment?.let { CivCourierPlan(it, hut.id, hut.entrance, true) })
+            return CivsProductionOrders.allocate(CivsProductionOrders.survey(town, snapshot, SURPLUS_NOW),
+                snapshot, emptyMap(), previous, SURPLUS_NOW, cargo)
+        }
+        val first = review()
+        val lot = first.orders[miner.id]
+        lot?.untilCycle shouldBe miner.completedCycles + 3
+        review(previous = first).orders[miner.id] shouldBe lot
+        review(personal = 34).orders[miner.id]?.untilCycle shouldBe miner.completedCycles + 1
+        review(personal = 35).orders[miner.id] shouldBe null
+        review(quarryStock = 31, personal = 35).orders[miner.id]?.untilCycle shouldBe miner.completedCycles + 1
+        review(quarryStock = 35).orders[miner.id] shouldBe null
+        review(delivered = 3).orders[miner.id] shouldBe null
+        review(publicStock = 3).orders[miner.id] shouldBe null
+        review(inTransit = 3).orders[miner.id] shouldBe null
+        review(paid = true).orders[miner.id] shouldBe null
+    }
+
     test("a quarry cannot endlessly make cobblestone for a selected native variant and the paid stone recipe stays separate") {
         val base = surplusCity()
         val quarry = base.buildings.last().copy(type = BuildingType.QUARRY, production = "STONE")

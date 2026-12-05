@@ -1414,4 +1414,44 @@ class CivsRetainedRouteSupportTest : FunSpec({
             preferredRoads = shared.mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }, protectedRoadColumns = paidColumns)
         CivsAutonomousTerraform.materialize(reopened, terraceCapture(reopened, restored)).route.contains(unsupported) shouldBe true
     }
+
+    test("an unpaid tavern detours when real paving occupies the feet of its retained street") {
+        val original = terraceCity()
+        val hall = original.buildings.single().copy(phase = BuildingPhase.ACTIVE)
+        val city = original.copy(buildings = listOf(hall))
+        val site = terraceBuilder(city).copy(type = BuildingType.TAVERN)
+        val street = (0..13).map { CivPosition(0, 65, it) }
+        val access = CivAutonomousAccess(routes = mapOf(hall.id to street))
+        val paid = access.roadColumns(city)
+        val blocked = street[8]
+        val key = civsTerrainKey(blocked.x, blocked.z)
+        val flat = terraceSurface { _, _ -> 64 }
+        val surface = flat.copy(columns = flat.columns + (key to CivTerrainSurfaceColumn(blocked.y, false, dirtPath = true)))
+        val option = CivTerraformOption(site, 0)
+        val pinned = CivsAutonomousTerraform.draft(city, option, surface, access,
+            reservedRoute = street + (14..18).map { CivPosition(0, 65, it) }, protectedRoadColumns = paid)
+        val captured = terraceCapture(pinned, surface).toMutableMap()
+        val signedFloor = blocked.copy(y = blocked.y - 1)
+        captured[signedFloor] = captured.getValue(signedFloor).copy(data = "minecraft:coarse_dirt")
+        captured[blocked] = captured.getValue(blocked).copy(data = "minecraft:dirt_path")
+        val refusal = shouldThrow<CivsRejection> { CivsAutonomousTerraform.materialize(pinned, captured) }
+        refusal.values shouldBe mapOf("stage" to "retained-clearance", "x" to "0", "y" to "64", "z" to "8")
+
+        val preferred = street.mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }
+        val draft = CivsAutonomousTerraform.draft(city, option, surface, access, preferredRoads = preferred, protectedRoadColumns = paid)
+        val cells = terraceCapture(draft, surface)
+        val plan = CivsAutonomousTerraform.materialize(draft, cells)
+        checkTerrace(plan, draft, cells)
+        plan.route.last() shouldBe site.entrance
+        plan.route.none { it.x == blocked.x && it.z == blocked.z } shouldBe true
+        plan.blocks.none { civsTerrainKey(it.position.x, it.position.z) in paid } shouldBe true
+        access.routes.getValue(hall.id) shouldBe street
+
+        val barriers = listOf(CivBox(CivPosition(-48, 60, 8), CivPosition(-1, 70, 8)),
+            CivBox(CivPosition(1, 60, 8), CivPosition(48, 70, 8)))
+        shouldThrow<CivsRejection> {
+            CivsAutonomousTerraform.draft(city, option, surface, access, barriers, preferredRoads = preferred,
+                protectedRoadColumns = paid)
+        }.reason shouldBe "autonomy-no-path"
+    }
 })

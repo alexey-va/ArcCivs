@@ -22,6 +22,10 @@ internal data class CivTerrainSurfaceColumn(val groundY: Int, val natural: Boole
     val topY: Int = groundY, val waterTopY: Int? = null, val waterBottomY: Int? = null,
     val dirtPath: Boolean = false, val cleanGrass: Boolean = false)
 
+/** A surveyed solid surface in the two walking cells rules out this signed floor before native capture. */
+private fun CivTerrainSurfaceColumn.mayRetainFloor(floorY: Int): Boolean =
+    topY >= floorY && !((natural || dirtPath) && groundY in floorY + 1..floorY + 2)
+
 /** Native capture covers [supportY, maxOf(surfaceY, groundY) + 2]. */
 internal data class CivTerraformColumn(val x: Int, val z: Int, val groundY: Int, val floorY: Int,
     val surfaceY: Int, val preserve: Boolean = false,
@@ -786,7 +790,7 @@ internal object CivsAutonomousTerraform {
         fun connected(prefix: List<CivPosition>): List<CivPosition>? {
             if (prefix.any { p ->
                     val key = civsTerrainKey(p.x, p.z)
-                    key in prepared.protectedRoads && surface.columns[key]?.let { it.loaded && it.topY >= p.y - 1 } != true ||
+                    key in prepared.protectedRoads && surface.columns[key]?.let { it.loaded && it.mayRetainFloor(p.y - 1) } != true ||
                         obstacles.any { CivsAutonomousGeometry.horizontalContains(it, p) }
                 }) return null
             val join = prefix.last()
@@ -931,8 +935,8 @@ internal object CivsAutonomousTerraform {
             }
             if (horizontal < 0 || goalApproach.contains(key) && y != target.y ||
                 prepared.entranceApron.contains(key) && y != building.entrance.y - 1) return false
-            // A future reservation may be filled; an existing paid floor must already have support.
-            retained.get(key)?.let { return native.loaded && y == it.y - 1 && (y <= native.topY || key !in prepared.protectedRoads) }
+            // Future reservations may be graded. A paid floor must leave room for the walker.
+            retained.get(key)?.let { return native.loaded && y == it.y - 1 && (key !in prepared.protectedRoads || native.mayRetainFloor(y)) }
             return native.loaded && native.natural && abs(native.groundY - y) <= MAXIMUM_CHANGE
         }
         // A frontage is a visual preference, not permission to invent an approach. Reject an

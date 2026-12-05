@@ -8,6 +8,46 @@ import org.bukkit.Material
 import java.util.UUID
 
 class CivsCitizenWanderExitTest : FunSpec({
+    test("the Auto3 crusher clears the tavern threshold after the food errand ends") {
+        residentRuntime(workerId = UUID.fromString("75b6e318-70e7-49e4-9a69-c45244a3e6f3")) { h ->
+            val start = CitizenPoint(12951.28603643758, 78.0, 9323.5)
+            val street = CitizenPoint(12952.5, 77.9375, 9323.5)
+            val eastDoor = CivPosition(12951, 78, 9323)
+            val hall = h.city.buildings.single().copy(bounds = CivBox(CivPosition(12958, 77, 9307), CivPosition(12988, 102, 9341)))
+            val tavern = hall.copy(id = UUID(0, 61), type = BuildingType.TAVERN, anchor = eastDoor, entrance = eastDoor,
+                bounds = CivBox(CivPosition(12935, 72, 9312), CivPosition(12950, 90, 9333)), control = CivPosition(12940, 78, 9326))
+            h.city = h.city.copy(center = CivPosition(12963, 79, 9341), buildings = listOf(hall, tavern))
+            h.world.loadChunk(809, 582)
+            for (x in 12950..12952) for (z in 9322..9324)
+                h.world.getBlockAt(x, 77, z).type = if (x == 12950) Material.GRAVEL else Material.DIRT_PATH
+            val from = Location(h.world, start.x, start.y, start.z, -90f, 0f)
+            val walk = CitizenWanderWalk(hall, false, CivRouteTerritory(h.city), CitizenToken(hall.id, 0, 0, null),
+                0, 4, citizenDepartureBuilding(h.city, from), eastDoor, CivsPaths.RetainedRoads.EMPTY)
+            walk.allowedBuildings shouldBe emptySet()
+            val path = citizenWanderPath(h.world, start, walk, h.city.buildings, CitizenWander(h.workerId), from.yaw, .3) { true }
+            path.firstOrNull() shouldBe street
+            val route = CitizenPacketRoute(h.world, from, Location(h.world, street.x, street.y, street.z),
+                walk::permits, { a, b -> walk.permitsStep(a, b, .3) }, { 1.0 })
+            route.readyWanderPath(listOf(street)) { a, b -> walk.permitsStep(a, b, .3) && citizenPacketStepClear(h.world, a, b, false) }
+            var at = from
+            repeat(32) {
+                val next = route.move(at, .55) { true } ?: return@repeat
+                (next.x >= at.x && next.x - at.x <= .119) shouldBe true
+                citizenPacketBodyClear(h.world, next.point(), false) shouldBe true
+                at = next
+            }
+            at.point() shouldBe street
+            for (inward in listOf(start.copy(x = start.x - .05), start.copy(x = start.x - .05, z = start.z + .1),
+                    start.copy(x = 12950.5), start.copy(z = start.z + .1)))
+                walk.permitsStep(start, inward, .3) shouldBe false
+            walk.permitsStep(street, start, .3) shouldBe false
+            val neighbourCell = CivPosition(12952, 77, 9323)
+            val neighbour = tavern.copy(id = UUID(0, 62), bounds = CivBox(neighbourCell, neighbourCell.copy(y = 85)))
+            walk.territory = CivRouteTerritory(h.city.copy(buildings = h.city.buildings + neighbour))
+            walk.permitsStep(start, street, .3) shouldBe false
+        }
+    }
+
     test("a farmer at the edge of a hay bale steps down onto the path before wandering") {
         residentRuntime(workerId = UUID.fromString("1ab10d1f-0176-4dab-aa06-f2c040403f96")) { h ->
             val farm = h.assignFarm()

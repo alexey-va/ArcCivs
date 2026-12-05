@@ -158,16 +158,26 @@ internal object CivsProductionOrders {
             if (batch.material == "BREAD") residentBread?.cover(batch.buildingId, units)
             if (CivsCarpentry.timberFamily(batch.material)) familyNeed -= units
         }
-        // A row awaiting payment for a raw log needs one forester seeking that exact tree.
+        // A row awaiting payment for a raw log or cobblestone can use only supplies its builders can collect.
         val equippedRows = mutableSetOf<Pair<UUID, String>>()
+        var cobbleForRow = 0L
         if (bill != null && order?.phase == ConstructionPhase.WAITING_MATERIALS && order.payment?.reservedBatch == null) {
-            val row = order.payment?.awaiting.orEmpty().filterKeys(CivsForestry::supportedTimber)
+            val row = order.payment?.awaiting.orEmpty().filterKeys {
+                CivsForestry.supportedTimber(it) || it == "COBBLESTONE" && inventory.mode == CivStorageMode.PHYSICAL
+            }
             val builderStores = CivsRules.constructionStores(city, order.buildingId).mapTo(hashSetOf()) { it.id }
             for ((material, count) in CivsRules.constructionStorageInputs(city, order.buildingId, row)) {
                 // An unpaid row can use a builder's holdings, public surplus, or its real shipment.
                 // Other residents keep their own reserves, including timber set aside for mine supports.
+                val miners = if (material == "COBBLESTONE") workers.values.filter {
+                    buildings[it.assignment]?.type == BuildingType.QUARRY
+                }.groupBy(CivWorker::assignment) else emptyMap()
                 val stock = snapshot.stores.values.sumOf { store ->
-                    val held = store.stock[material] ?: 0L
+                    // Miners return newly dug stone to their worksite after keeping their own supports.
+                    val returning = miners[store.id].orEmpty().sumOf { miner ->
+                        (CivsEquipment.usableCount(miner, material) - CivsLogistics.QUARRY_SUPPLIES.getValue(material)).coerceAtLeast(0L)
+                    }
+                    val held = (store.stock[material] ?: 0L) + returning
                     when {
                         !observed(store.id) -> 0L
                         store.id in builderStores || store.type == BuildingType.WAREHOUSE -> held
@@ -179,7 +189,12 @@ internal object CivsProductionOrders {
                 val incoming = cargo.filter { it.carrying && it.cargo.material == material &&
                     (it.destinationBuildingId in builderStores || snapshot.stores[it.destinationBuildingId]?.type == BuildingType.WAREHOUSE)
                 }.distinctBy { it.cargo.id }.sumOf { it.cargo.amount }
-                if (count <= stock + loose + incoming + (promised[material] ?: 0L)) continue
+                val missing = count - stock - loose - incoming
+                if (material == "COBBLESTONE") {
+                    cobbleForRow = missing
+                    continue
+                }
+                if (missing <= (promised[material] ?: 0L)) continue
                 val candidates = workers.values.filter { worker ->
                     val building = buildings.getValue(requireNotNull(worker.assignment))
                     building.type == BuildingType.FORESTER && observed(building.id) && worker.id !in allocated &&
@@ -254,7 +269,8 @@ internal object CivsProductionOrders {
                 material = "COBBLESTONE"
                 anyTimber = false
                 val family = rockTarget - rockHeld - rock.sumOf { promised[it] ?: 0L }
-                val usableCobble = (required[material] ?: 0L) - (holdings[material] ?: 0L) - (promised[material] ?: 0L)
+                val usableCobble = maxOf(cobbleForRow, (required[material] ?: 0L) - (holdings[material] ?: 0L)) -
+                    (promised[material] ?: 0L)
                 need = maxOf(family, usableCobble)
             } else {
                 material = configured

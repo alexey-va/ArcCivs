@@ -97,12 +97,21 @@ internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean
         if (!onDeparturePlot(fromX, fromZ) && onDeparturePlot(floor(to.x).toInt(), floor(to.z).toInt())) return false
         val outsidePost = outsideHome && (fromX !in home.bounds.min.x..home.bounds.max.x ||
             fromZ !in home.bounds.min.z..home.bounds.max.z)
+        // A stopped stride can leave the feet across a private plot edge while the centre is already outside.
+        fun leavesTouchedColumn(x: Int, z: Int): Boolean {
+            if (from.x + halfWidth <= x || from.x - halfWidth >= x + 1.0 ||
+                from.z + halfWidth <= z || from.z - halfWidth >= z + 1.0) return false
+            val awayX = (to.x - from.x) * fromX.compareTo(x)
+            val awayZ = (to.z - from.z) * fromZ.compareTo(z)
+            return awayX >= 0.0 && awayZ >= 0.0 && (awayX > 0.0 || awayZ > 0.0)
+        }
         val y = floor(to.y + .001).toInt()
         for (x in floor(minOf(from.x, to.x) - halfWidth).toInt()..floor(maxOf(from.x, to.x) + halfWidth).toInt())
             for (z in floor(minOf(from.z, to.z) - halfWidth).toInt()..floor(maxOf(from.z, to.z) + halfWidth).toInt()) {
-                if (!territory.allows(CivPosition(x, y, z), if (startedOnPlot) allowedBuildings else emptySet(), null) ||
-                    outsidePost && x in home.bounds.min.x..home.bounds.max.x && z in home.bounds.min.z..home.bounds.max.z)
+                if (outsidePost && x in home.bounds.min.x..home.bounds.max.x && z in home.bounds.min.z..home.bounds.max.z)
                     return false
+                if (!territory.allows(CivPosition(x, y, z), if (startedOnPlot) allowedBuildings else emptySet(), null) &&
+                    !leavesTouchedColumn(x, z)) return false
             }
         return true
     }
