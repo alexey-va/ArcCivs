@@ -34,6 +34,7 @@ internal class CivsCitizenMotion(
     /** One shared timer advances bounded searches and resident movement; no server entity is ticked. */
     fun activateNavigating(): List<CitizenViewer>? {
         checkCitizenMainThread()
+        runtime.wanderHandoffs = 2 // Current tick. Existing walks get their next steps before a new outing.
         if (runtime.closed.get() || runtime.actors.isEmpty()) return null
         runtime.navigationTick++
         val now = navigationClock()
@@ -44,8 +45,7 @@ internal class CivsCitizenMotion(
         threats.tick()
         val viewers = audience.viewers()
         var separationBudget = 4 // Shared by overlap exits, separation and fresh dynamic-body detours.
-        var wanderHandoffs = 2 // Shared admission for the next prepared stretch.
-        val wanderExtensions = ArrayList<() -> Unit>(wanderHandoffs)
+        val wanderExtensions = ArrayList<() -> Unit>(runtime.wanderHandoffs)
         for (actor in runtime.actors.values.toList().sortedBy {
             when { it.residentYield != null -> 0; it.route?.bodyBlockedSince != null -> 1; else -> 2 }
         }) {
@@ -146,8 +146,8 @@ internal class CivsCitizenMotion(
             val city = runtime.cityById(actor.cityId) ?: continue
             val walk = route.wanderWalk
             if (walk != null) {
-                if (advanceWander(actor, city, route, walk, now, viewers, wanderHandoffs > 0)) wanderHandoffs--
-                else if (wanderExtensions.size < wanderHandoffs && actor.route === route && walk.continuous && walk.canExtend &&
+                if (advanceWander(actor, city, route, walk, now, viewers, runtime.wanderHandoffs > 0)) runtime.wanderHandoffs--
+                else if (wanderExtensions.size < runtime.wanderHandoffs && actor.route === route && walk.continuous && walk.canExtend &&
                     route.motion.failure == null && !route.motion.finished && route.motion.remainingNodes <= 5 && walk.remaining.isEmpty()) {
                     wanderExtensions += {
                         if (actor.route === route) {
@@ -403,7 +403,10 @@ internal class CivsCitizenMotion(
             }
         }
         // A resident at the end of its path gets a handoff before a moving resident looks ahead.
-        repeat(minOf(wanderHandoffs, wanderExtensions.size)) { wanderExtensions[it]() }
+        repeat(minOf(runtime.wanderHandoffs, wanderExtensions.size)) {
+            runtime.wanderHandoffs--
+            wanderExtensions[it]()
+        }
         threats.gravity(runtime.actors.values.filter {
             it.npc.isSeated || it.sleeping || it.traversal != null && routes.transferPending(it) || it.route?.motion?.navigating == true &&
                 (it.traversal == null || it.route?.motion?.nextTraversal == it.traversal)

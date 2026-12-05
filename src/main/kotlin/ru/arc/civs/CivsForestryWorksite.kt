@@ -94,7 +94,9 @@ internal class CivsForestryWorksite(
 
     private val budget = context.discoveryBudget
     private var spotSearchPending = false
-    private data class ForestScan(val building: CivBuilding, val scan: CivsForestry.Scan, val roots: List<CivPosition>)
+    private class ForestScan(val building: CivBuilding, val scan: CivsForestry.Scan, val roots: List<CivPosition>) {
+        val geometry by lazy(LazyThreadSafetyMode.NONE) { scan.job(roots) }
+    }
     private val forestScans = hashMapOf<UUID, ForestScan>()
     private data class ForestPlant(val building: CivBuilding, val roots: List<CivPosition>, val timber: String, var next: Int = 0,
         val hints: List<CivPosition> = emptyList(), var hintNext: Int = 0) {
@@ -306,6 +308,8 @@ internal class CivsForestryWorksite(
             val scan = ForestScan(building, CivsForestry.Scan(point, treeTimber, roots) { p ->
                 civsProtectedBuildings(city).any { protectedTreeCell(it, p) }
             }, roots)
+            // A new native scan supersedes the batch and rays captured for an earlier tree at this root.
+            approaches.workSpots.remove(worker.id)
             forestScans[worker.id] = scan
             return finishForestScan(city, worker, building, world, scan)
         }
@@ -539,7 +543,7 @@ internal class CivsForestryWorksite(
         // Harvest and planting are independent jobs. Missing a replacement kit must not strand a mature tree.
         val thinning = pending.scan.retainedCrownReason == "shared-trunks" || !CivsAutonomy.legacyStock(city) &&
             forestSupply(city, worker, building, pending.scan.timber.removeSuffix("_LOG") + "_SAPLING") < pending.roots.size
-        val job = pending.scan.job(pending.roots)?.copy(thinning = thinning,
+        val job = pending.geometry?.copy(thinning = thinning,
             seedDeferred = !thinning && CivsAutonomy.legacyStock(city) && city.stock.wood == 0L)
         if (job == null || !CivsForestry.claimClear(city, building.id, job)) {
             forestScans.remove(worker.id)

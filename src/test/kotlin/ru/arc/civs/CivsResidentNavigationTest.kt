@@ -28,6 +28,55 @@ import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 
 class CivsResidentNavigationTest : FunSpec({
+    test("a wandering resident finishes the incoming stride before turning back along a checked edge") {
+        MockBukkitTestRuntime.open().use {
+            for (raised in listOf(true, false)) {
+                val terrain = ResidentRouteTerrain()
+                val start = CitizenPoint(23.5, 64.0, 6.5)
+                // The Auto3 crusher climbed 6/16, walked west, then returned along the same edge.
+                val tip = if (raised) CitizenPoint(22.5, 64.375, 6.5) else start.copy(z = 5.5)
+                if (raised) {
+                    val ledge = CivPosition(22, 64, 6)
+                    terrain.blocks[ledge] = Material.SNOW
+                    terrain.boxes[ledge] = listOf(BoundingBox(0.0, 0.0, 0.0, 1.0, .375, 1.0))
+                }
+                val end = if (raised) start.copy(z = 5.5) else start.copy(x = 24.5)
+                var at = Location(terrain.world, start.x, start.y, start.z, if (raised) 54f else 180f, 0f)
+                val route = CitizenPacketRoute(terrain.world, at, Location(terrain.world, tip.x, tip.y, tip.z),
+                    { it.x in 22..24 && it.z in 5..6 }, { _, _ -> true }, { 1.0 })
+                route.readyWanderPath(listOf(tip)) { _, _ -> true }
+                route.appendWanderPath(listOf(start, end), at.point()) shouldBe true
+                var reachedTip = false
+                var still = 0
+                var longest = 0
+                for (tick in 1..96) {
+                    if (route.finished) break
+                    val next = requireNotNull(route.move(at, .55) { true })
+                    val dx = next.x - at.x
+                    val dz = next.z - at.z
+                    if (kotlin.math.hypot(dx, dz) > .000001) {
+                        val travelYaw = Math.toDegrees(kotlin.math.atan2(-dx, dz)).toFloat()
+                        (kotlin.math.abs(citizenAngleChange(next.yaw, travelYaw)) <= 65.001f) shouldBe true
+                        still = 0
+                    } else {
+                        if (!reachedTip && route.turning) next.point() shouldBe tip
+                        longest = maxOf(longest, ++still)
+                    }
+                    (kotlin.math.abs(citizenAngleChange(at.yaw, next.yaw)) <= CITIZEN_TURN_PER_TICK) shouldBe true
+                    citizenPacketBodyClear(terrain.world, next.point(), false) shouldBe true
+                    if (next.point() == tip) reachedTip = true
+                    at = next
+                }
+                withClue("raised=$raised longest=$longest") {
+                    reachedTip shouldBe true
+                    (longest <= 7) shouldBe true
+                    route.finished shouldBe true
+                    at.point() shouldBe end
+                }
+            }
+        }
+    }
+
     test("preparation keeps its context while bounded native capture is making progress") {
         MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use { paper ->
             val world = CivsWorksiteWorldFixture("retained-slow-capture").also(paper.server::addWorld)

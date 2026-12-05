@@ -193,7 +193,9 @@ internal class CivsCitizenRoutes(
         // other fractional support must use the same native feet as ordinary storage.
         val finalFoodFeet = if (nightFeet == null && foodTarget != null)
             storageFeet(world, resolved) ?: return false else null
-        val entranceFeet = gate?.feet ?: shelterEntrance?.second
+        val leaving = actor.wander.exitWalk?.takeIf { idleAnchor == target && it.departureBuilding?.entrance == target }
+        val exitFeet = leaving?.let { CivsControlRouteProof.standing(world, target, allowDoors = true) ?: return false }
+        val entranceFeet = gate?.feet ?: shelterEntrance?.second ?: exitFeet
         val to = nightFeet ?: entranceFeet?.let { Location(world, it.x, it.y, it.z) } ?:
             waypoint?.location(world) ?: finalStorageFeet ?: finalFoodFeet ?: resolved.location(world)
         if (idleAnchor != null && !collisions.idleDestinationFree(actor, to)) return false
@@ -227,12 +229,13 @@ internal class CivsCitizenRoutes(
             physicalFoodTrip && !actor.sheltering && actor.tavernService == null
         }
         val outsideWaitingMine = waitingMine != null && outside(waitingMine, from.blockX, from.blockZ)
-        val allowed = (citizenRouteBuildings(city, actor.plan, target, CivPosition(from.blockX, from.blockY, from.blockZ)) +
+        val allowed = leaving?.allowedBuildings ?: (citizenRouteBuildings(city, actor.plan, target, CivPosition(from.blockX, from.blockY, from.blockZ)) +
             listOfNotNull(idleAnchor?.let { citizenControlBuilding(city, it)?.id }, visit?.key?.building?.id,
                 pickupFoodTarget?.buildingId)).let {
                 if (outsideWaitingMine) it - requireNotNull(waitingMine).id else it
             }
-        val idleTransit = idleAnchor != null && !citizenWithinIdleArea(idleAnchor, from.point())
+        val exitHalfWidth = if (leaving == null) 0.0 else .3 * actor.npc.scale
+        val idleTransit = leaving == null && idleAnchor != null && !citizenWithinIdleArea(idleAnchor, from.point())
         val mealTarget = actor.mealVisit?.target?.takeIf { it == target }
         val preferCourierRoads = idleAnchor == null && waypoint == null && actor.plan.type == BuildingType.WAREHOUSE &&
             city.inventory?.mode == CivStorageMode.PHYSICAL && actor.attacker == null && actor.combatDestination == null &&
@@ -280,13 +283,13 @@ internal class CivsCitizenRoutes(
         val policy = CitizenSnapshotPolicy({ point, material ->
             territory.allows(point, allowed, mineBottom, wallCrossing = specialTraversal) && controls.clear(point) &&
                 (!outsideWaitingMine || outsideSnapshot(requireNotNull(waitingMine), point.x, point.z)) &&
-                (idleAnchor == null || idleTransit || citizenIdleRouteAllowed(idleAnchor, origin, point, mealTarget) &&
+                (idleAnchor == null || idleTransit || (leaving != null || citizenIdleRouteAllowed(idleAnchor, origin, point, mealTarget)) &&
                     citizenIdleTerrain(point, minimumY, maximumY, city.buildings, material, climbable, leaves, logs))
-        }, { first, second -> controls.stepClear(first, second) &&
+        }, { first, second -> (leaving?.permitsStep(first, second, exitHalfWidth) ?: controls.stepClear(first, second)) &&
             (waitingMine == null || !outsideSnapshot(waitingMine, kotlin.math.floor(first.x).toInt(), kotlin.math.floor(first.z).toInt()) ||
                 outsideSnapshot(waitingMine, kotlin.math.floor(second.x).toInt(), kotlin.math.floor(second.z).toInt())) &&
             (entrance != null || minePassage == null || minePassage.allows(second)) },
-            reuseKey = if (trip != null && idleAnchor == null && mine == null && waitingMine == null && corridor == null &&
+            reuseKey = if (leaving != null || trip != null && idleAnchor == null && mine == null && waitingMine == null && corridor == null &&
                 !actor.sheltering && actor.attacker == null && actor.combatDestination == null &&
                 (physicalFoodTrip || actor.foodSource == null && actor.workDetour == null) && actor.mealVisit == null &&
                 actor.collectionSeek == null && actor.collectionHome == null && actor.tavernService == null && actor.social.visit == null)
@@ -358,7 +361,8 @@ internal class CivsCitizenRoutes(
         return true
     }
 
-    fun startWander(actor: CitizenActor, city: Settlement, home: CivBuilding, outsideHome: Boolean, now: Long) {
+    fun startWander(actor: CitizenActor, city: Settlement, home: CivBuilding, outsideHome: Boolean, now: Long,
+                    shortHandoff: Boolean) {
         if (actor.traversal != null) return
         val frame = workFrame(city.id)?.takeIf { it.territory.matches(city) } ?: return
         val from = actor.npc.location
@@ -369,16 +373,20 @@ internal class CivsCitizenRoutes(
             departure, CivPosition(from.blockX, from.blockY, from.blockZ), frame.roads)
         // A free resident can keep following the street until a real activity takes over.
         if (!short) walk.outingLimit = Int.MAX_VALUE
-        walk.remaining.addAll(citizenWanderPath(world, from.point(), walk, city.buildings, actor.wander, actor.npc.bodyYaw, .3 * actor.npc.scale) { feet ->
+        walk.remaining.addAll(citizenWanderPath(world, from.point(), walk, city.buildings, actor.wander,
+            actor.npc.bodyYaw, .3 * actor.npc.scale, shortHandoff = shortHandoff) { feet ->
             val to = Location(world, feet.x, feet.y, feet.z)
             collisions.idleDestinationFree(actor, to) && collisions.residentMoveAllowed(actor, from, to)
         })
         val goal = walk.remaining.lastOrNull()
+        // A failed short search leaves recovery and its ordinary retry window to a full admission.
+        if (shortHandoff && goal == null) return
         walk.legLimit = walk.remaining.size
         if (goal != null && nextWanderLeg(actor, city, walk, now)) {
             walk.leavingBuilding = departure != null && !walk.onDeparturePlot(floor(goal.x).toInt(), floor(goal.z).toInt())
             CivsDiagnostics.event("citizen_wander", "city" to city.id, "worker" to actor.workerId,
-                "mode" to walk.mode, "outcome" to "started", "target" to CivPosition(floor(goal.x).toInt(), floor(goal.y).toInt(), floor(goal.z).toInt()))
+                "mode" to walk.mode, "outcome" to "started", "admission" to if (shortHandoff) "short" else "group",
+                "target" to CivPosition(floor(goal.x).toInt(), floor(goal.y).toInt(), floor(goal.z).toInt()))
         } else {
             val rescued = goal == null && collisions.recoverDryPit(actor, city, now)
             finishWander(actor, city, walk, now, if (rescued) "pit-rescued" else "target-unavailable")
@@ -1242,6 +1250,8 @@ internal class CivsCitizenRoutes(
                                   timedOnly: Boolean = false, food: CivResidentFoodSource? = null,
                                   nightHome: CivBuilding? = null): Boolean {
         val failed = actor.route ?: return false
+        // Optional egress resumes local walking after failure. Only physical footsteps can clear the building.
+        if (failed.idleAnchor != null && failed.idleAnchor == actor.wander.exitWalk?.departureBuilding?.entrance) return false
         if (actor.traversal != null) return false
         if (failed.wanderWalk != null || failed.entranceBuilding != null || actor.mineVisit != null) return false
         // A container goal may have several disconnected sides. Only walking proves a usable handoff and return path.

@@ -13,6 +13,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
+private const val MAX_WALK_YAW_ERROR = 65f
+private fun horizontalYaw(dx: Double, dz: Double): Float = Math.toDegrees(atan2(-dx, dz)).toFloat()
+
 /** Live validation belongs to the navigation owner. The worker receives only the container coordinates. */
 internal class CitizenContainerRouteGoal(val container: CivPosition, val accepts: (CitizenPoint) -> Boolean)
 
@@ -556,7 +559,7 @@ internal class CitizenPacketRoute(
             if (step.action == CitizenRouteAction.GRAPPLE)
                 traversalMillis += 50L * (CITIZEN_GRAPPLE_CAST_TICKS +
                     ceil(abs(previous.y - step.point.y) / CITIZEN_GRAPPLE_STRIDE).toLong() + ceil(1.0 / CITIZEN_GRAPPLE_STRIDE).toLong() +
-                    2 * ceil((180.0 - 65.0) / CITIZEN_TURN_PER_TICK).toLong() + 4)
+                    2 * ceil((180.0 - MAX_WALK_YAW_ERROR) / CITIZEN_TURN_PER_TICK).toLong() + 4)
             previous = step.point
         }
         reusableSteps = steps.takeIf { reuseObserver != null && !result.continuation &&
@@ -601,12 +604,20 @@ internal class CitizenPacketRoute(
                 citizenPacketSegmentClear(world, observed, end, false, observed, null) && movementAllowed(from, it) }
         }
         val heading = heading(from, stride)
+        // The visible bend can start turning a walker. Its feet still follow the current edge.
+        val strideHeading = if (heading != null && admitLocalStep != null) {
+            val next = path.first.point
+            val dx = next.x - from.x
+            val dz = next.z - from.z
+            if (dx * dx + dz * dz > .00001) horizontalYaw(dx, dz) else null
+        } else null
+        val requiredHeading = strideHeading ?: heading
         val pitch = from.pitch + (-from.pitch).coerceIn(-CITIZEN_TURN_PER_TICK, CITIZEN_TURN_PER_TICK)
-        if (heading != null && abs(citizenAngleChange(from.yaw, heading)) > 65f) {
+        if (requiredHeading != null && abs(citizenAngleChange(from.yaw, requiredHeading)) > MAX_WALK_YAW_ERROR) {
             turning = true
             val point = fallInPlace() ?: from.clone()
             fallingSpeed = if (abs(from.y - point.y - fallStride) < .000001) fallStride else 0.0
-            return point.also { it.yaw = citizenTurn(from.yaw, heading, CITIZEN_TURN_PER_TICK); it.pitch = pitch }
+            return point.also { it.yaw = citizenTurn(from.yaw, requiredHeading, CITIZEN_TURN_PER_TICK); it.pitch = pitch }
         }
         var point = from.clone()
         var remaining = stride
@@ -680,6 +691,9 @@ internal class CitizenPacketRoute(
                 if (!descending) break
             }
             val direction = if (distance < .0001) org.bukkit.util.Vector() else delta.clone().multiply(1.0 / distance)
+            // Spend any remaining stride only on an edge the body already faces.
+            if (strideHeading != null && previousDirection != null && horizontal > .0001 &&
+                abs(citizenAngleChange(from.yaw, horizontalYaw(direction.x, direction.z))) > MAX_WALK_YAW_ERROR) break
             val straightStair = (stair || steppedStair) && previousDirection?.let { previous ->
                 previous.x * direction.x + previous.z * direction.z > .000001 &&
                     abs(previous.x * direction.z - previous.z * direction.x) < .000001
@@ -749,7 +763,9 @@ internal class CitizenPacketRoute(
         // its incoming angle instead of inheriting Location's default zero yaw.
         point.yaw = from.yaw
         if (heading != null || dx * dx + dz * dz > .00001) {
-            val wanted = heading ?: Math.toDegrees(atan2(-dx, dz)).toFloat()
+            // Leave room for float wraparound at the exact limit, or the next frame can reject its own yaw.
+            val wanted = if (strideHeading != null && heading != null) citizenTurn(strideHeading, heading, MAX_WALK_YAW_ERROR - .001f)
+                else heading ?: horizontalYaw(dx, dz)
             point.yaw = citizenTurn(from.yaw, wanted, CITIZEN_TURN_PER_TICK)
         }
         point.pitch = pitch
@@ -823,7 +839,7 @@ internal class CitizenPacketRoute(
             }
             it.pitch += (pitch - it.pitch).coerceIn(-CITIZEN_TURN_PER_TICK, CITIZEN_TURN_PER_TICK)
         }
-        if (abs(citizenAngleChange(from.yaw, yaw)) > 65f) { turning = true; return pose }
+        if (abs(citizenAngleChange(from.yaw, yaw)) > MAX_WALK_YAW_ERROR) { turning = true; return pose }
         if (hook != null && hook.castTicks < CITIZEN_GRAPPLE_CAST_TICKS) { hook.castTicks++; return pose }
         val distance = sqrt(at.distanceSquared(goal))
         val stride = hook?.stride ?: CITIZEN_CRAWL_STRIDE
@@ -1025,34 +1041,50 @@ internal class CitizenPacketRoute(
         path.firstOrNull()?.takeIf { it.straightCorridor }?.point?.let { point ->
             val dx = point.x - from.x
             val dz = point.z - from.z
-            if (dx * dx + dz * dz > .00001) return Math.toDegrees(atan2(-dx, dz)).toFloat()
+            if (dx * dx + dz * dz > .00001) return horizontalYaw(dx, dz)
         }
-        var previous = CitizenPoint(from.x, from.y, from.z)
+        val start = from.point()
+        var previous = start
         // Follow the overall admitted corridor rather than alternately facing every
         // cardinal grid edge. Level changes still terminate the look-ahead below.
         var remaining = (stride * 12).coerceIn(1.5, 3.0)
         var aim = previous
+        var walked = 0.0
+        var localHeading: Float? = null
         for (waypoint in path) {
             val next = waypoint.point
             val changesLevel = abs(next.y - from.y) > .13
             // Settle or climb in the current column without turning toward its centre.
             // A step into another column must be faced before lifting off the support.
-            if (changesLevel && floor(next.x).toInt() == from.blockX && floor(next.z).toInt() == from.blockZ) break
+            val column = if (admitLocalStep == null) start else previous
+            if (changesLevel && floor(next.x) == floor(column.x) && floor(next.z) == floor(column.z)) break
             val dx = next.x - previous.x
             val dz = next.z - previous.z
             val distance = sqrt(dx * dx + dz * dz)
             if (distance > .0001) {
                 val part = min(1.0, remaining / distance)
                 aim = CitizenPoint(previous.x + dx * part, from.y, previous.z + dz * part)
+                if (admitLocalStep != null) {
+                    val length = distance * part
+                    // A U-turn has two opposite tangents. Its chord can point backwards before the tip.
+                    val bearing = horizontalYaw(dx, dz)
+                    walked += length
+                    val first = localHeading
+                    if (first == null) localHeading = bearing else {
+                        val bend = citizenAngleChange(first, bearing)
+                        if (abs(bend) > .001f) return first + bend * (length / walked).toFloat()
+                    }
+                }
                 remaining -= distance * part
                 if (remaining <= .0001) break
             }
             if (changesLevel) break
             previous = next
         }
+        if (localHeading != null) return localHeading
         val dx = aim.x - from.x
         val dz = aim.z - from.z
-        return if (dx * dx + dz * dz > .00001) Math.toDegrees(atan2(-dx, dz)).toFloat() else null
+        return if (dx * dx + dz * dz > .00001) horizontalYaw(dx, dz) else null
     }
 
     private fun fail(reason: String) {

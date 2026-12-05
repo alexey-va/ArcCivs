@@ -14,6 +14,8 @@ import kotlin.math.roundToInt
 internal class CitizenWander(workerId: UUID) {
     private val random = Random(workerId.mostSignificantBits xor java.lang.Long.rotateLeft(workerId.leastSignificantBits, 23))
     private val recentStarts = ArrayDeque<CitizenPoint>()
+    // Only the current directed exit borrows the outing’s floor and plot permissions.
+    var exitWalk: CitizenWanderWalk? = null
     private var nextAt: Long? = null
     fun ready(now: Long, returning: Boolean = false, spreadStarts: Boolean = false): Boolean {
         if (nextAt == null) schedule(now, if (returning) 0L else 100L + random.nextInt(if (spreadStarts) 2_401 else 301))
@@ -72,6 +74,14 @@ internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean
     fun onDeparturePlot(x: Int, z: Int): Boolean = departureBuilding?.bounds?.let {
         x in it.min.x..it.max.x && z in it.min.z..it.max.z
     } == true
+
+    /** Give a local outing its direct walking distance before asking the shared navigator for the door. */
+    fun pendingExit(at: Location, tail: CitizenPoint): CivBuilding? = departureBuilding?.takeIf { building ->
+        val door = building.entrance
+        continuous && !onDeparturePlot(door.x, door.z) && onDeparturePlot(at.blockX, at.blockZ) &&
+            onDeparturePlot(floor(tail.x).toInt(), floor(tail.z).toInt()) &&
+            legs >= maxOf(kotlin.math.abs(anchor.x - door.x), kotlin.math.abs(anchor.z - door.z))
+    }
 
     fun permits(point: CivPosition): Boolean =
         territory.allows(point, allowedBuildings, null) && territory.controls.clear(point)

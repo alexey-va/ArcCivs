@@ -25,6 +25,7 @@ internal class CitizenRuntime(
     var navigationAt = 0L
     var navigationCadenceMillis = 0L
     var wanderBudget = 0
+    var wanderHandoffs = 0
     var campBudget = 0
     var collectionBudget = 0
     var recoveryBudget = 0

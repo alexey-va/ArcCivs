@@ -362,26 +362,45 @@ internal class CivsCitizenLeisure(
             actor.plan.idleReason in setOf("waiting-tool", "storage-surplus")
         if ((minePost || workPost) && travelToPost(actor, city, world, home, now,
                 !citizenWithinIdleArea(home.entrance, at.point()) || minePost && inside(home, at.blockX, at.blockZ))) return
+        actor.wander.exitWalk?.let { walk ->
+            val post = requireNotNull(walk.departureBuilding)
+            if (walk.territory.matches(city) && !routes.needsWanderStop(actor, city)) {
+                if (travelToPost(actor, city, world, post, now, false) && actor.route != null) return
+            } else if (actor.route?.let { it.wanderWalk == null && it.idleAnchor == post.entrance } == true) {
+                routes.cancelRoute(actor)
+            }
+            actor.wander.exitWalk = null
+        }
         val active = actor.route
         if (active != null) {
             val walk = active.wanderWalk ?: return
             if (civsSameBuildingGeometry(walk.home, home) && walk.outsideHome == outsideHome) {
                 if (walk.continuous && routes.needsWanderStop(actor, city)) walk.outingLimit = walk.legLimit
                 // Spend this group’s credit while the resident still has a few steps left.
-                if (walk.canExtend && walk.remaining.size + active.motion.remainingNodes <= 5 &&
-                    runtime.wanderBudget > 0 && walk.territory.matches(city)) {
-                    runtime.wanderBudget--
-                    citizenRotateAfterAdmission(runtime.actors, actor.workerId)
-                    routes.extendWander(actor, city, active, walk, now)
+                if (walk.canExtend && runtime.wanderBudget > 0 && walk.territory.matches(city)) {
+                    val post = walk.pendingExit(at, walk.remaining.lastOrNull() ?: active.target.point())
+                    if (post != null) {
+                        actor.wander.exitWalk = walk
+                        if (travelToPost(actor, city, world, post, now, true)) return
+                    }
+                    if (walk.remaining.size + active.motion.remainingNodes <= 5) {
+                        runtime.wanderBudget--
+                        citizenRotateAfterAdmission(runtime.actors, actor.workerId)
+                        routes.extendWander(actor, city, active, walk, now)
+                    }
                 }
                 return
             }
             routes.cancelRoute(actor)
         }
-        if (!actor.wander.ready(now, spreadStarts = city.workers.size > 1) || runtime.wanderBudget <= 0) return
-        runtime.wanderBudget--
+        if (!actor.wander.ready(now, spreadStarts = city.workers.size > 1)) return
+        val shortHandoff = runtime.wanderBudget <= 0
+        if (shortHandoff) {
+            if (runtime.wanderHandoffs <= 0 || routes.needsWanderStop(actor, city)) return
+            runtime.wanderHandoffs--
+        } else runtime.wanderBudget--
         citizenRotateAfterAdmission(runtime.actors, actor.workerId)
-        routes.startWander(actor, city, home, outsideHome, now)
+        routes.startWander(actor, city, home, outsideHome, now, shortHandoff)
     }
 
     /** Use the actual entrance for an idle return across the village, then resume local roaming. */

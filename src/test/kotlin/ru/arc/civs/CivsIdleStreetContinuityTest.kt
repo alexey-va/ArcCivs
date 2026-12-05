@@ -40,6 +40,62 @@ class CivsIdleStreetContinuityTest : FunSpec({
         }
     }
 
+    test("a crowded dawn uses free short searches after moving residents have had their turn") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            h.background = true
+            val hall = h.city.buildings.single().copy(bounds = CivBox(CivPosition(-4, 64, -4), CivPosition(30, 66, 22)))
+            val post = CivPosition(31, 64, 0)
+            val crusher = hall.copy(id = UUID(0, 64), type = BuildingType.CRUSHER, anchor = post, entrance = post,
+                control = post, bounds = CivBox(post, CivPosition(36, 68, 6)))
+            val workers = List(48) { i -> h.city.workers.single().copy(id = UUID(0, 42L + i),
+                homeId = hall.id, assignment = crusher.id, completedCycles = 2_189) }
+            h.city = h.city.copy(autonomy = CivAutonomy(), inventory = CivInventory(CivStorageMode.PHYSICAL),
+                buildings = listOf(hall, crusher), workers = workers)
+            h.owner.productionOrder = { _, _ -> null }
+            for (cx in -2..4) for (cz in -2..3) h.world.loadChunk(cx, cz)
+            h.world.time = 13_000
+            for ((i, worker) in workers.withIndex()) {
+                val bed = Location(h.world, 1.5 + (i % 8) * 4, 64.0, 1.5 + (i / 8) * 4)
+                if (i == 0) h.actor().npc.teleport(bed) else h.owner.requestAdmissionAt(h.city.id, worker.id, bed)
+            }
+            for (round in 1..40) {
+                h.owner.pulse(2_000L + round * 1_000L)
+                if (h.owner.activeCount() == workers.size && workers.all { h.actor(it.id).sleeping }) break
+                h.clearRecordedCalls()
+            }
+            val actors = workers.map { h.actor(it.id) }
+            actors.all { it.sleeping } shouldBe true
+            h.navigationNow = 500_000L
+            h.world.time = 23_001
+            val wake = mutableMapOf<UUID, Int>()
+            val started = mutableMapOf<UUID, Int>()
+            val moving = mutableSetOf<UUID>()
+            for (tick in 1..260) {
+                val watching = actors.filter { it.workerId in started && it.workerId !in moving }
+                    .associateWith { it.npc.location }
+                h.navigate()
+                val now = requireNotNull(h.navigationNow)
+                if (tick % 5 == 0) h.owner.pulseFieldWork(now) else h.owner.pulseResidentGroup(now)
+                if (tick % 20 == 0) h.owner.pulse(now)
+                for (actor in actors) {
+                    if (!actor.sleeping) wake.putIfAbsent(actor.workerId, tick)
+                    if (actor.route?.wanderWalk != null) started.putIfAbsent(actor.workerId, tick)
+                }
+                for ((actor, before) in watching) {
+                    val feet = actor.npc.location
+                    if (before.x != feet.x || before.z != feet.z || before.yaw != feet.yaw) moving += actor.workerId
+                }
+                h.clearRecordedCalls()
+                if (moving.size == actors.size) break
+            }
+            moving.size shouldBe workers.size
+            started.size shouldBe workers.size
+            val waits = started.map { (id, tick) -> tick - wake.getValue(id) }.sorted()
+            // Three ordinary 20-tick passes suffice even for the last resident in this cohort.
+            withClue("ordinary ticks from standing to first path $waits") { (waits.last() <= 60) shouldBe true }
+        }
+    }
+
     for (claimNextStep in listOf(false, true)) {
         test(if (claimNextStep) "a newly reserved plot prevents a previously admitted stride on the Auto3 sidewalk"
             else "finishing the distant Auto3 bakery keeps the crusher moving on its current sidewalk") {

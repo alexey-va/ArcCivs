@@ -4,6 +4,10 @@ import com.google.gson.Gson
 import com.google.gson.JsonParser
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import io.mockk.every
+import io.mockk.excludeRecords
+import io.mockk.mockkConstructor
+import io.mockk.mockkObject
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
@@ -11,6 +15,78 @@ import org.mockbukkit.mockbukkit.scheduler.BukkitSchedulerMock
 import java.util.UUID
 
 class CivsForestryLowCrownTest : FunSpec({
+    test("a complete physical spruce keeps its capture across two millisecond stance slices and rebuilds on a tree change") {
+        var nanos = 0L
+        var yieldStance: (() -> Boolean)? = null
+        forestryWorksite("completed-spruce-stance", timber = "SPRUCE", autonomous = false, strict = true,
+            supplies = { mapOf("SPRUCE_SAPLING" to 4L) }, nanoTime = {
+                if (yieldStance?.invoke() == true) { yieldStance = null; nanos += 2_000_000L }
+                nanos
+            }) { world, runtime, city ->
+            val root = CivPosition(-15, 64, -26)
+            for (dx in 0..1) for (dz in 0..1) for (dy in 0..21)
+                world.getBlockAt(root.x + dx, root.y + dy, root.z + dz).type = Material.SPRUCE_LOG
+            var leaves = 0
+            val leaf = Bukkit.createBlockData("minecraft:spruce_leaves[distance=1,persistent=false,waterlogged=false]")
+            for (dy in 14..22) for (dx in -3..4) for (dz in -3..4) {
+                val block = world.getBlockAt(root.x + dx, root.y + dy, root.z + dz)
+                if (leaves < 371 && block.type.isAir) { block.blockData = leaf; leaves++ }
+            }
+            val top = root.copy(y = root.y + 22)
+            val worker = city.workers.single()
+            runtime.residentFeet = { Location(world, root.x + 15.5, 64.0, root.z - 3.5) }
+            val captures = mutableListOf<CivForestryJob>()
+            val validated = mutableListOf<UUID?>()
+            mockkConstructor(CivsForestry.Scan::class, localToThread = true) {
+                every { anyConstructed<CivsForestry.Scan>().job(any()) } answers {
+                    callOriginal()?.also {
+                        captures += it; nanos += 2_000_000L
+                        check(captures.size <= 2) { "Repeated materialization of the completed spruce: ${captures.map { it.id }}" }
+                        yieldStance = {
+                            (lowCrownEntry(runtime, worker)["candidateSearch"] as? Map<*, *>)?.get("sawStanding") == true
+                        }
+                    }
+                }
+                mockkObject(CivsForestry) {
+                    excludeRecords { CivsForestry.material(any()); CivsForestry.naturalLeaf(any(), any()) }
+                    every { CivsForestry.validateWork(any(), any(), null) } answers {
+                        callOriginal()
+                        validated += secondArg<CivWorldWork>().forestry?.job?.id
+                        nanos += 2_000_000L
+                    }
+                    fun pulseUntil(limit: Int, ready: () -> Boolean) {
+                        repeat(limit) {
+                            if (!ready()) {
+                                lowCrownPulse(runtime, city)
+                                check(validated.distinct().size == validated.size) { "Same crown revalidated at the next stance admission: $validated" }
+                            }
+                        }
+                        check(ready()) { "captures=${captures.size} validations=${validated.size} ${lowCrownEntry(runtime, worker)}" }
+                    }
+                    pulseUntil(256) { validated.isNotEmpty() }
+                    val first = captures.single()
+                    first.cells.size shouldBe 459
+                    runtime.plan(city, worker) shouldBe null
+                    world.getBlockAt(top.x, top.y, top.z).type = Material.SPRUCE_LOG
+                    runtime.changed(world.uid, top)
+                    pulseUntil(256) { runtime.plan(city, worker) != null }
+                    val work = requireNotNull(runtime.plan(city, worker))
+                    val selected = requireNotNull(work.forestry).job
+                    captures.size shouldBe 2
+                    (selected.id != first.id) shouldBe true
+                    selected.id shouldBe captures.last().id
+                    selected.cells.size shouldBe 460
+                    selected.cells.any { selected.position(it) == top } shouldBe true
+                    work.status shouldBe "felling-tree"
+                    validated.count { it == selected.id } shouldBe 1
+                    runtime.validate(city, work)
+                    work.inputs shouldBe mapOf("SPRUCE_SAPLING" to 4L)
+                    city.forestryJobs shouldBe null
+                }
+            }
+        }
+    }
+
     test("captured Auto2 low crown admits its exact saved next128 batch through an ordinary three metre stance") {
         forestryWorksite("saved-low-crown", autonomous = false, strict = true) { world, runtime, initial ->
             val root = CivPosition(-15, 64, -26)

@@ -34,7 +34,8 @@ internal class CivsWorksiteApproaches(
         val ladder: Boolean, val offsets: List<CivPosition>,
         var next: Int = 0, var nextAim: Int = 0, var sawStanding: Boolean = false,
         val remote: RemoteWorkProbe = RemoteWorkProbe(), var captured: Cached? = null,
-        var ordinaryAttempted: Boolean = false, var remoteFinished: Boolean = false)
+        var ordinaryAttempted: Boolean = false, var remoteFinished: Boolean = false,
+        var verifiedCrownRevision: Long? = null)
     val workSpots = hashMapOf<UUID, WorkSpotSearch>()
     data class WorkSpotKey(val building: CivBuilding, val step: Long?, val focus: CivPosition? = null)
     data class RejectedWorkSpots(val key: WorkSpotKey, var lastFocus: CivPosition,
@@ -418,7 +419,10 @@ internal class CivsWorksiteApproaches(
                     ?: (capture() ?: run {
                         if (context.currentNeed(city, worker)?.status == "searching-work") pending()
                         return null
-                    }).also { search.captured = Cached(building, worker, it) }
+                    }).also {
+                        search.captured = Cached(building, worker, it)
+                        search.verifiedCrownRevision = null
+                    }
             } else CivWorldWork(worker.id, worker.completedCycles, building.id, target, emptyList(),
                 status = "searching-work", miningStep = miningStep,
                 miningAccessStep = execution?.prefix ?: miningAccessStep,
@@ -439,7 +443,12 @@ internal class CivsWorksiteApproaches(
         }
         // Only this exact immutable captured tree may supply the ordinary ray's crown witness.
         val forestryIntent = search.captured?.takeIf { context.cachedMatches(city, worker, building, it) }?.work
-            ?.takeIf { it.forestry != null && runCatching { CivsForestry.validateWork(city, it) }.isSuccess }
+            ?.takeIf { it.forestry != null }?.takeIf { work ->
+                search.verifiedCrownRevision == city.revision || runCatching {
+                    CivsForestry.validateWork(city, work)
+                    search.verifiedCrownRevision = city.revision
+                }.onFailure { search.captured = null }.isSuccess
+            }
         fun nextPosition() { search.next++; search.nextAim = 0 }
         while (search.next < offsets.size) {
             if (context.nanoTime() >= context.discoveryBudget.deadline) return pending()

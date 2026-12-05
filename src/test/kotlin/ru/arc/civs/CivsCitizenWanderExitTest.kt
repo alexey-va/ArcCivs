@@ -83,6 +83,98 @@ class CivsCitizenWanderExitTest : FunSpec({
         }
     }
 
+    for (scenario in listOf("open door", "reopened door", "new work order")) {
+        test("the waiting Auto3 crusher follows the physical house exit with $scenario") {
+            residentRuntime(workerId = UUID.fromString("75b6e318-70e7-49e4-9a69-c45244a3e6f3")) { h ->
+                // Ground-floor clearances from Auto3, translated by (-12900, -3, -9300).
+                // The open east door faces a hedge. The north door leads around it to the street.
+                val rooms = listOf(
+                    "................", "...#######......", "...#...###......", ".....#.#........",
+                    "...#.....#......", "...###.###HHH#..", "...#..~~##..#H==", "..##.~~~~....H==",
+                    "..##.~.~~##..H==", "..##.~~~###..H..", "...###~#####.H..", "...#######HHH#..",
+                    ".....###........", "................",
+                )
+                val hall = h.city.buildings.single()
+                val door = CivPosition(31, 64, 13)
+                val house = hall.copy(id = UUID.fromString("74450ebc-4a79-3a6d-b8e0-c92cd31067be"),
+                    type = BuildingType.HOUSE, level = 3, anchor = door, entrance = door,
+                    bounds = CivBox(CivPosition(15, 61, 6), CivPosition(30, 78, 19)), control = CivPosition(23, 64, 12))
+                val job = CivPosition(40, 64, 26)
+                val crusher = hall.copy(id = UUID(0, 62), type = BuildingType.CRUSHER, production = "COBBLESTONE", anchor = job, entrance = job,
+                    bounds = CivBox(job, job), control = job)
+                h.city = h.city.copy(buildings = listOf(hall, house, crusher), autonomy = CivAutonomy(),
+                    inventory = CivInventory(CivStorageMode.PHYSICAL),
+                    workers = h.city.workers.map { it.copy(homeId = house.id, assignment = crusher.id) })
+                for (cx in -1..3) for (cz in -1..2) h.world.loadChunk(cx, cz)
+                for ((dz, row) in rooms.withIndex()) for ((dx, cell) in row.withIndex()) {
+                    val x = 15 + dx
+                    val z = 6 + dz
+                    when (cell) {
+                        '#' -> for (y in 64..66) h.world.getBlockAt(x, y, z).type = Material.BIRCH_PLANKS
+                        'H' -> h.world.getBlockAt(x, 64, z).type = Material.BIRCH_LEAVES
+                        '~' -> h.world.getBlockAt(x, 64, z).type = Material.LIME_CARPET
+                        '=' -> h.world.getBlockAt(x, 63, z).type = Material.DIRT_PATH
+                    }
+                }
+                for (x in 31..40) for (z in 12..14) h.world.getBlockAt(x, 63, z).type = Material.DIRT_PATH
+                val closed = scenario == "reopened door"
+                if (closed) for (y in 64..66) h.world.getBlockAt(21, y, 11).type = Material.BIRCH_PLANKS
+                h.owner.productionOrder = { _, _ -> null }
+                val actor = h.actor()
+                val start = Location(h.world, 22.5, 64.0625, 13.5)
+                actor.npc.teleport(start)
+                h.navigationNow = 3_000
+                h.owner.pulse(3_000)
+                actor.plan.idleReason shouldBe "waiting-orders"
+                var previous = start
+                val visited = mutableSetOf<Pair<Int, Int>>()
+                val admissions = mutableSetOf<CitizenPacketRoute>()
+                var reopened = false
+                var workReady = false
+                for (tick in 1..1_600) {
+                    h.navigate()
+                    if (tick % 20 == 0) h.owner.pulse(requireNotNull(h.navigationNow))
+                    val at = actor.npc.location
+                    withClue("stride from $previous to $at") { (previous.distance(at) < .3) shouldBe true }
+                    val egress = actor.route?.takeIf { it.wanderWalk == null && it.idleAnchor == door }
+                    if (egress != null) {
+                        admissions += egress.motion
+                        if (scenario == "new work order" && !workReady) {
+                            val output = requireNotNull(CivsProduction.material(crusher))
+                            h.owner.productionOrder = { _, _ -> CivProductionOrder(crusher.id, output, output, 0, 1, 1) }
+                            workReady = true
+                        }
+                    } else if (admissions.isNotEmpty() && closed && !reopened) {
+                        val doorway = (64..66).map { CivPosition(21, it, 11) }
+                        doorway.forEach { h.world.getBlockAt(it.x, it.y, it.z).type = Material.AIR }
+                        h.owner.terrainChanged(h.world.uid, doorway)
+                        reopened = true
+                    }
+                    previous = at
+                    visited += at.blockX to at.blockZ
+                    if (workReady && actor.plan.idleReason != "waiting-orders" && egress == null ||
+                        at.blockX >= 33 && at.blockZ in 12..14) break
+                }
+                withClue("visits=$visited ${h.navigationState()}") {
+                    admissions.size shouldBe if (closed) 2 else 1
+                    reopened shouldBe closed
+                    if (workReady) {
+                        (actor.plan.idleReason == "waiting-orders") shouldBe false
+                        (21 to 11 in visited) shouldBe false
+                        (actor.route?.idleAnchor == door) shouldBe false
+                    } else {
+                        (21 to 11 in visited) shouldBe true
+                        (31 to 13 in visited) shouldBe true
+                        visited.any { (x, z) -> x >= 33 && z in 12..14 } shouldBe true
+                        actor.plan.idleReason shouldBe "waiting-orders"
+                    }
+                    visited.none { (x, z) -> x == 28 && z in 12..16 } shouldBe true
+                    h.deliveries shouldBe 0
+                }
+            }
+        }
+    }
+
     for (blocked in listOf(false, true)) {
         val scenario = if (blocked) "can walk locally while a private neighbour seals the detour"
             else "walks away from the exit first and resumes on the public road"
