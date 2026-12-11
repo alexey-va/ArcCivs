@@ -219,8 +219,9 @@ internal class CivsInventoryJournal(
         activeRamReceipts += id
         store.saveInventoryTransaction(tx).whenCompleteSync(tasks) { _, failure ->
             if (failure != null) {
-                val rejection = CivsDiagnostics.rejection(failure)
-                if (rejection?.reason in setOf("storage-transaction-too-large", "ground-history-full", "ground-item-consumed", "stale-city", "no-city")) {
+                val admission = failure.storageAdmissionRejection()
+                val rejection = admission?.asRejection() ?: CivsDiagnostics.rejection(failure)
+                if (admission != null || rejection?.reason in setOf("storage-transaction-too-large", "ground-history-full", "ground-item-consumed", "stale-city", "no-city")) {
                     // These admission failures precede the journal write; no native mutation has started.
                     storage.unlock(id)
                     activeRamReceipts -= id

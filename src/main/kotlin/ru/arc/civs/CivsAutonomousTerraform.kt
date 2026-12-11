@@ -31,6 +31,15 @@ internal data class CivTerraformColumn(val x: Int, val z: Int, val groundY: Int,
     val surfaceY: Int, val preserve: Boolean = false,
     val supportY: Int = floorY - CivsAutonomousTerraform.MAXIMUM_CHANGE,
     val platformShoulderFrom: CivPosition? = null) {
+    val retainsClearance: Boolean get() = preserve && platformShoulderFrom == null
+
+    fun checkRetainedClearance(cell: CivTerraformCell) {
+        val offset = cell.position.y.toLong() - groundY
+        if (offset == 0L && !cell.solid || offset in 1L..2L && !cell.passable)
+            throw CivsRejection("autonomy-no-path", mapOf("stage" to "retained-clearance",
+                "x" to x.toString(), "y" to groundY.toString(), "z" to z.toString()))
+    }
+
     fun shoulderFill(y: Int): String? = if (platformShoulderFrom == null || y <= floorY || y > groundY) null
         else if (y == groundY) "minecraft:grass_block[snowy=false]" else "minecraft:dirt"
 }
@@ -38,7 +47,8 @@ internal data class CivTerraformColumn(val x: Int, val z: Int, val groundY: Int,
 internal data class CivTerraformDraft(val building: CivBuilding, val columns: List<CivTerraformColumn>,
     val route: List<CivPosition>, val groundY: Int, val access: CivAutonomousAccess = CivAutonomousAccess(),
     val waterFoundations: List<CivWaterFoundation> = emptyList(), val prepareControl: Boolean = false,
-    val requiredGrass: List<CivPosition> = emptyList(), val paidGateFloors: List<CivPosition> = emptyList())
+    val requiredGrass: List<CivPosition> = emptyList(), val paidGateFloors: List<CivPosition> = emptyList(),
+    val recheckRetainedFloor: CivPosition? = null)
 
 /** Exact native state; [supportSafe] permits retaining a solid block, never changing it. */
 internal data class CivTerraformCell(val position: CivPosition, val data: String, val safe: Boolean,
@@ -633,9 +643,7 @@ internal object CivsAutonomousTerraform {
                 return@forEach
             }
             if (column.preserve) {
-                if (!at(x, ground, z).solid || !at(x, ground + 1, z).passable || !at(x, ground + 2, z).passable)
-                    throw CivsRejection("autonomy-no-path", mapOf("stage" to "retained-clearance",
-                        "x" to "$x", "y" to "$ground", "z" to "$z"))
+                for (y in ground..ground + 2) column.checkRetainedClearance(at(x, y, z))
                 return@forEach
             }
             val support = (column.floorY downTo column.supportY).firstOrNull { y ->

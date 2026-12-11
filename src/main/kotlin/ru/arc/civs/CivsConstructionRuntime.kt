@@ -4,6 +4,7 @@ import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.plugin.Plugin
 import ru.arc.core.LifecycleTaskScope
+import ru.arc.core.ScheduledTask
 import ru.arc.core.whenCompleteSync
 import ru.arc.paper.api.ArcSchematicBlock
 import ru.arc.paper.api.ArcSchematicException
@@ -13,7 +14,9 @@ import ru.arc.paper.api.ArcSchematicSnapshot
 import java.util.UUID
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import java.util.logging.Level
 
 /** Main-thread construction queue, native-write fences and captured batch lifecycle. */
@@ -49,15 +52,49 @@ internal class CivsConstructionRuntime(
 ) : AutoCloseable {
     private val cities get() = settlements()
     private val closed get() = isClosed()
-    private class PlacementAccess(val plan: CivPlacementPlan, val materials: Map<CivPosition, Material>,
+    private class PreparedPlan(val plan: CivPlacementPlan, order: CivConstruction) {
+        private val batchConfig = order.batches
+        private val usesMaterialPayment = order.payment != null
+
+        init {
+            require(plan.blocks.size in 1..CivsStore.MAX_PLAN_BLOCKS) { "Invalid construction plan size" }
+        }
+
+        val batches = batchConfig?.let { civsConstructionBatches(plan, order) }
+        private val cellIndices = buildMap(plan.blocks.size) {
+            for (index in plan.blocks.indices) put(plan.blocks[index].position, index)
+        }
+        val retainedContainers = plan.blocks.asSequence().filter(::civsRetainedContainer).map(CivPlanBlock::position).toHashSet()
+        val roadSurfaces = plan.terrain?.preparedRouteSurfaces()?.mapTo(hashSetOf(), CivPlanBlock::position).orEmpty()
+
+        fun matches(current: CivPlacementPlan, order: CivConstruction) =
+            plan === current && batchConfig == order.batches && usesMaterialPayment == (order.payment != null)
+
+        fun cell(position: CivPosition): CivPlanBlock? = cellIndices[position]?.let { plan.blocks[it] }
+
+        fun cells(batch: CivBuildBatch?): List<CivPlanBlock> {
+            if (batch == null || batch.terrainStart != null) return civsBatchBlocks(plan, batch)
+            // Authored rows and pairs cover at most 16 positions, and legacy tiles at most 256.
+            val indices = mutableListOf<Int>()
+            for (y in batch.minimum.y..batch.maximum.y)
+                for (z in batch.minimum.z..batch.maximum.z)
+                    for (x in batch.minimum.x..batch.maximum.x)
+                        cellIndices[CivPosition(x, y, z)]?.let(indices::add)
+            indices.sort() // Preserve the accepted plan order for world validation and physics.
+            return indices.map { plan.blocks[it] }
+        }
+    }
+
+    private class PlacementAccess(val prepared: PreparedPlan, val materials: Map<CivPosition, Material>,
                                   val containersChanged: Boolean, val physicsCells: List<CivPlanBlock>,
-                                  val batch: CivBuildBatch? = null, val nextWorkplace: CivPosition? = null,
-                                  val roadSurfaces: Set<CivPosition> = emptySet()) {
-        val capturedCells = plan.blocks.associateBy(CivPlanBlock::position)
+                                  val batch: CivBuildBatch?, val nextWorkplace: CivPosition?) {
+        val plan get() = prepared.plan
         var repairing = false
         var feedbackFailed = false
         var builderWait: BuilderWait? = null
         var yieldRequested = false
+        var nativeFinished = false
+        var progressRetry: ScheduledTask? = null
         fun covers(position: CivPosition): Boolean {
             if (!repairing) return position in materials
             val box = plan.building.bounds
@@ -73,12 +110,15 @@ internal class CivsConstructionRuntime(
     }
     private data class ConstructionFocus(val orderId: UUID, val position: CivPosition, val tick: Int)
     private data class ConstructionSupplyNeed(val orderId: UUID, val batch: Int, val materials: Map<String, Long>)
-    private data class RecoveredPlacement(val plan: CivPlacementPlan, val snapshot: ArcSchematicSnapshot,
-        val access: PlacementAccess, val batch: CivBuildBatch?, val validationPlan: CivPlacementPlan,
-        val retainedContainers: Set<CivPosition>)
+    private data class RecoveredPlacement(val snapshot: ArcSchematicSnapshot, val access: PlacementAccess,
+        val validationPlan: CivPlacementPlan)
     private val placing = mutableSetOf<UUID>()
     private val placementRuns = mutableMapOf<UUID, UUID>()
     private val placementAccess = mutableMapOf<UUID, PlacementAccess>()
+    // Keep only recent active orders, with no decoded schematics. The store can replace a loaded plan.
+    private val preparedPlans = object : LinkedHashMap<UUID, PreparedPlan>(4, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<UUID, PreparedPlan>): Boolean = size > 4
+    }
     private val constructionFocus = mutableMapOf<UUID, ConstructionFocus>()
     private val constructionSupplyNeeds = mutableMapOf<UUID, ConstructionSupplyNeed>()
     private val constructionSites = mutableMapOf<UUID, CompletableFuture<CivConstructionSite>>()
@@ -118,6 +158,7 @@ internal class CivsConstructionRuntime(
     fun clearQueueFailures() { queueFailures.clear() }
     fun resetSites() {
         constructionSites.clear()
+        preparedPlans.clear()
         constructionSupplyNeeds.clear()
         queuedAdmissions.clear()
         materialTurns.clear()
@@ -134,6 +175,7 @@ internal class CivsConstructionRuntime(
     fun retain() {
         constructionFocus.entries.removeIf { (cityId, focus) -> cities[cityId]?.construction?.id != focus.orderId }
         constructionSupplyNeeds.entries.removeIf { (cityId, needs) -> cities[cityId]?.construction?.id != needs.orderId }
+        preparedPlans.entries.removeIf { (cityId, prepared) -> cities[cityId]?.construction?.id != prepared.plan.id }
         constructionSites.keys.retainAll(cities.values.mapNotNull { it.construction?.id }.toSet())
         yieldedBuilderWaits.entries.removeIf { (cityId, wait) -> !wait.matches(cities[cityId]?.construction) }
         val at = now()
@@ -174,7 +216,7 @@ internal class CivsConstructionRuntime(
         if (storage.isWorldLocked(worldId, position)) return false
         val access = placementAccess.values.firstOrNull { access ->
             access.plan.worldId == worldId && access.covers(position) &&
-                (access.repairing || access.plan.building.bounds.contains(x, y, z))
+                (access.repairing || !access.nativeFinished && access.plan.building.bounds.contains(x, y, z))
         } ?: return false
         val city = cities[access.plan.cityId] ?: return false
         if (city.id !in placing || city.id in unhealthy || city.worldId != worldId) return false
@@ -185,7 +227,7 @@ internal class CivsConstructionRuntime(
         if (!access.repairing &&
             (block.getState(false) as? org.bukkit.block.Container)?.inventory?.isEmpty == false) return false
         if (!access.repairing && !world.permitsWaterFoundationMutation(access.plan,
-                access.capturedCells[position] ?: return false, block)) return false
+                access.prepared.cell(position) ?: return false, block)) return false
         // Preflight can precede this write by many ticks; Lands authority must still be current.
         return world.canModify(city.owner, block, if (access.repairing) block.type else access.materials.getValue(position))
     }
@@ -193,6 +235,7 @@ internal class CivsConstructionRuntime(
     fun stop(cityId: UUID): CompletableFuture<Unit> {
         val operation = operations[cityId]
         yieldedBuilderWaits.remove(cityId)
+        preparedPlans.remove(cityId)
         releasePlacement(cityId) // Fence every outstanding prepare/revalidate/paste callback before cancelling native work.
         if (operation == null) return CompletableFuture.completedFuture(Unit)
         operation.cancel()
@@ -368,7 +411,7 @@ internal class CivsConstructionRuntime(
     private fun yieldUnavailablePlacements() {
         val time = now()
         for ((cityId, access) in placementAccess.toList()) {
-            if (access.yieldRequested || access.repairing) continue
+            if (access.yieldRequested || access.nativeFinished) continue
             val city = cities[cityId] ?: continue
             val order = city.construction ?: continue
             if (order.phase != ConstructionPhase.PLACING) continue
@@ -449,19 +492,20 @@ internal class CivsConstructionRuntime(
         val run = UUID.randomUUID().also { placementRuns[city.id] = it }
         val retarget = civsAutonomousHallRetargetOrder(city) == order
         val finalHallBatch = retarget && order.workDone == order.workRequired - 1
+        val previous = preparedPlans[city.id]
         store.loadPlan(order.id).thenCompose { plan ->
             requireNotNull(plan) { "Missing captured construction plan ${order.id}" }
             require(plan.cityId == city.id && plan.worldId == city.worldId && plan.building == order.plannedBuilding)
             blueprints.recover(plan).thenApplyAsync({ snapshot ->
-                require(plan.blocks.size in 1..CivsStore.MAX_PLAN_BLOCKS) { "Invalid construction plan size" }
+                val prepared = previous?.takeIf { it.matches(plan, order) } ?: PreparedPlan(plan, order)
                 val palette = mutableMapOf<String, Material>()
-                val batches = order.batches?.let { civsConstructionBatches(plan, order) }
+                val batches = prepared.batches
                 val batch = order.batches?.let { config ->
                     requireNotNull(batches)
                     require(batches.size == config.total && order.workDone in batches.indices)
                     batches[order.workDone]
                 }
-                val cells = civsBatchBlocks(plan, batch)
+                val cells = prepared.cells(batch)
                 if (retarget) {
                     val source = requireNotNull(city.building(order.buildingId))
                     val oldControl = requireNotNull(civsAutonomousHallOriginalControl(source, plan.building))
@@ -477,18 +521,20 @@ internal class CivsConstructionRuntime(
                 val containerTypes = setOf("minecraft:chest", "minecraft:trapped_chest", "minecraft:barrel")
                 val containersChanged = cells.any { it.before != it.after &&
                     (it.before.substringBefore('[') in containerTypes || it.after.substringBefore('[') in containerTypes) }
-                RecoveredPlacement(plan, snapshot, PlacementAccess(plan, materials.filterKeys { p ->
+                val access = PlacementAccess(prepared, materials.filterKeys { p ->
                     batch == null || p.x in batch.minimum.x..batch.maximum.x && p.y in batch.minimum.y..batch.maximum.y && p.z in batch.minimum.z..batch.maximum.z
-                }, containersChanged, cells.filter { it.before != it.after },
-                    batch, batches?.getOrNull(order.workDone + 1)?.workplace,
-                    plan.terrain?.preparedRouteSurfaces()?.mapTo(hashSetOf(), CivPlanBlock::position).orEmpty()), batch, plan.copy(blocks = cells),
-                    plan.blocks.asSequence().filter(::civsRetainedContainer).map(CivPlanBlock::position).toHashSet())
+                }, containersChanged, cells.filter { it.before != it.after }, batch, batches?.getOrNull(order.workDone + 1)?.workplace)
+                RecoveredPlacement(snapshot, access, plan.copy(blocks = cells))
             }, executor)
         }.whenCompleteSync(tasks) { recovered, failure ->
             if (closed || placementRuns[city.id] != run) return@whenCompleteSync
-            if (failure != null) return@whenCompleteSync placementFailed(city.id, order.id, failure)
+            if (failure != null) return@whenCompleteSync placementFailed(city.id, order.id, failure,
+                retryAdmission = true, preparingSchematic = true)
             if (releasePausedPreparation(city.id)) return@whenCompleteSync
-            val (plan, snapshot, access, batch, batchPlan, retainedContainers) = requireNotNull(recovered)
+            val (snapshot, access, batchPlan) = requireNotNull(recovered)
+            val plan = access.plan
+            val batch = access.batch
+            preparedPlans[city.id] = access.prepared
             val terrainBatch = batch?.terrainStart != null
             val validation = if (plan.terrain?.paidGateFloors.isNullOrEmpty() && (terrainBatch || batchPlan.blocks.isEmpty()))
                 CompletableFuture.completedFuture(Unit)
@@ -496,6 +542,11 @@ internal class CivsConstructionRuntime(
             validation.whenCompleteSync(tasks) { _, validationFailure ->
                 if (closed || placementRuns[city.id] != run) return@whenCompleteSync
                 if (validationFailure != null) return@whenCompleteSync placementFailed(city.id, order.id, validationFailure)
+                // A finished handoff only verifies the existing barrel on retry. Its active receipt owns recovery.
+                fun retryAdmission(): Boolean = !finalHallBatch || cities[city.id]?.let { current ->
+                    current.construction == order && current.building(order.buildingId)?.control == plan.building.control &&
+                        current.pendingControls.orEmpty().none { it.buildingId == order.buildingId }
+                } == true
                 runCatching {
                     if (batch?.terrainStart != null && order.phase == ConstructionPhase.WAITING_MATERIALS &&
                         order.payment?.awaiting != null) {
@@ -508,7 +559,7 @@ internal class CivsConstructionRuntime(
                             }
                         }.whenCompleteSync(tasks) { _, clearFailure ->
                             if (closed || placementRuns[city.id] != run) return@whenCompleteSync
-                            if (clearFailure != null) placementFailed(city.id, order.id, clearFailure)
+                            if (clearFailure != null) placementFailed(city.id, order.id, clearFailure, retryAdmission = true)
                             else {
                                 releasePlacement(city.id)
                                 tasks.runLater(1) { pulse() }
@@ -545,7 +596,7 @@ internal class CivsConstructionRuntime(
                                 // Accepted pendingControls recover independently while placement waits.
                                 if (finalHallBatch && cities[city.id]?.pendingControls.orEmpty().any {
                                         it.buildingId == order.buildingId && it.retire != null }) releasePlacement(city.id)
-                                else placementFailed(city.id, order.id, beginFailure)
+                                else placementFailed(city.id, order.id, beginFailure, retryAdmission = retryAdmission())
                                 return@whenCompleteSync
                             }
                             // An accepted payment still commits. Defer its native work if a pause has since published.
@@ -572,9 +623,15 @@ internal class CivsConstructionRuntime(
                                     .onFailure { placementFailed(city.id, order.id, it) }
                                 return@whenCompleteSync
                             }
-                            blueprints.pasteParts(snapshot, plan.building, batch, retainedContainers).whenCompleteSync(tasks) { parts, cropFailure ->
+                            val crop = try {
+                                blueprints.pasteParts(snapshot, plan.building, batch, access.prepared.retainedContainers)
+                            } catch (failure: Exception) {
+                                placementFailed(city.id, order.id, failure, preparingSchematic = true)
+                                return@whenCompleteSync
+                            }
+                            crop.whenCompleteSync(tasks) { parts, cropFailure ->
                                 if (closed || placementRuns[city.id] != run) return@whenCompleteSync
-                                if (cropFailure != null) placementFailed(city.id, order.id, cropFailure)
+                                if (cropFailure != null) placementFailed(city.id, order.id, cropFailure, preparingSchematic = true)
                                 else {
                                     CivsDiagnostics.event("construction_parts_prepared", "city" to city.id, "order" to order.id,
                                         "batch" to order.workDone, "parts" to requireNotNull(parts).size,
@@ -583,7 +640,7 @@ internal class CivsConstructionRuntime(
                                 }
                             }
                         }
-                }.onFailure { placementFailed(city.id, order.id, it) }
+                }.onFailure { placementFailed(city.id, order.id, it, retryAdmission = retryAdmission()) }
             }
         }
     }
@@ -648,7 +705,7 @@ internal class CivsConstructionRuntime(
                     val liveTicks = if (intervalTicks == CivsLabGrowth.ORDINARY_PLACEMENT_TICKS) intervalTicks
                         else CivsLabGrowth.placementTicks(current, order, plan, access.batch, acceleratedPlacement)
                     ready() && cityId !in busy && cityId !in unhealthy &&
-                        current?.autonomy?.paused != true && placementAccess[cityId] === access && !access.repairing && !access.yieldRequested &&
+                        current?.autonomy?.paused != true && placementAccess[cityId] === access && !access.nativeFinished && !access.yieldRequested &&
                         current?.construction?.let { it.id == orderId && it.workDone == order.workDone } == true &&
                         constructionFocus[cityId]?.let {
                             it.orderId != orderId || Bukkit.getCurrentTick() - it.tick >= liveTicks
@@ -688,13 +745,13 @@ internal class CivsConstructionRuntime(
         val operation = world.applyTerraform(plan, city.owner, cells, requireNotNull(access.batch?.terrainStart), {
             ready() && city.id !in busy && city.id !in unhealthy &&
                 placementRuns[city.id] == run && placementAccess[city.id] === access &&
-                cities[city.id]?.autonomy?.paused != true && !access.yieldRequested &&
+                cities[city.id]?.autonomy?.paused != true && !access.nativeFinished && !access.yieldRequested &&
                 cities[city.id]?.construction?.let { it.id == order.id && it.workDone == order.workDone } == true &&
                 (lastPlacedTick == Int.MIN_VALUE || Bukkit.getCurrentTick() - lastPlacedTick >= 1) &&
                 (automaticPreparation || builderReady(city.id, order, access))
         }, { cell ->
             lastPlacedTick = Bukkit.getCurrentTick()
-            if (cell.position in access.roadSurfaces) footTraffic.registerSurface(city.id, cell.position)
+            if (cell.position in access.prepared.roadSurfaces) footTraffic.registerSurface(city.id, cell.position)
             constructionFocus[city.id] = ConstructionFocus(order.id, cell.position, lastPlacedTick)
             constructionCosmetic(access, order.id, cell.position) {
                 citizens.constructionPlaced(city.id, order.id, cell.position,
@@ -720,9 +777,24 @@ internal class CivsConstructionRuntime(
 
     private fun completePlacementBatch(cityId: UUID, order: CivConstruction, plan: CivPlacementPlan,
         snapshot: ArcSchematicSnapshot, access: PlacementAccess) {
+        access.nativeFinished = true
         val orderId = order.id
         // The prefix and its next reachable work front are committed together; restart never restarts the terrace.
         val completedCells = access.physicsCells.size
+        fun commitFailed(failure: Throwable) {
+            if (closed || placementAccess[cityId] !== access) return
+            val rejection = CivsDiagnostics.rejection(failure)
+            if (cityId !in unhealthy && rejection?.reason == "city-busy" && rejection.cause is CivsStorageAdmissionRejected) {
+                // This save never started. Hold the finished native batch and retry only its progress commit.
+                CivsDiagnostics.event("construction_progress_waiting_storage", "city" to cityId,
+                    "order" to orderId, "batch" to order.workDone)
+                access.progressRetry = tasks.runLater(100) {
+                    access.progressRetry = null
+                    if (!closed && placementAccess[cityId] === access)
+                        completePlacementBatch(cityId, order, plan, snapshot, access)
+                }
+            } else placementFailed(cityId, orderId, failure)
+        }
         runCatching {
             afterCityAvailable(cityId) {
                 rejectIf(placementAccess[cityId] !== access, "stale-construction")
@@ -738,14 +810,16 @@ internal class CivsConstructionRuntime(
                     }
                 }
             }.whenCompleteSync(tasks) { saved, failure ->
-                if (failure != null) placementFailed(cityId, orderId, failure)
+                if (failure != null) commitFailed(failure)
                 else {
                     CivsDiagnostics.event("construction_batch_committed", "city" to cityId, "order" to orderId,
                         "completed" to (order.workDone + 1), "total" to order.workRequired,
                         "terrain" to (access.batch?.terrainStart != null), "blocks" to completedCells)
                     if (access.containersChanged) saved?.let { storage.refreshBuilding(it, plan.building) }
-                    if (saved?.construction == null) repairCommitted(cityId, plan, snapshot)
-                    else {
+                    if (saved?.construction == null) {
+                        preparedPlans.remove(cityId)
+                        repairCommitted(cityId, plan, snapshot)
+                    } else {
                         releasePlacement(cityId)
                         // Native neighbour updates can move sand or alter leaf states in later terrain batches.
                         // Earthworks own the full ordered cut/fill prefix; schematic physics remains unchanged.
@@ -754,7 +828,7 @@ internal class CivsConstructionRuntime(
                     }
                 }
             }
-        }.onFailure { placementFailed(cityId, orderId, it) }
+        }.onFailure(::commitFailed)
     }
 
     private fun constructionPlaced(cityId: UUID, orderId: UUID, access: PlacementAccess, cell: ArcSchematicBlock) {
@@ -817,22 +891,34 @@ internal class CivsConstructionRuntime(
         placementRuns.remove(cityId)
         operations.remove(cityId)
         terraformOperations.remove(cityId)?.cancel(false)
-        placementAccess.remove(cityId)
+        placementAccess.remove(cityId)?.progressRetry?.cancel()
         placing -= cityId
     }
 
-    private fun placementFailed(cityId: UUID, orderId: UUID, failure: Throwable) {
+    private fun placementFailed(cityId: UUID, orderId: UUID, failure: Throwable,
+        retryAdmission: Boolean = false, preparingSchematic: Boolean = false) {
         releasePlacement(cityId)
         if (closed || cityId in unhealthy || cities[cityId]?.pendingDeletion != null || cities[cityId]?.construction?.id != orderId) return
         val causes = generateSequence(failure) { it.cause }.take(16).toList()
-        val temporaryWorldFailure = causes.filterIsInstance<CivsRejection>().firstOrNull {
-            it.reason in setOf("chunk-unloaded", "chunks-unloaded", "world-unavailable", "world-busy")
+        val cause = causes.firstOrNull { it !is CompletionException }
+        val temporaryReason = when {
+            retryAdmission && causes.any { it is CivsStorageAdmissionRejected } -> "city-busy"
+            preparingSchematic && (cause is RejectedExecutionException ||
+                (cause as? ArcSchematicException)?.reason == ArcSchematicFailure.BUSY) -> "planner-busy"
+            else -> causes.filterIsInstance<CivsRejection>().firstOrNull {
+                it.reason in setOf("chunk-unloaded", "chunks-unloaded", "world-unavailable", "world-busy")
+            }?.reason
         }
         if (causes.filterIsInstance<ArcSchematicException>().any { it.reason == ArcSchematicFailure.WORLD_UNAVAILABLE } ||
-            temporaryWorldFailure != null) {
-            val reason = temporaryWorldFailure?.reason ?: "chunk-unloaded"
+            temporaryReason != null) {
+            val reason = temporaryReason ?: "chunk-unloaded"
             placementWaits[orderId] = QueueWait(reason, now() + 5_000L)
-            CivsDiagnostics.event("construction_waiting_world", "city" to cityId, "order" to orderId,
+            val event = when (reason) {
+                "city-busy" -> "construction_waiting_storage"
+                "planner-busy" -> "construction_waiting_planner"
+                else -> "construction_waiting_world"
+            }
+            CivsDiagnostics.event(event, "city" to cityId, "order" to orderId,
                 "batch" to cities[cityId]?.construction?.workDone, "reason" to reason)
             return
         }
@@ -850,7 +936,9 @@ internal class CivsConstructionRuntime(
 
     override fun close() {
         queuedAdmissions.clear()
+        placementAccess.values.forEach { it.progressRetry?.cancel() }
         placementAccess.clear()
+        preparedPlans.clear()
         constructionFocus.clear()
         constructionSupplyNeeds.clear()
         constructionSites.clear()

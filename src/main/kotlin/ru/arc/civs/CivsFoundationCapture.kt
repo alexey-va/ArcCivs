@@ -114,7 +114,16 @@ internal class TerraformCapture(access: CivsWorld, city: Settlement, private val
     private val executor: Executor, private val previous: CivBuilding?) :
     CivsWorldScan<CivTerraformPlan>(access, city.id, city.owner, city.worldId, draft.building) {
     private val captured = linkedMapOf<CivPosition, CivTerraformCell>()
-    private val columns = draft.columns.toList()
+    // Prove the existing walkable floors before sampling the construction pad. Only capture order changes.
+    private val columns = buildList(draft.columns.size) {
+        val first = draft.recheckRetainedFloor?.let { floor ->
+            draft.columns.indexOfFirst { it.retainsClearance && it.x == floor.x && it.z == floor.z && it.groundY == floor.y }
+        } ?: -1
+        if (first >= 0) add(draft.columns[first])
+        draft.columns.forEachIndexed { i, column -> if (column.retainsClearance && i != first) add(column) }
+        draft.columns.filterTo(this) { !it.retainsClearance }
+    }
+    private val grassColumns = draft.requiredGrass.mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }
     private val protectedAccess = draft.access.standing(city, draft.building.id)
     private var columnIndex = 0
     private var y: Int? = null
@@ -137,21 +146,26 @@ internal class TerraformCapture(access: CivsWorld, city: Settlement, private val
             return
         }
         val column = columns[columnIndex]
-        val low = maxOf(world.minHeight, column.supportY)
-        val high = minOf(world.maxHeight - 1, maxOf(column.surfaceY, column.groundY) + 2)
+        // A preserved floor never emits earthworks. Grass witnesses can request other elevations.
+        val clearanceOnly = column.retainsClearance && civsTerrainKey(column.x, column.z) !in grassColumns
+        val low = maxOf(world.minHeight, if (clearanceOnly) maxOf(column.groundY, column.supportY) else column.supportY)
+        val top = if (clearanceOnly) column.groundY else maxOf(column.surfaceY, column.groundY)
+        val high = minOf(world.maxHeight - 1, top + 2)
         requireCivs(low <= high, "outside-world")
         val currentY = y ?: high
         val position = CivPosition(column.x, currentY, column.z)
         val block = read(position)
         val shoulderFill = column.shoulderFill(currentY)?.let { parse(it).material }
-        val safe = (column.preserve || civsTerrainKey(position.x, position.z) !in protectedAccess) &&
+        val safe = !column.retainsClearance && (column.preserve || civsTerrainKey(position.x, position.z) !in protectedAccess) &&
             naturalTerraform(block) && ownerCanModify(block, shoulderFill) && try {
             checkTerrainOwnership(position); true
         } catch (_: CivsRejection) { false }
-        captured[position] = CivTerraformCell(position, block.blockData.asString, safe,
+        val cell = CivTerraformCell(position, block.blockData.asString, safe,
             !naturalLeaves(block.blockData) && (column.preserve || !block.type.hasGravity()) &&
                 (if (column.preserve) routeTerraformSupport(block) else fullTerraformSupport(block)), passableTerraform(block))
         index++
+        if (column.retainsClearance) column.checkRetainedClearance(cell)
+        captured[position] = cell
         if (currentY == low) { columnIndex++; y = null } else y = currentY - 1
     }
 }

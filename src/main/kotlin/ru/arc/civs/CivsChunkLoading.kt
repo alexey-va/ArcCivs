@@ -370,6 +370,7 @@ internal class CivsChunkLoading(
             }
         }
         val retained = retainedKeys()
+        var lostReadiness = false
         repeat(minOf(32, retained.size)) {
             if (nanoTime() >= deadline) return@repeat
             val key = retained[Math.floorMod(readinessCursor++, retained.size)]
@@ -377,10 +378,12 @@ internal class CivsChunkLoading(
             val level = world?.let { citizenChunkLoadLevel(it, key.x, key.z) }
             observedLevels[key] = clock() to level
             if (key in wanted && level == Chunk.LoadLevel.ENTITY_TICKING) ready += key
-            else ready -= key
+            else if (ready.remove(key)) lostReadiness = true
         }
         cities.forEach { (id, state) ->
-            if (state.area != state.required) return@forEach
+            // Footprint changes and unload events clear ready directly. A stable lease set
+            // only needs another full membership check when a sampled chunk was downgraded.
+            if (state.area != state.required || state.ready && !lostReadiness) return@forEach
             val complete = state.chunks.all(ready::contains)
             if (state.ready != complete) { state.ready = complete; status(id, if (complete) "active" else "loading") }
         }

@@ -13,6 +13,24 @@ import java.util.Locale
 import java.util.concurrent.CompletableFuture
 
 class CivsCitizenObservationStatusTest : FunSpec({
+    test("the city menu prefers observed activity and only falls back to the assignment when the resident is absent") {
+        serviceScenario { h ->
+            val worker = h.city.workers.first()
+            h.start()
+            for (status in listOf("sleeping", "eating", "injury-pending", "route-searching")) {
+                every { h.citizens.observedStatus(any(), worker) } returns "workers.status.$status"
+                h.service.workerActivity(h.city.id, worker.id) shouldBe CivsWorkerActivity("workers.status.$status")
+            }
+            every { h.citizens.observedStatus(any(), worker) } returns null
+            h.service.workerActivity(h.city.id, worker.id) shouldBe CivsWorkerActivity("workers.status.unassigned")
+            h.service.workerActivity(java.util.UUID.randomUUID(), worker.id) shouldBe CivsWorkerActivity("workers.status.unavailable")
+            val building = h.city.buildings.first()
+            h.service.buildingStatus(h.city.id, building.id) shouldBe h.service.buildingStatus(building.id)
+            h.service.buildingStatus(java.util.UUID.randomUUID(), building.id) shouldBe "building-status.paused"
+            verify(exactly = 0) { h.citizens.status(worker.id) }
+        }
+    }
+
     test("absent residents plan only when their world has a viewer or the town admits background work") {
         residentRuntime { h ->
             val viewer = requireNotNull(h.paper.server.getPlayer(h.city.owner))
@@ -122,6 +140,7 @@ class CivsCitizenObservationStatusTest : FunSpec({
             verify(exactly = 0) { carrier.bodyYaw } // An assembled snapshot always reads its carrier pose.
             repeat(3) {
                 h.owner.status(h.workerId) shouldBe "workers.status.route-searching"
+                h.owner.observedStatus(city, city.workers.single { it.id == h.workerId }) shouldBe "workers.status.route-searching"
                 h.owner.hologramSnapshots().single().status shouldBe "workers.status.route-searching"
             }
             h.routeIdentity() shouldBe route

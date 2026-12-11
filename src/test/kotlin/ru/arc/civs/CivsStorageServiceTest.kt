@@ -20,6 +20,33 @@ import org.bukkit.event.inventory.InventoryType
 import org.bukkit.inventory.ItemStack
 
 class CivsStorageServiceTest : FunSpec({
+    test("overlapping town stock requests share a bounded count and preserve partial coverage") {
+        lateinit var storage: CivsStorage
+        serviceScenario(storageFactory = { plugin -> CivsStorage(plugin) { emptyArray() }.also { storage = it } }) { h ->
+            val control = CivPosition(2, 64, 2)
+            val hall = h.city.buildings.first().copy(control = control,
+                bounds = CivBox(CivPosition(0, 62, 0), CivPosition(63, 70, 5)))
+            val city = h.city.copy(buildings = listOf(hall), workers = emptyList(), stock = Stock(),
+                inventory = CivInventory(CivStorageMode.PHYSICAL))
+            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(city))
+            val block = h.world.getBlockAt(control.x, control.y, control.z)
+            block.type = Material.BARREL
+            val barrel = (block.state as org.bukkit.block.Barrel).inventory
+            h.start()
+            barrel.setItem(0, ItemStack(Material.COAL, 11))
+            storage.invalidateSupplyPositions(h.world.uid, listOf(control))
+            val first = h.service.availableMaterialsView(h.player)
+            val second = h.service.availableMaterialsView(h.player)
+            first.isDone shouldBe false
+            val result = h.await(first)
+            (result === h.await(second)) shouldBe true
+            result shouldBe CivsMaterialsView(mapOf("COAL" to 11L), complete = false)
+            barrel.getItem(0) shouldBe ItemStack(Material.COAL, 11)
+            h.world.isChunkLoaded(3, 0) shouldBe false
+            verify(exactly = 0) { h.store.saveInventoryTransaction(any()) }
+        }
+    }
+
     test("home deposit validates native exact slots before publishing the RAM bag debit") {
         lateinit var storage: CivsStorage
         serviceScenario(nativeGeometry = true, storageFactory = { plugin ->

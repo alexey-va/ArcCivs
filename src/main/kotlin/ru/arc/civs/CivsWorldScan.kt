@@ -36,6 +36,16 @@ internal abstract class CivsWorldScan<T>(
     private var treeProbeDepth = 0
     private val palette = HashMap<String, BlockData>()
     private val standingColumns = HashMap<UUID, Pair<List<CivBuilding>, Map<Long, CivPosition>>>()
+    private val terrainPlots = HashMap<UUID, TerrainPlots>()
+
+    /** Reuse only layout geometry. Owner, registered containers and pending receipts are read live. */
+    private class TerrainPlots(city: Settlement) {
+        private val buildings = city.buildings
+        private val planned = city.constructionFootprints()
+        val plots = civsProtectedBuildings(city).map { it to CivsWorksiteLayouts.fieldBounds(it) }.toList()
+
+        fun matches(city: Settlement) = buildings === city.buildings && city.matchesConstructionFootprints(planned)
+    }
     private val authoredControl = building.control.takeIf { CivsBlueprints.hasAuthoredControl(building) }
     protected var retargetSource: CivBuilding? = null
         private set
@@ -131,12 +141,17 @@ internal abstract class CivsWorldScan<T>(
             if (other.worldId != worldId) continue
             requireCivs(other.id == cityId || !other.contains(position.x, position.z), "city-overlap")
             requireCivs(other.inventory?.containers?.contains(position) != true, "registered-container")
-            for (occupied in civsProtectedBuildings(other)) {
+            val layout = terrainPlots[other.id]?.takeIf { it.matches(other) }
+                ?: TerrainPlots(other).also { terrainPlots[other.id] = it }
+            for ((occupied, field) in layout.plots) {
                 requireCivs(position != occupied.control || futureControl && other.id == cityId && occupied == building,
                     "building-overlap")
                 val retained = other.id != cityId || occupied.id != building.id || occupied.phase == BuildingPhase.ACTIVE
-                requireCivs(!retained || !occupied.bounds.contains(position.x, position.y, position.z) &&
-                    !CivsWorksiteLayouts.isField(occupied, position.x, position.z), "building-overlap")
+                if (retained) {
+                    requireCivs(!occupied.bounds.contains(position.x, position.y, position.z), "building-overlap")
+                    if (field != null && position.x in field.min.x..field.max.x && position.z in field.min.z..field.max.z)
+                        requireCivs(!CivsWorksiteLayouts.isField(occupied, position.x, position.z), "building-overlap")
+                }
             }
             val repairedPair = repair?.takeIf { other.id == cityId && position == it.cell.position }
             val approachCity = if (repairedPair == null) other else other.copy(buildings = other.buildings.filter {

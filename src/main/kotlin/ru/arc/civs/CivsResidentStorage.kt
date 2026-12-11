@@ -243,6 +243,7 @@ internal class CivsResidentStorage(
             "resident-food-missing")
         val source = containers.resolve(city, target.container, containers.buildingPositions(city, building.id)[target.container])
         var remaining = minOf(CivsResidentFood.BATCH, CivsEquipment.supplyRoom(worker, Material.valueOf(target.material)))
+        reject(remaining <= 0, "resident-food-missing")
         val changes = mutableListOf<CivNativeContainerChange>()
         for ((slot, stack) in source.inventory.storageContents.withIndex()) {
             val before = plain(stack)?.takeIf { it.material == target.material } ?: continue
@@ -252,7 +253,12 @@ internal class CivsResidentStorage(
                 (before.amount - moved).takeIf { it > 0 }?.let { CivResidentItem(target.material, it) })
             remaining -= moved
         }
-        reject(changes.isEmpty(), "resident-food-missing")
+        if (changes.isEmpty()) {
+            // A resident can arrive after another pickup. Drop just the disproved observation,
+            // leaving nearby holders available to the next hungry resident.
+            containers.invalidateSupplyPositions(city.worldId, listOf(target.container))
+            throw CivsRejection("resident-food-missing")
+        }
         val count = changes.sumOf { (it.before?.amount ?: 0) - (it.after?.amount ?: 0) }
         val supplied = CivsEquipment.collectSupplies(worker, mapOf(target.material to count.toLong()))
         return CivCollectedPlan(supplied, CivCollectedTransfer(worker.id, CivsEquipment.slots(worker),

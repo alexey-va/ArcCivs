@@ -60,6 +60,9 @@ data class CivsSelectionView(
 
 data class CivsSupplyResult(val moved: Long, val remaining: Long, val storageFull: Boolean)
 
+data class CivsMaterialsView(val amounts: Map<String, Long>, val complete: Boolean)
+data class CivsWorkerActivity(val status: String, val inputs: List<String> = emptyList())
+
 /** One block relative to Bukkit yaw: 0 south, 1 west, 2 north, 3 east. */
 enum class CivsPreviewMove { UP, DOWN, LEFT, RIGHT, TOWARD, AWAY }
 
@@ -114,7 +117,12 @@ interface CivsUiHost {
         CompletableFuture.failedFuture(CivsRejection("not-authorized"))
     fun workerStatus(workerId: UUID): String
     fun workerStatusInputs(workerId: UUID): List<String> = emptyList()
+    fun workerActivity(cityId: UUID, workerId: UUID): CivsWorkerActivity {
+        val status = workerStatus(workerId)
+        return CivsWorkerActivity(status, if (status == "workers.status.waiting-inputs") workerStatusInputs(workerId) else emptyList())
+    }
     fun buildingStatus(buildingId: UUID): String
+    fun buildingStatus(cityId: UUID, buildingId: UUID): String = buildingStatus(buildingId)
     fun buildingRequest(player: Player, buildingId: UUID): CivsBuildingRequest? = null
     fun giveBuildingRequest(player: Player, buildingId: UUID, material: String): CompletableFuture<Unit>
     fun summonWorker(player: Player, buildingId: UUID): CompletableFuture<Unit>
@@ -177,6 +185,7 @@ interface CivsUiHost {
         CompletableFuture.failedFuture(CivsRejection("resident-item-missing"))
     fun constructionAvailable(player: Player, buildingId: UUID): Map<String, Long> = emptyMap()
     fun availableMaterials(player: Player): Map<String, Long>
+    fun availableMaterialsView(player: Player): CompletableFuture<CivsMaterialsView>
     fun localMaterials(player: Player, buildingId: UUID): Map<String, Long>
     fun supplyRequests(player: Player): List<CivSupplyRequest>
     fun openBuildingInventory(player: Player, buildingId: UUID): CompletableFuture<Unit>

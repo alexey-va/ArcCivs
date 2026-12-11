@@ -26,6 +26,26 @@ import java.util.concurrent.CompletionException
 import java.util.concurrent.Executor
 
 class CivsAutonomousFamilyFallbackTest : FunSpec({
+    test("a retained clearance refusal prioritizes that floor only for the remaining alternatives in this search") {
+        InfrastructurePlacementScenario(56).use { s ->
+            val id = s.familyCatalog(mapOf("civs/v2/fixture/crusher/clearance/l1" to 0))
+            lateinit var floor: CivPosition
+            every { s.world.captureTerraform(any(), any(), any(), any()) } answers {
+                val draft = arg<CivTerraformDraft>(1).also(s.drafts::add)
+                if (s.drafts.size == 1) {
+                    val retained = draft.columns.first { it.retainsClearance }
+                    floor = CivPosition(retained.x, retained.groundY, retained.z)
+                    CompletableFuture.failedFuture(CivsRejection("autonomy-no-path", mapOf("stage" to "retained-clearance",
+                        "x" to floor.x.toString(), "y" to floor.y.toString(), "z" to floor.z.toString())))
+                } else CompletableFuture.failedFuture(CivsRejection("test-selected-infrastructure-draft"))
+            }
+            spatialFailure(s.planner.search(s.city, BuildingType.CRUSHER, 1, id)) shouldBe "test-selected-infrastructure-draft"
+            s.drafts.map { it.recheckRetainedFloor } shouldBe listOf(null, floor)
+            spatialFailure(s.planner.search(s.city, BuildingType.CRUSHER, 1, id)) shouldBe "test-selected-infrastructure-draft"
+            s.drafts.last().recheckRetainedFloor shouldBe null
+        }
+    }
+
     test("the next paid civic site can use a smaller full Blacksmith family between existing roads") {
         InfrastructurePlacementScenario(32).use { s ->
             val (city, access) = civicFamilyTown()

@@ -252,6 +252,12 @@ class CivsResidentCollisionsTest : FunSpec({
             f.velocityWrites shouldBe 0
             f.nudgeAttempts shouldBe 1
             f.providerReads shouldBe 1
+            f.bodyPassReads shouldBe 1
+            f.tick()
+            f.allowBodyPass = true
+            f.move(Location(f.world, -.4, 64.0, 0.0))
+            f.bodyPassReads shouldBe 2
+            f.nudgeAttempts shouldBe 1
             verify(exactly = 0) { f.world.entities; f.world.players }
         }
     }
@@ -294,7 +300,13 @@ class CivsResidentCollisionsTest : FunSpec({
             f.mode = GameMode.SURVIVAL
             f.playerAt = Location(f.world, 1.0, 64.0, 3.0)
             f.owner.canResidentMove(f.npc, from, to) shouldBe true
+            val passReads = f.bodyPassReads
+            f.nearbyPlayers = emptyList()
+            f.owner.canResidentMove(f.npc, from, to) shouldBe true
+            f.owner.canResidentMove(f.npc, to, to) shouldBe true
+            f.bodyPassReads shouldBe passReads
             f.owner.canResidentMove(f.npc, from, Location(f.world, 30.0, 64.0, 0.0)) shouldBe false
+            f.owner.canResidentMove(f.npc, from, Location(mockk<World>(), .2, 64.0, 0.0)) shouldBe false
             verify(exactly = 0) { f.world.entities; f.world.players }
         }
     }
@@ -397,7 +409,9 @@ private class ResidentCollisionFixture(private val paper: MockBukkitTestRuntime)
     val player = mockk<Player>()
     val npc = mockk<PacketPlayerNpc>()
     var residents: Collection<PacketPlayerNpc> = listOf(npc)
+    var nearbyPlayers: Collection<Player> = listOf(player)
     var providerReads = 0
+    var bodyPassReads = 0
     var mode = GameMode.SURVIVAL
     var vehicle = false
     var sleeping = false
@@ -463,7 +477,7 @@ private class ResidentCollisionFixture(private val paper: MockBukkitTestRuntime)
                 }
             }
         }
-        every { world.getNearbyPlayers(any<Location>(), any<Double>(), any<Double>(), any<Double>()) } returns listOf(player)
+        every { world.getNearbyPlayers(any<Location>(), any<Double>(), any<Double>(), any<Double>()) } answers { nearbyPlayers }
         owner = CivsResidentCollisions(paper.createSimplePlugin("ResidentCollisions"), actors = {
             providerReads++
             residents
@@ -472,7 +486,7 @@ private class ResidentCollisionFixture(private val paper: MockBukkitTestRuntime)
             val from = actor.location
             val to = from.clone().add(impulse)
             if (allowNudge && citizenResidentNudgeClear(actor, from, to)) { actor.teleport(to); true } else false
-        }, bodyPassAllowed = { allowBodyPass })
+        }, bodyPassAllowed = { bodyPassReads++; allowBodyPass })
     }
 
     fun move(to: Location, from: Location = Location(world, -2.0, 64.0, 0.0), canceled: Boolean = false): PlayerMoveEvent {

@@ -74,6 +74,7 @@ internal class CivsStorageContainers(
         requireComplete: Boolean = false, requireStableContents: Boolean = false): Boolean =
         supplyCaptures.current(city, result, buildingIds, requireComplete, requireStableContents)
     fun supplyRevision(cityId: UUID): Long = supplyCaptures.revision(cityId)
+    fun supplyRevision(city: Settlement, buildingId: UUID): Long = supplyCaptures.revision(city, buildingId)
     fun invalidateSupply(cityId: UUID, buildingIds: Set<UUID>?) = supplyCaptures.invalidate(cityId, buildingIds)
     fun debug(cityId: UUID?): Map<String, Any?> = mapOf("containerIndex" to index.debug(cityId), "supplyCaptures" to supplyCaptures.debug(cityId))
     fun clear() { index.clear(); supplyCaptures.clear(); autonomousCaptures.clear() }

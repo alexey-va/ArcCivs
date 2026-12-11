@@ -49,8 +49,7 @@ internal class CivsResidentCollisions(
         // The resident runtime owns its configured cap (at most CivsSettings.MAXIMUM_NPCS); no world/entity scan.
         for (npc in actors()) {
             if (!npc.isValid || npc.world != from.world || npc.pose == PacketNpcPose.SLEEPING ||
-                bodyPassAllowed(npc) ||
-                !residentBody(npc, npc.location).overlaps(body)) continue
+                !residentBody(npc, npc.location).overlaps(body) || bodyPassAllowed(npc)) continue
             yieldResident(to.toVector(), npc, to.toVector().subtract(from.toVector()))
         }
     }
@@ -68,8 +67,9 @@ internal class CivsResidentCollisions(
         val world = requireNotNull(from.world)
         val center = Location(world, sweep.centerX, sweep.centerY, sweep.centerZ)
         val players = world.getNearbyPlayers(center, sweep.widthX / 2, sweep.height / 2, sweep.widthZ / 2)
-            .filter(::participates)
-        val bodies = players.map(Player::getBoundingBox)
+        if (players.isEmpty()) return true
+        val bodies = players.mapNotNull { if (participates(it)) it.boundingBox else null }
+        if (bodies.isEmpty()) return true
         // Recovery admission is a read-only occupancy probe, never an impulse source.
         if (from.x == to.x && from.y == to.y && from.z == to.z) return bodies.none(last::overlaps)
         return bodyPassAllowed(npc) || citizenSlideBody(from.toVector(), to.toVector(), first.widthX / 2,

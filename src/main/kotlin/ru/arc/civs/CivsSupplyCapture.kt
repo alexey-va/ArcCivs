@@ -335,6 +335,12 @@ internal class CivsSupplyCaptures(
 
     fun revision(cityId: UUID): Long = revisions[cityId] ?: 0L
 
+    fun revision(city: Settlement, buildingId: UUID): Long {
+        if (city.id !in cities) update(city)
+        // Unfinished autonomous controls still participate in the city's event generation.
+        return cities[city.id]?.get(buildingId)?.key?.generation ?: revision(city.id)
+    }
+
     fun invalidate(cityId: UUID, buildingIds: Set<UUID>? = null) {
         val stores = cities[cityId] ?: return
         val before = revision(cityId)

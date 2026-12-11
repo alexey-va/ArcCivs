@@ -104,7 +104,8 @@ internal class AutonomousHeightField(access: CivsWorld, private val citySnapshot
             complete(waterTopY ?: probeY, false)
             return
         }
-        val block = read(CivPosition(x, probeY, z))
+        // This step already checked the live chunk, border and Y range, including for a resumed probe.
+        val block = world.getBlockAt(x, probeY, z)
         probes++
         if ((prospective || shore) && !ownerCanModify(block)) {
             complete(probeY, false)
@@ -127,17 +128,21 @@ internal class AutonomousHeightField(access: CivsWorld, private val citySnapshot
             return
         }
         if (shore) { complete(probeY, false); return }
-        if (block.type == Material.DIRT_PATH) {
+        val material = block.type
+        if (material == Material.DIRT_PATH) {
             complete(probeY, false, dirtPath = true)
             return
         }
-        val canopy = Tag.LOGS.isTagged(block.type) || block.blockData is org.bukkit.block.data.type.Leaves
-        if (!canopy && block.type.isSolid && naturalTerraform(block)) {
-            complete(probeY, true, cleanGrass = block.type == Material.GRASS_BLOCK && topY == probeY)
+        // Ordinary ground is solid, has no block entity and cannot be waterlogged. Do not construct
+        // BlockData and a full BlockState for each of the 65k columns in a settlement survey.
+        if (material in CivsTerrainPolicy.TERRAFORM_GROUND) {
+            complete(probeY, true, cleanGrass = material == Material.GRASS_BLOCK && topY == probeY)
             return
         }
         val clearable = naturalTerraform(block)
-        if (!clearable || probes >= MAXIMUM_TREE_READS) complete(probeY, false) else probeY--
+        if (clearable && material.isSolid && !Tag.LOGS.isTagged(material) && block.blockData !is org.bukkit.block.data.type.Leaves)
+            complete(probeY, true)
+        else if (!clearable || probes >= MAXIMUM_TREE_READS) complete(probeY, false) else probeY--
     }
 
     private fun observedWater(y: Int) = if (markWaterTop && y == topY)

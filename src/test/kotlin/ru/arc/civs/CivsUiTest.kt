@@ -1799,6 +1799,95 @@ class CivsUiTest : FunSpec({
         }
     }
 
+    test("town stock pages reuse their count and distinguish partial stock from a confirmed empty warehouse") {
+        withUi { h ->
+            h.city = settlement(h.player).copy(inventory = CivInventory(CivStorageMode.PHYSICAL))
+            val materials = listOf("BREAD", "COAL", "DIRT", "GLASS", "GRAVEL", "IRON_INGOT", "LADDER", "OAK_LOG", "STONE")
+                .associateWith { 7L }
+            val read = CompletableFuture<CivsMaterialsView>()
+            every { h.host.availableMaterialsView(h.player) } returns read
+            h.open(); h.click("management"); h.click("stock"); h.click("materials")
+            h.body() shouldContain "Counting materials"
+            read.complete(CivsMaterialsView(materials, false))
+            h.paper.performTicks(2)
+            h.body() shouldContain "Only accessible containers"
+            h.body() shouldContain "Bread"
+            h.click("next")
+            h.body() shouldContain "Stone"
+            h.click("previous")
+            h.body() shouldContain "Bread"
+            verify(exactly = 1) { h.host.availableMaterialsView(h.player) }
+
+            every { h.host.availableMaterialsView(h.player) } returns CompletableFuture.completedFuture(CivsMaterialsView(emptyMap(), false))
+            h.click("refresh")
+            h.body() shouldContain "Only accessible containers"
+            h.body().contains("Nothing stored yet") shouldBe false
+            every { h.host.availableMaterialsView(h.player) } returns CompletableFuture.completedFuture(CivsMaterialsView(emptyMap(), true))
+            h.click("refresh")
+            h.body() shouldContain "Nothing stored yet"
+            verify(exactly = 3) { h.host.availableMaterialsView(h.player) }
+            System.getenv("CIVS_UI_PREVIEW_OUT")?.let { directory ->
+                h.player.setLocale(Locale.forLanguageTag("ru-RU"))
+                every { h.host.availableMaterialsView(h.player) } returns
+                    CompletableFuture.completedFuture(CivsMaterialsView(materials, false))
+                h.click("refresh")
+                exportUiScreen(directory, "stock-partial-ru", h.screen, listOf(588, 380))
+            }
+        }
+    }
+
+    test("a delayed stock count cannot restore a dismissed screen or disclose stock after the city changes") {
+        withUi { h ->
+            val original = settlement(h.player)
+            h.city = original
+            val dismissed = CompletableFuture<CivsMaterialsView>()
+            every { h.host.availableMaterialsView(h.player) } returns dismissed
+            h.open(); h.click("management"); h.click("stock"); h.click("materials")
+            val count = h.screens.size
+            h.dismiss()
+            val oldStock = CivsMaterialsView(mapOf("DIAMOND" to 123L), true)
+            dismissed.complete(oldStock)
+            h.paper.performTicks(2)
+            h.screens.size shouldBe count
+
+            val moved = CompletableFuture<CivsMaterialsView>()
+            every { h.host.availableMaterialsView(h.player) } returns moved
+            h.open(); h.click("management"); h.click("stock"); h.click("materials")
+            h.city = original.copy(id = UUID.randomUUID(), name = "New town")
+            moved.complete(oldStock)
+            h.paper.performTicks(2)
+            h.screen.id shouldBe "civs.overview"
+            h.body().contains("Diamond") shouldBe false
+        }
+    }
+
+    test("stock reads preserve errors and ignore completions after logout or UI shutdown") {
+        withUi { h ->
+            h.city = settlement(h.player)
+            every { h.host.availableMaterialsView(h.player) } returns CompletableFuture.failedFuture(CivsRejection("storage-busy"))
+            h.open(); h.click("management"); h.click("stock"); h.click("materials")
+            h.body() shouldContain "Storage is busy."
+            val loggedOut = CompletableFuture<CivsMaterialsView>()
+            every { h.host.availableMaterialsView(h.player) } returns loggedOut
+            h.click("refresh")
+            val count = h.screens.size
+            every { h.player.isOnline } returns false
+            loggedOut.complete(CivsMaterialsView(emptyMap(), true))
+            h.paper.performTicks(2)
+            h.screens.size shouldBe count
+
+            every { h.player.isOnline } returns true
+            val stopped = CompletableFuture<CivsMaterialsView>()
+            every { h.host.availableMaterialsView(h.player) } returns stopped
+            h.open(); h.click("management"); h.click("stock"); h.click("materials")
+            val beforeClose = h.screens.size
+            h.ui.close()
+            stopped.complete(CivsMaterialsView(emptyMap(), true))
+            h.paper.performTicks(2)
+            h.screens.size shouldBe beforeClose
+        }
+    }
+
     test("warehouse request board preserves remaining deficits without querying shared stock") {
         withUi(realHistory = true) { h ->
             h.player.setLocale(Locale.forLanguageTag("ru-RU"))
@@ -3876,6 +3965,49 @@ class CivsUiTest : FunSpec({
         }
     }
 
+    test("blocked queue entries show their reason and saved progress, with direct access to materials and staffing") {
+        withUi { h ->
+            val base = settlement(h.player)
+            val site = base.buildings.last().copy(phase = BuildingPhase.SITE)
+            val held = CivConstruction(UUID.randomUUID(), site.id, 1, 23, 8, ConstructionPhase.WAITING_MATERIALS,
+                Stock(), materials = mapOf("STONE" to 3L, "WATER_BUCKET" to 1L),
+                payment = CivConstructionPayment(awaiting = mapOf("STONE" to 1L, "WATER_BUCKET" to 1L)))
+            h.city = base.copy(buildings = base.buildings.dropLast(1) + site, constructionQueue = listOf(site.id),
+                deferredConstruction = listOf(held))
+            every { h.host.buildingStatus(site.id) } returns "building-status.waiting-materials"
+            every { h.host.constructionAvailable(h.player, site.id) } returns emptyMap()
+            h.ui.openBuilding(h.player, base.id, site.id)
+            h.body() shouldContain "8 / 23"
+            h.click("queue")
+            h.body() shouldContain "Waiting for materials"
+            h.body() shouldContain "8/23"
+            System.getenv("CIVS_UI_PREVIEW_OUT")?.let { directory ->
+                h.player.setLocale(Locale.forLanguageTag("ru-RU"))
+                h.ui.showQueue(h.player)
+                exportUiScreen(directory, "queue-held-ru", h.screen, listOf(588, 380))
+                h.player.setLocale(Locale.US)
+                h.ui.showQueue(h.player)
+            }
+            h.click("queue_0")
+            h.screen.id shouldBe "civs.building-materials"
+            h.body() shouldContain "8/23"
+            h.body() shouldContain "Queued · No. 1"
+            h.body() shouldContain "Stone × 1"
+            h.body().contains("Water Bucket") shouldBe false
+            h.screen.buttons.map { it.id.value } shouldBe listOf("supply")
+            verify(exactly = 0) { h.host.buildingMaterials(any(), any()); h.host.startBuilding(any(), any()) }
+
+            every { h.host.buildingStatus(site.id) } returns "building-status.lands-denied"
+            h.ui.showQueue(h.player)
+            h.body() shouldContain "No permission"
+            h.body() shouldContain "8/23"
+            every { h.host.buildingStatus(site.id) } returns "building-status.builder-required"
+            h.ui.showQueue(h.player)
+            h.click("queue_0")
+            h.screen.id shouldBe "civs.building-workers"
+        }
+    }
+
     test("site starts join the existing construction queue and queued materials cannot enqueue twice") {
         withUi { h ->
             val base = settlement(h.player)
@@ -4290,6 +4422,7 @@ private class UiHarness(val paper: MockBukkitTestRuntime, private val realHistor
 
     init {
         every { player.closeDialog() } just Runs
+        every { player.hasPermission("arccivs.use") } returns true
         every { host.ready() } returns true
         every { host.unavailableReason() } returns null
         every { host.cityBusy(any()) } returns false
@@ -4300,6 +4433,9 @@ private class UiHarness(val paper: MockBukkitTestRuntime, private val realHistor
                     stock.forEach { (material, count) -> total[material] = (total[material] ?: 0) + count }
                 }
             }
+        }
+        every { host.availableMaterialsView(any()) } answers {
+            CompletableFuture.completedFuture(CivsMaterialsView(host.availableMaterials(firstArg()), true))
         }
         // Existing isolated UI fixtures use this map as their visible store. Locality is verified separately below.
         every { host.localMaterials(any(), any()) } answers { host.availableMaterials(firstArg()) }
@@ -4338,6 +4474,11 @@ private class UiHarness(val paper: MockBukkitTestRuntime, private val realHistor
         every { host.preview(any()) } answers { preview }
         every { host.selection(any()) } answers { selection }
         every { host.workerStatus(any()) } returns "workers.status.sleeping"
+        every { host.workerActivity(any(), any()) } answers {
+            val id = secondArg<UUID>()
+            val status = host.workerStatus(id)
+            CivsWorkerActivity(status, if (status == "workers.status.waiting-inputs") host.workerStatusInputs(id) else emptyList())
+        }
         every { host.toolRequest(any(), any()) } returns null
         every { host.workerRequest(any(), any()) } returns null
         every { host.giveWorkerRequest(any(), any(), any()) } returns CompletableFuture.completedFuture(Unit)
@@ -4347,7 +4488,10 @@ private class UiHarness(val paper: MockBukkitTestRuntime, private val realHistor
                 ?: List(33) { null }
         }
         every { host.transferResidentItem(any(), any(), any(), any(), any()) } returns CompletableFuture.completedFuture(Unit)
-        every { host.buildingStatus(any()) } returns "building-status.active"
+        every { host.buildingStatus(any(), any()) } answers { host.buildingStatus(secondArg<UUID>()) }
+        every { host.buildingStatus(any()) } answers {
+            if (firstArg<UUID>() in city?.constructionQueue.orEmpty()) "building-status.queued" else "building-status.active"
+        }
         every { host.buildingRequest(any(), any()) } returns null
         every { host.giveBuildingRequest(any(), any(), any()) } returns CompletableFuture.completedFuture(Unit)
         every { host.summonWorker(any(), any()) } returns CompletableFuture.completedFuture(Unit)
@@ -4546,6 +4690,7 @@ private fun uiSourceHashes(): Map<String, String> = listOf(
     "src/main/kotlin/ru/arc/civs/CivsTradeScreens.kt", "src/main/kotlin/ru/arc/civs/CivsTrade.kt",
     "src/main/kotlin/ru/arc/civs/CivsUi.kt", "src/main/kotlin/ru/arc/civs/CivsText.kt", "src/main/resources/locales.yml",
     "src/main/kotlin/ru/arc/civs/CivsStorageScreens.kt", "src/main/kotlin/ru/arc/civs/CivsBuildingScreens.kt",
+    "src/main/kotlin/ru/arc/civs/CivsBuildingCatalogScreens.kt", "src/main/kotlin/ru/arc/civs/CivsResidentScreens.kt",
     "src/main/kotlin/ru/arc/civs/CivsDialogPresentation.kt", "src/main/kotlin/ru/arc/civs/CivsResearchScreens.kt",
     "src/main/kotlin/ru/arc/civs/CivsResearch.kt", "src/main/resources/config.yml",
     "src/main/kotlin/ru/arc/civs/CivsResidentLife.kt", "src/main/kotlin/ru/arc/civs/CivsResidents.kt",

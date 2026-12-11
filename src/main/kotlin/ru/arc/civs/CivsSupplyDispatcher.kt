@@ -126,7 +126,7 @@ internal class CivsSupplyDispatcher(
     private val owner = Thread.currentThread()
     private val epoch = tasks.token()
     private val ownsWork = nativeWork == null
-    private val nativeWork = nativeWork ?: BudgetedTaskQueue(tasks, 64, 1_000_000L, System::nanoTime, MAXIMUM_JOBS)
+    internal val nativeWork = nativeWork ?: BudgetedTaskQueue(tasks, 64, 1_000_000L, System::nanoTime, MAXIMUM_JOBS)
     private val cities = linkedMapOf<UUID, City>()
     private val pending = linkedMapOf<UUID, City>()
     private val ownedExecutor = if (executor == null) BoundedAsyncExecutor("ArcCivs-supply", 1, MAXIMUM_JOBS) else null

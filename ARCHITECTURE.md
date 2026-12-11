@@ -183,7 +183,11 @@ through the unmodified hill. A pinned legacy town hall SITE keeps its anchor and
 receives the same preparation when activated; an active building upgrade retains
 its completed footprint.
 
-Native geometry reads share `CivsWorld`'s existing 2,048-cell / 2 ms scan budget.
+The Core queue meters each native scan step. `CivsWorld` also limits the four
+concurrent scans together to 2,048 cells or 2 ms per tick. A resumed turn
+revalidates world, ownership and chunk demand before reading more blocks.
+Foundation captures check retained approaches first. A blocked floor only
+changes the probe order of later candidates, which still read the live blocks.
 Rectangular height surveys append columns in scan order to an array sized for the
 validated bounds. Sparse water probes keep their explicit coordinates. The
 detached route search takes its own copy before applying proposed terrain.
@@ -409,7 +413,12 @@ can run explicitly detached permission and support-cost callbacks. Main owns
 Bukkit access and native route callbacks.
 Small demanded neighbourhoods are captured on the owner thread through the
 service's shared `BudgetedTaskQueue` (by default 10,000 operations or four milliseconds per
-tick across native work). A standalone navigation owner uses the same configured
+tick across native work). The same queue runs world scans, field work,
+maintenance and physical stock counts. Field work and maintenance each keep
+one pending pass, yielding between jobs. Movement keeps its own tick cadence.
+Chunk readiness for route envelopes is shared within a movement frame and
+invalidated by chunk events. Actual strides and arrivals still check live terrain.
+A standalone navigation owner uses the same configured
 limits. These are aggregate budgets between indivisible native calls,
 not a promise that copying collision geometry is free. Each route admits at
 most 4096 search nodes and 32768 captured cells. Missing chunks are unavailable;
@@ -553,7 +562,10 @@ only the latest dirty snapshot. Once per second the existing storage executor ma
 checkpoint one eligible dirty city, with at most one periodic task in flight. The first
 deadline is spread over five minutes by the city's UUID; the next deadline is five
 minutes after actual checkpoint completion. There is no catch-up batch, and a failed
-periodic attempt also waits five minutes before retrying. Explicit reload and stopping
+periodic attempt also waits five minutes before retrying. A synchronous executor
+refusal precedes any storage action and leaves the checkpoint eligible. Errors
+inside an accepted operation still follow that operation's recovery rules.
+Explicit reload and stopping
 drain every remaining dirty city. A crash may roll back this
 ordinary suffix; revisions are still admitted consecutively in RAM, while file snapshots
 may skip intermediate revisions. Founding, directory changes, deletion, captured
@@ -1009,6 +1021,11 @@ requested footprint in full within a configurable global budget of 2048 chunks,
 limits pending loads to four and acquisitions to two per tick, and releases leases
 on permission loss, city removal, reload, world unload and shutdown. Core owns
 reference-counted native ticket leases. Nearby viewers retain NPC admission priority.
+Each resident pulse builds at most eight admission plans and attempts at most
+two spawns across all settlements. Background candidates rotate by town and
+worker. When full, towns with low population coverage can receive one idle
+background slot per pulse. Observed residents and pending deliveries keep
+their slots.
 
 ## Warehouse logistics
 
@@ -1016,6 +1033,10 @@ Orders are derived from local ingredient shortages: one recipe cycle per assigne
 worker, less local stock and incoming cargo. Construction orders cover only the
 unpaid material remainder, delivered to a builder hut. Builders collect useful batches
 from their own huts into real inventory slots; placement consumes only carried items.
+After a confirmed empty pickup, the builder waits for new supply evidence,
+a bag or assignment change, or a different job. A 30-second fallback covers
+unobserved writes. A failed food pickup from an empty holder invalidates that
+holder immediately.
 A full builder bag can return spare ordinary blocks to its hut to fit the next row.
 Starting another builder session with sufficient carried supplies goes directly
 to work, including CONSTRUCTING between placement credits. A real deficit still
@@ -1173,6 +1194,10 @@ not change row indices or charge already paid rows again. Only that row's exact 
 inventory receipt together with the READY→PLACING transition and `reservedBatch`.
 Missing items persist WAITING_MATERIALS without any debit. A service pulse can check another waiting city while the previous city waits for its next material check. Open warehouse viewers do not defer it. Adding
 the required items resumes automatically. `materials` holds the unpaid remainder.
+The runtime indexes at most four active immutable plans. Each placement still
+checks the current order, reservation and world. If storage refuses a progress
+commit after a successful paste, the placer closes its write permission and
+retains the slot to retry only that commit.
 Paid rows retain their reservation across pause and in-process retry; restart resumes
 the latest checkpoint, subject to the same accepted crash rollback. Completing the row
 clears its reservation and advances within the bounded

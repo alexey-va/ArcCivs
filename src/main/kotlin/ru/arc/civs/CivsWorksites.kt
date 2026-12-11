@@ -197,15 +197,19 @@ internal class CivsWorksites(private val plugin: Plugin, private val worldAccess
         fun bounds(points: List<CivPosition>) = CivBox(
             CivPosition(points.minOf { it.x }, points.minOf { it.y }, points.minOf { it.z }),
             CivPosition(points.maxOf { it.x }, points.maxOf { it.y }, points.maxOf { it.z }))
-        val current = ZoneProtection(city.worldId,
-            CivBox(CivPosition(city.center.x - city.radius, 0, city.center.z - city.radius),
-                CivPosition(city.center.x + city.radius, 0, city.center.z + city.radius)),
+        val paths = protectedPaths(city)
+        val boundary = CivBox(CivPosition(city.center.x - city.radius, 0, city.center.z - city.radius),
+            CivPosition(city.center.x + city.radius, 0, city.center.z + city.radius))
+        // PathColumns already checked the complete building list, planned footprints and retained roads.
+        val last = zoneProtections[city.id]
+        if (last?.paths === paths && last.world == city.worldId && last.boundary == boundary) return
+        val current = ZoneProtection(city.worldId, boundary,
             buildSet {
                 civsProtectedBuildings(city).forEach { building ->
                     add(building.type to building.bounds)
                     CivsWorksiteLayouts.field(building).takeIf { it.isNotEmpty() }?.let { add(BuildingType.FARM to bounds(it)) }
                 }
-            }, protectedPaths(city))
+            }, paths)
         val previous = zoneProtections.put(city.id, current) ?: return
         if (current.world == previous.world && current.boundary == previous.boundary &&
             current.areas == previous.areas && current.paths.columns == previous.paths.columns) return
@@ -272,7 +276,8 @@ internal class CivsWorksites(private val plugin: Plugin, private val worldAccess
         reportedNeeds.keys.retainAll(workerIds)
         cursors.keys.retainAll(workerIds)
         mineSearches.keys.retainAll(workerIds)
-        professions.values.forEach { it.retain(workerIds, jobs.mapTo(hashSetOf()) { job -> job.third.id }) }
+        val buildingIds = jobs.mapTo(hashSetOf()) { it.third.id }
+        professions.values.forEach { it.retain(workerIds, buildingIds) }
         jobs.forEach { (city, worker, building) -> tickMineSearch(city, worker, building) }
         // Discovery retains only local observations; an unrelated write fences execution, not this scan.
         val availableJobs = jobs.filterNot { isPaused(it.first.id) }

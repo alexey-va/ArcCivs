@@ -74,7 +74,7 @@ internal fun CivsUi.townHallBodies(player: Player, city: Settlement, heading: Co
 internal fun CivsUi.showOverview(player: Player, feedback: Component? = null) {
     val city = city(player) ?: return
     val sleep = city.workers.isNotEmpty() && city.workers.all {
-        host.workerStatus(it.id).substringAfterLast('.') in setOf("sleeping", "no-viewers")
+        host.workerActivity(city.id, it.id).status.substringAfterLast('.') in setOf("sleeping", "no-viewers")
     }
     val construction = city.construction
     val hall = city.buildings.firstOrNull { it.type == BuildingType.TOWN_HALL }
@@ -434,17 +434,17 @@ internal fun CivsUi.showAutonomousBuildings(player: Player, cityId: UUID, page: 
 internal fun CivsUi.showAutonomousWorkers(player: Player, cityId: UUID, page: Int = 0) {
     val city = autonomousCity(player, cityId) ?: return
     val current = page.coerceIn(0, lastPage(city.workers.size))
-    val workers = city.workers.drop(current * PAGE_SIZE).take(PAGE_SIZE)
+    val workers = city.workers.drop(current * PAGE_SIZE).take(PAGE_SIZE).map { it to workerStatus(player, city, it) }
     present(player, "civs.autonomous-workers", "workers.title", listOfNotNull(
         body(tint(text.literal(city.name), LAND)), body(player, "autonomy.workers-help"),
         if (workers.isEmpty()) body(player, "autonomy.workers-empty") else presentation.paragraph(
-            civsJoinText(Component.newline(), workers.map { worker ->
-                tr(player, "common.detail", "label" to tint(text.literal(worker.name), PEOPLE), "value" to workerStatus(player, worker))
+            civsJoinText(Component.newline(), workers.map { (worker, status) ->
+                tr(player, "common.detail", "label" to tint(text.literal(worker.name), PEOPLE), "value" to status)
             })),
     ), buildList {
-        workers.forEachIndexed { index, worker ->
+        workers.forEachIndexed { index, (worker, status) ->
             add(valueButton(player, "worker_$index", "common.destination", text.literal(worker.name), PEOPLE,
-                workerStatus(player, worker)) { showWorker(player, worker.id, cityId = city.id) })
+                status) { showWorker(player, worker.id, cityId = city.id) })
         }
         pages(player, current, city.workers.size) { showAutonomousWorkers(player, city.id, it) }
     }, reopen = { showAutonomousWorkers(player, city.id, current) }, cityId = city.id)

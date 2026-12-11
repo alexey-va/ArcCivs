@@ -17,6 +17,7 @@ import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
+import java.util.concurrent.RejectedExecutionException
 
 class CivsTradeJournalTest : FunSpec({
     lateinit var h: TradeJournalFixture
@@ -70,14 +71,18 @@ class CivsTradeJournalTest : FunSpec({
         h.storage.hasClaim(tx.after) shouldBe false
     }
 
-    test("known stale RAM admission releases locks and does not create a false recovery intent") {
+    for ((reason, failure) in listOf(
+        "stale-city" to CivsRejection("stale-city"),
+        "city-busy" to CivsStorageAdmissionRejected(RejectedExecutionException("Storage queue is full")),
+    )) test("fresh RAM admission rejected as $reason releases locks and permits a retry") {
         val before = h.city
         val tx = h.prepare()
-        every { h.store.saveInventoryTransaction(tx) } returns CompletableFuture.failedFuture(CivsRejection("stale-city"))
+        every { h.store.saveInventoryTransaction(tx) } returns CompletableFuture.failedFuture(failure)
         val result = h.journal.submitTrade(before, tx)
         h.ticks()
-        shouldThrow<CompletionException> { result.join() }
+        CivsDiagnostics.rejection(shouldThrow<CompletionException> { result.join() })?.reason shouldBe reason
         h.journal.pendingCount shouldBe 0
+        h.busy.isEmpty() shouldBe true
         h.storage.hasClaim(before) shouldBe false
         h.player.inventory.getItem(0) shouldBe ItemStack(Material.EMERALD, 1)
         val next = h.prepare()
@@ -103,11 +108,12 @@ class CivsTradeJournalTest : FunSpec({
         verify(exactly = 0) { h.store.saveInventoryTransaction(any()) }
     }
 
-    test("failure after native mutation retains the RAM intent and reload retries without double credit or persistence") {
+    test("rejection after native mutation retains the RAM intent and reload retries without double credit or persistence") {
         h.persistence = { _, _ -> error("A same-process retry must stay in RAM mode") }
         val before = h.city
         val tx = h.prepare()
-        every { h.store.completeInventoryTransaction(tx) } returns CompletableFuture.failedFuture(IllegalStateException("RAM lane rejected completion"))
+        every { h.store.completeInventoryTransaction(tx) } returns
+            CompletableFuture.failedFuture(CivsStorageAdmissionRejected(RejectedExecutionException("Storage queue is full")))
         val result = h.journal.submitTrade(before, tx)
         h.ticks()
         shouldThrow<CompletionException> { result.join() }

@@ -9,6 +9,7 @@ import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.inventory.ItemStack
@@ -178,6 +179,151 @@ class CivsConstructionProgressServiceTest : FunSpec({
             h.commit(); resume.join()
             h.paper.performTicks(20)
             h.service.settlements().single().construction shouldBe village.construction
+            verify(exactly = 1) { h.blueprints.paste(any(), any(), any(), any(), any()) }
+            verify(exactly = 0) { h.store.saveInventoryTransaction(any()) }
+        }
+    }
+
+    test("a rejected plan read retries a paid row without a second debit") {
+        serviceScenario { h ->
+            val placement = h.incrementalPlacement(phase = ConstructionPhase.PLACING, paid = true)
+            val order = requireNotNull(placement.city.construction)
+            val plan = h.store.loadPlan(order.id).join()
+            every { h.store.loadPlan(order.id) } returnsMany listOf(
+                CompletableFuture.failedFuture(CivsStorageAdmissionRejected(RejectedExecutionException())),
+                CompletableFuture.completedFuture(plan))
+            h.start()
+            h.service.city(h.player)!!.construction shouldBe order
+            h.saves.size shouldBe 0
+            verify(exactly = 0) { h.blueprints.recover(any()); h.blueprints.paste(any(), any(), any(), any(), any()) }
+
+            h.time += 5_000; h.paper.performTicks(20)
+            verify(exactly = 1) { h.blueprints.recover(any()); h.worldAdapter.revalidate(any(), h.owner) }
+            verify(exactly = 1) { h.blueprints.paste(any(), any(), any(), any(), any()) }
+            verify(exactly = 0) { h.store.saveInventoryTransaction(any()) }
+            h.service.city(h.player)!!.construction shouldBe order
+        }
+    }
+
+    test("a synchronous crop refusal retries the reserved row without another debit") {
+        serviceScenario { h ->
+            val placement = h.incrementalPlacement()
+            val city = placement.city
+            val funded = city.copy(workers = city.workers.mapIndexed { index, worker ->
+                if (index == 0) CivsEquipment.collectSupplies(worker, mapOf("STONE" to 1L)) else worker
+            })
+            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(funded))
+            every { h.store.saveInventoryTransaction(any()) } answers { CompletableFuture.completedFuture(firstArg()) }
+            every { h.store.deleteInventoryTransaction(any()) } returns CompletableFuture.completedFuture(true)
+            var refused = false
+            every { h.blueprints.pasteParts(any(), any(), any(), any()) } answers {
+                if (!refused) {
+                    refused = true
+                    throw RejectedExecutionException()
+                }
+                CompletableFuture.completedFuture(listOf(firstArg<ArcSchematicSnapshot>()))
+            }
+            h.start(); h.commit()
+            val paid = h.service.city(h.player)!!
+            paid.construction!!.phase shouldBe ConstructionPhase.PLACING
+            paid.construction!!.payment!!.reservedBatch shouldBe 0
+            CivsEquipment.plainCount(paid.workers.first(), "STONE") shouldBe 0
+            constructionRuntime(h.service).isPlacing(city.id) shouldBe false
+            verify(exactly = 1) { h.store.saveInventoryTransaction(any()) }
+            verify(exactly = 0) { h.blueprints.paste(any(), any(), any(), any(), any()) }
+
+            h.time += 5_000; h.paper.performTicks(20)
+            verify(exactly = 2) { h.blueprints.pasteParts(any(), any(), any(), any()); h.worldAdapter.revalidate(any(), h.owner) }
+            verify(exactly = 1) { h.store.saveInventoryTransaction(any()); h.blueprints.paste(any(), any(), any(), any(), any()) }
+            placement.pasted.complete(ArcSchematicMutationResult(1, 0, false)); h.tick(); h.commit()
+            h.service.city(h.player)!!.construction!!.workDone shouldBe 1
+        }
+    }
+
+    test("a rejected retained capture read resumes the last row after a finished hall handoff") {
+        serviceScenario { h ->
+            val originalControl = CivPosition(0, 63, 0)
+            val hall = h.city.buildings.first().copy(level = 1, phase = BuildingPhase.SITE, control = originalControl,
+                schematicId = CivsBlueprints.schematicId("nordic", BuildingType.TOWN_HALL, 1))
+            val target = CivsAutonomousGeometry.atHeight(hall, hall.anchor.y + 1).copy(phase = BuildingPhase.CONSTRUCTING)
+            val control = requireNotNull(target.control)
+            val order = CivConstruction(UUID.randomUUID(), hall.id, 1, 1, 0, ConstructionPhase.READY_TO_PLACE, Stock(),
+                plannedBuilding = target, batches = CivConstructionBatches(1, 16), materials = emptyMap(),
+                payment = CivConstructionPayment())
+            val city = CivsRules.validate(h.city.copy(autonomy = CivAutonomy(), stock = Stock(),
+                inventory = CivInventory(CivStorageMode.PHYSICAL), workers = emptyList(),
+                buildings = listOf(hall.copy(control = control)), construction = order))
+            val plan = CivPlacementPlan(order.id, city.id, city.worldId, target,
+                listOf(CivPlanBlock(target.anchor, "minecraft:air", "minecraft:air")), "b".repeat(64))
+            val snapshot = mockk<ArcSchematicSnapshot>(relaxed = true)
+            val operation = mockk<ArcSchematicOperation>(relaxed = true)
+            every { operation.completion } returns CompletableFuture<ArcSchematicMutationResult>()
+            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(city))
+            every { h.store.loadPlan(order.id) } returns CompletableFuture.completedFuture(plan)
+            every { h.blueprints.recover(plan) } returns CompletableFuture.completedFuture(snapshot)
+            every { h.worldAdapter.revalidate(any(), h.owner) } returns CompletableFuture.completedFuture(Unit)
+            every { h.blueprints.pasteParts(snapshot, target, any(), any()) } returns CompletableFuture.completedFuture(listOf(snapshot))
+            every { h.blueprints.paste(snapshot, h.world.uid, target.anchor, any(), any(), any()) } returns operation
+            every { h.store.loadSchematic(order.id) } returnsMany listOf(
+                CompletableFuture.failedFuture(CivsStorageAdmissionRejected(RejectedExecutionException())),
+                CompletableFuture.completedFuture(byteArrayOf(1)))
+            every { h.store.saveSchematic(hall.id, any()) } returns CompletableFuture.completedFuture(Unit)
+            every { h.store.savePlan(plan.copy(id = hall.id)) } answers { CompletableFuture.completedFuture(firstArg()) }
+            every { h.store.saveInventoryTransaction(any()) } answers { CompletableFuture.completedFuture(firstArg()) }
+            every { h.store.deleteInventoryTransaction(any()) } returns CompletableFuture.completedFuture(true)
+            h.world.loadChunk(control.x shr 4, control.z shr 4)
+            h.world.loadChunk(target.entrance.x shr 4, target.entrance.z shr 4)
+            h.world.getBlockAt(originalControl.x, originalControl.y, originalControl.z).type = Material.AIR
+            h.world.getBlockAt(control.x, control.y, control.z).type = Material.BARREL
+            h.paper.addPlayer("HallViewer").teleport(org.bukkit.Location(h.world, .5, 65.0, .5))
+
+            h.start()
+            h.service.settlements().single().construction shouldBe order
+            verify(exactly = 1) { h.store.loadSchematic(order.id) }
+            verify(exactly = 0) { h.store.saveInventoryTransaction(any()) }
+
+            h.time += 5_000; h.paper.performTicks(20); h.commit()
+            verify(exactly = 2) { h.store.loadSchematic(order.id) }
+            verify(exactly = 1) {
+                h.store.saveSchematic(hall.id, any()); h.store.saveInventoryTransaction(any())
+                h.blueprints.paste(snapshot, h.world.uid, target.anchor, any(), any(), any())
+            }
+            val placing = h.service.settlements().single()
+            placing.construction!!.payment!!.reservedBatch shouldBe 0
+            placing.pendingControls.orEmpty() shouldBe emptyList()
+            placing.building(hall.id)!!.control shouldBe control
+        }
+    }
+
+    test("a rejected progress save retries the commit without repeating the finished paste") {
+        serviceScenario { h ->
+            val placement = h.incrementalPlacement(phase = ConstructionPhase.PLACING, paid = true)
+            val order = requireNotNull(placement.city.construction)
+            val point = requireNotNull(order.plannedBuilding).anchor
+            h.start()
+            val protection = h.plugin.server.servicesManager.load(ArcBlockProtectionService::class.java)!!
+            fun permitsNativeWrite() = protection.permitsSchematicMutation("arccivs-construction",
+                h.world.uid, point.x, point.y, point.z)
+            permitsNativeWrite() shouldBe true
+            placement.pasted.complete(ArcSchematicMutationResult(1, 0, false)); h.tick()
+            permitsNativeWrite() shouldBe false
+            val firstCommit = h.saves.single()
+            firstCommit.second.completeExceptionally(CivsStorageAdmissionRejected(RejectedExecutionException())); h.tick()
+            h.service.city(h.player)!!.construction shouldBe order
+            constructionRuntime(h.service).isPlacing(placement.city.id) shouldBe true
+            constructionRuntime(h.service).holdsAccessRepairCell(placement.city.id, point) shouldBe true
+            permitsNativeWrite() shouldBe false
+            h.saves.size shouldBe 1
+
+            h.paper.performTicks(100)
+            h.saves.size shouldBe 2
+            h.saves.last().first shouldBe firstCommit.first
+            h.commit()
+
+            val completed = requireNotNull(h.service.city(h.player)!!.construction)
+            completed.workDone shouldBe 1
+            completed.payment shouldBe CivConstructionPayment()
+            verify(exactly = 1) { h.blueprints.recover(any()); h.worldAdapter.revalidate(any(), h.owner) }
             verify(exactly = 1) { h.blueprints.paste(any(), any(), any(), any(), any()) }
             verify(exactly = 0) { h.store.saveInventoryTransaction(any()) }
         }

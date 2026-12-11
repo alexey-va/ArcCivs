@@ -334,6 +334,47 @@ class CivsSettlementLifecycleServiceTest : FunSpec({
         }
     }
 
+    test("a full storage queue defers checkpoints and allows a fresh assignment after capacity returns") {
+        val root = Files.createTempDirectory("civs-storage-admission-")
+        var full = false
+        var clock = 0L
+        val executor = Executor { task ->
+            if (full) throw RejectedExecutionException("Storage queue is full")
+            task.run()
+        }
+        try {
+            CivsStore(root, executor, checkpointClock = { clock }).use { store ->
+                serviceScenario(actualStore = store) { h ->
+                    val other = h.city.copy(id = UUID.randomUUID(), owner = UUID.randomUUID(), worldId = UUID.randomUUID(),
+                        workers = emptyList())
+                    store.save(h.city).join()
+                    store.save(other).join()
+                    h.start()
+                    store.stage(other.copy(revision = 1L)).join()
+                    clock += CivsStore.CHECKPOINT_INTERVAL_MILLIS
+
+                    full = true
+                    h.paper.performTicks(21)
+                    h.service.residentSettlements().map(Settlement::id).toSet() shouldBe setOf(h.city.id, other.id)
+                    store.checkpointStats().dirtyCities shouldBe 1
+                    val worker = h.city.workers.first().id
+                    val building = h.city.buildings.first().id
+                    val refused = h.service.assign(h.player, worker, building)
+                    CivsDiagnostics.rejection(shouldThrow<CompletionException> { h.await(refused) })?.reason shouldBe "city-busy"
+                    h.service.cityBusy(h.player) shouldBe false
+                    h.service.city(h.player) shouldBe h.city
+
+                    full = false
+                    h.paper.performTicks(21)
+                    store.checkpointStats().dirtyCities shouldBe 0
+                    store.checkpointStats().fullCityWrites[CivsCheckpointReason.PERIODIC] shouldBe 1L
+                    h.await(h.service.assign(h.player, worker, building)) shouldBe Unit
+                    h.service.city(h.player)!!.workers.first().assignment shouldBe building
+                }
+            }
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     test("an unknown write outcome blocks further mutations until authoritative reload") {
         serviceScenario { h ->
             h.start()

@@ -857,13 +857,20 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         builderClaims.clear(); preparedFinishes.clear(); staffingProbeAt.clear()
     }
 
+    fun selectedSupplyWork(workerId: UUID): CivWorldWork? = selected[workerId]?.takeUnless { it.carriedOnly }?.work
+
     /** Only an observed damaged column creates a request; healthy roads never reserve or receive supplies. */
+    fun requirements(city: Settlement, worker: CivWorker): Map<String, Long>? = selectedSupplyWork(worker.id)?.takeIf { work ->
+        eligible(city) && city.inventory?.mode == CivStorageMode.PHYSICAL && work.cycle == worker.completedCycles &&
+            work.buildingId == worker.assignment && work.inputs == inputs(city, work) && worker.cargo == null &&
+            !CivsResidents.isChild(worker) && city.building(work.buildingId)?.let {
+                it.type == BuildingType.BUILDER_HUT && it.phase == BuildingPhase.ACTIVE
+            } == true
+    }?.inputs
+
     fun requirements(city: Settlement): Map<UUID, Map<String, Long>> = if (!eligible(city) ||
         city.inventory?.mode != CivStorageMode.PHYSICAL) emptyMap() else city.workers.mapNotNull { worker ->
-        selected[worker.id]?.takeUnless { it.carriedOnly }?.work?.takeIf { work -> work.cycle == worker.completedCycles && work.buildingId == worker.assignment &&
-            work.inputs == inputs(city, work) && worker.cargo == null && !CivsResidents.isChild(worker) &&
-            city.building(work.buildingId)?.let { it.type == BuildingType.BUILDER_HUT && it.phase == BuildingPhase.ACTIVE } == true
-        }?.let { worker.id to it.inputs }
+        requirements(city, worker)?.let { worker.id to it }
     }.toMap()
 
     companion object {

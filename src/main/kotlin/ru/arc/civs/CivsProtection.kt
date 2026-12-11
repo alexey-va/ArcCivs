@@ -161,6 +161,8 @@ class CivsProtection(
         }
     }
 
+    fun isControl(worldId: UUID, point: CivPosition): Boolean = (worldId to point) in snapshot.controlEditors
+
     fun isProtected(worldId: UUID, x: Int, y: Int, z: Int, actor: UUID? = null): Boolean =
         isProtected(worldId, x, y, z, actor, false)
 

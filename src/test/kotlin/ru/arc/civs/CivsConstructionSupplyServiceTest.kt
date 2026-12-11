@@ -297,6 +297,11 @@ class CivsConstructionSupplyServiceTest : FunSpec({
                 results.single()["required"] shouldBe mapOf("STONE" to 1L)
                 results.single()["missing_after"] shouldBe mapOf("STONE" to 1L)
                 results.single()["amount"] shouldBe 0L
+                val city = requireNotNull(h.service.city(h.player))
+                val order = requireNotNull(city.construction)
+                h.service.builderSuppliesDue(city.copy(revision = city.revision + 1), worker) shouldBe false
+                val nextBill = order.copy(payment = CivConstructionPayment(awaiting = mapOf("OAK_LOG" to 1L)))
+                h.service.builderSuppliesDue(city.copy(construction = nextBill), worker) shouldBe true
                 val barrel = (h.world.getBlockAt(20, 63, 0).state as org.bukkit.block.Barrel).inventory
                 barrel.setItem(0, ItemStack(Material.STONE))
                 every { h.store.completeLocalInventory(any()) } answers {

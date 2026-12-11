@@ -488,6 +488,7 @@ internal class CivsAutonomousPlacement(
         @Volatile private var routeRefreshed = false
         private var keepOriginalApproach = false
         @Volatile private var nativeTerrainRejected = false
+        private var rejectedRetainedFloor: CivPosition? = null
         private var preferredPending = initialPlan != null
         private var remainingPrepared = skipPrepared
         private var preferredTerrace = false
@@ -814,8 +815,16 @@ internal class CivsAutonomousPlacement(
                     .copy(requiredGrass = piece?.requiredGrass.orEmpty()) }
             catch (failure: RuntimeException) { retryApproach(failure); return }
             phase = "earthworks"
-            await(world.captureTerraform(nativeCity, draft, executor, previous), { failure ->
-                if ((unwrap(failure) as? CivsRejection)?.reason == "autonomy-terrain") nativeTerrainRejected = true
+            val capture = if (rejectedRetainedFloor == null) draft else draft.copy(recheckRetainedFloor = rejectedRetainedFloor)
+            await(world.captureTerraform(nativeCity, capture, executor, previous), { failure ->
+                val refusal = unwrap(failure) as? CivsRejection
+                if (refusal?.reason == "autonomy-terrain") nativeTerrainRejected = true
+                if (refusal?.reason == "autonomy-no-path" && refusal.values["stage"] == "retained-clearance") {
+                    val x = refusal.values["x"]?.toIntOrNull()
+                    val y = refusal.values["y"]?.toIntOrNull()
+                    val z = refusal.values["z"]?.toIntOrNull()
+                    if (x != null && y != null && z != null) rejectedRetainedFloor = CivPosition(x, y, z)
+                }
                 retryApproach(failure)
             }) { terrain ->
                 phase = "route"

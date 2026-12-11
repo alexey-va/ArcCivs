@@ -40,8 +40,11 @@ internal class CivsCityHistory(
 
     fun record(level: Level, city: UUID?, line: String) {
         val at = clock.instant()
-        val detached = line.take(MAX_LINE_CHARACTERS).map { if (it.isISOControl()) ' ' else it }.joinToString("")
+        val clipped = line.take(MAX_LINE_CHARACTERS)
         executor.submit {
+            val detached = if (clipped.none { it.isISOControl() }) clipped else buildString(clipped.length) {
+                for (character in clipped) append(if (character.isISOControl()) ' ' else character)
+            }
             maintain(at.atZone(UTC).toLocalDate())
             flushGaps(at)
             try { append(city, at, level, detached) }

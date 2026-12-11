@@ -27,6 +27,19 @@ internal class CivsCitizenAudience(
         return viewers
     }
 
+    /** Conservative horizontal gate. The actual spawn (including a requested resurrection site) still needs a viewer in 3D. */
+    fun nearCity(city: Settlement, viewers: List<CitizenViewer>): Boolean {
+        val x = city.center.x + .5
+        val z = city.center.z + .5
+        return viewers.any { viewer ->
+            if (viewer.worldId != city.worldId) false else {
+                val dx = (kotlin.math.abs(viewer.point.x - x) - city.radius).coerceAtLeast(0.0)
+                val dz = (kotlin.math.abs(viewer.point.z - z) - city.radius).coerceAtLeast(0.0)
+                dx * dx + dz * dz <= viewerRange.toDouble() * viewerRange
+            }
+        }
+    }
+
     fun activeAt(cityId: UUID, worldId: UUID, point: CitizenPoint, viewers: List<CitizenViewer>): Boolean =
         !hydrating(cityId) && (backgroundActive(cityId) || citizenHasViewer(worldId, point, viewers, viewerRange))
 

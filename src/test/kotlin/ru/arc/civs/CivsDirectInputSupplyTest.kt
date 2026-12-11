@@ -177,6 +177,10 @@ class CivsDirectInputSupplyTest : FunSpec({
             plan.cargo.amount shouldBe 16L
             plan.destinationBuildingId shouldBe builder.assignment
             CivsLogistics.directInputAllowed(city, plan.cargo) shouldBe true
+            val hutId = requireNotNull(builder.assignment)
+            val before = h.service.settlements().single()
+            h.await(h.service.prepareResidentSupplies(city.id, builder.id, hutId)) shouldBe before
+            h.service.builderSuppliesDue(before, builder) shouldBe false
             val depotBefore = warehouse.contents.map { it?.clone() }
             source.storageContents.filterNotNull().sumOf { it.amount } shouldBe 80
             h.service.settlements().single().workers.first().cargo shouldBe null
@@ -187,6 +191,7 @@ class CivsDirectInputSupplyTest : FunSpec({
             h.await(h.service.pickupCargo(city.id, courier.id, plan.cargo)) shouldBe picked
             transactions.size shouldBe 1
             hut.isEmpty shouldBe true
+            h.service.builderSuppliesDue(picked, builder) shouldBe false
             val saved = h.await(h.service.dropoffCargo(city.id, courier.id, plan.cargo, plan.destinationBuildingId))
             saved.workers.first().cargo shouldBe null
             CivsEquipment.plainCount(saved.workers.first(), "COBBLESTONE") shouldBe 0
@@ -199,7 +204,13 @@ class CivsDirectInputSupplyTest : FunSpec({
             h.service.upkeepSupplyRequests(saved) { if (it == builder.assignment) mapOf("COBBLESTONE" to 16L) else emptyMap() } shouldBe emptyList()
             h.service.upkeepRequirements(saved) shouldBe mapOf(builder.id to mapOf("COBBLESTONE" to 1L))
             h.service.dropoffCargo(city.id, courier.id, plan.cargo, plan.destinationBuildingId).isCompletedExceptionally shouldBe true
-            transactions.map { it.after } shouldBe listOf(picked, saved)
+            h.service.builderSuppliesDue(saved, builder) shouldBe true
+            val supplied = h.await(h.service.prepareResidentSupplies(city.id, builder.id, hutId))
+            val equipped = supplied.workers.single { it.id == builder.id }
+            CivsEquipment.usableCount(equipped, "COBBLESTONE") shouldBe 16
+            hut.isEmpty shouldBe true
+            h.service.workInputsReady(supplied, equipped) shouldBe true
+            transactions.map { it.after } shouldBe listOf(picked, saved, supplied)
         }
     }
 

@@ -54,7 +54,7 @@ internal fun CivsUi.showBuildingInspection(player: Player, cityId: UUID, buildin
             add(details)
             if (building.type.isResidence) add(residentRoster(player, residents, details.width))
             if (building.type != BuildingType.HOUSE && workers.isNotEmpty()) add(body(civsJoinText(Component.newline(), workers.map {
-                tr(player, "common.detail", "label" to tint(text.literal(it.name), PEOPLE), "value" to workerStatus(player, it))
+                tr(player, "common.detail", "label" to tint(text.literal(it.name), PEOPLE), "value" to workerStatus(player, city, it))
             })))
         }
         if (building.type == BuildingType.WAREHOUSE || building.type == BuildingType.TOWN_HALL) {
@@ -143,7 +143,7 @@ internal fun CivsUi.showBuilding(player: Player, buildingId: UUID, error: Compon
                     else if (building.type == BuildingType.FARM) materialName(player, material)
                     else tr(player, "buildings.output", "amount" to CivsProduction.amount(building), "resource" to materialName(player, material)))
             }
-            city.construction?.takeIf { it.buildingId == buildingId }?.let { order ->
+            city.constructionOrder(buildingId)?.let { order ->
                 add(tr(player, "label.construction") to tr(player, "common.fraction", "value" to order.workDone, "limit" to order.workRequired))
             }
         }, if (building.type.isResidence) DialogTables.PanelSkin.COCOA else DialogTables.PanelSkin.NAVY),
@@ -297,7 +297,7 @@ internal fun CivsUi.showBuildingWorkers(player: Player, buildingId: UUID, page: 
             val selected = worker.assignment == buildingId
             if (selected || assigned < slots) add(valueButton(player, "worker_$index", if (selected) "workers.remove-choice" else "common.choice",
                 text.literal(worker.name), if (selected) COMMIT else PEOPLE,
-                worker.assignment?.let(city::building)?.let { buildingName(player, it.type, it.level) } ?: workerStatus(player, worker)) {
+                worker.assignment?.let(city::building)?.let { buildingName(player, it.type, it.level) } ?: workerStatus(player, city, worker)) {
                 perform(player, "civs.building-workers", "workers.building-title", { host.assign(player, worker.id, if (selected) null else buildingId) },
                     success = { showBuildingWorkers(player, buildingId, current) }, failure = { showBuildingWorkers(player, buildingId, current, it) })
             })
@@ -495,19 +495,21 @@ internal fun CivsUi.queuePosition(city: Settlement, buildingId: UUID): Int? =
     city.constructionQueue.orEmpty().indexOf(buildingId).takeIf { it >= 0 }?.plus(1)
 
 
-internal fun CivsUi.buildingStatus(player: Player, city: Settlement, building: CivBuilding): Component {
-    queuePosition(city, building.id)?.let { return tint(tr(player, "building-status.queued", "position" to it), STOCK) }
-    val status = host.buildingStatus(building.id)
-    val inputs = if (status.removePrefix("building-status.") == "waiting-inputs")
-        city.workers.filter { it.assignment == building.id }.flatMap { host.workerStatusInputs(it.id) }.distinct()
+internal fun CivsUi.buildingStatus(player: Player, city: Settlement, building: CivBuilding,
+    status: String = host.buildingStatus(city.id, building.id)): Component {
+    val position = queuePosition(city, building.id)?.let { tint(tr(player, "building-status.queued", "position" to it), STOCK) }
+    if (status == "building-status.queued" && position != null) return position
+    val inputs = if (status == "building-status.waiting-inputs")
+        city.workers.filter { it.assignment == building.id }.flatMap { host.workerActivity(city.id, it.id).inputs }.distinct()
         else emptyList()
-    return tint(text.buildingStatus(player, city, building, status, inputs),
+    val state = tint(text.buildingStatus(player, city, building, status, inputs),
         statusColor(text.buildingStatusKey(city, building, status)))
+    return position?.append(Component.newline())?.append(state) ?: state
 }
 
 
 internal fun CivsUi.buildingSummaryStatus(player: Player, city: Settlement, building: CivBuilding): Component {
-    queuePosition(city, building.id)?.let { return tint(tr(player, "building-status.queued", "position" to it), STOCK) }
+    if (queuePosition(city, building.id) != null) return buildingStatus(player, city, building)
     val order = city.construction?.takeIf { it.buildingId == building.id }
     if (order != null) {
         val state = tint(tr(player, if (order.targetLevel > building.level) "buildings.upgrading" else "buildings.constructing",

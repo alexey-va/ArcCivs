@@ -16,9 +16,19 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicReference
+
+/** The storage task never started. A rejected follow-up does not undo earlier accepted work. */
+internal class CivsStorageAdmissionRejected(cause: RejectedExecutionException) : RejectedExecutionException(cause) {
+    fun asRejection() = CivsRejection("city-busy").apply { initCause(this@CivsStorageAdmissionRejected) }
+}
+
+internal fun Throwable?.storageAdmissionRejection(): CivsStorageAdmissionRejected? =
+    (if (this is CompletionException) cause else this) as? CivsStorageAdmissionRejected
 
 internal class CivsCheckpointFailure(val failures: Map<UUID, Throwable>) :
     IllegalStateException("Could not checkpoint settlements ${failures.keys}", failures.values.first()) {
@@ -1331,6 +1341,8 @@ class CivsStore(
 
     private fun <T> enqueue(action: () -> T): CompletableFuture<T> = try {
         CompletableFuture.supplyAsync({ synchronized(ioLock) { action() } }, executor)
+    } catch (error: RejectedExecutionException) {
+        CompletableFuture.failedFuture(CivsStorageAdmissionRejected(error))
     } catch (error: RuntimeException) {
         CompletableFuture.failedFuture(error)
     }

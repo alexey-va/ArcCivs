@@ -160,19 +160,34 @@ internal class CivsCityDiagnostics(
             else -> mapOf("error" to "unknown-system")
         }
     }
-    fun workerStatus(workerId: UUID): String {
-        val city = records.cities.values.firstOrNull { it.workers.any { worker -> worker.id == workerId } }
-            ?: return "workers.status.unavailable"
-        val worker = city.workers.first { it.id == workerId }
+    fun workerStatus(workerId: UUID): String =
+        records.cities.values.firstNotNullOfOrNull { city ->
+            city.workers.firstOrNull { it.id == workerId }?.let { workerStatus(city, it) }
+        } ?: "workers.status.unavailable"
+
+    fun workerActivity(cityId: UUID, workerId: UUID): CivsWorkerActivity {
+        val city = records.cities[cityId]
+        val worker = city?.workers?.firstOrNull { it.id == workerId }
+        if (city == null || worker == null) return CivsWorkerActivity("workers.status.unavailable")
+        val status = workerStatus(city, worker)
+        return CivsWorkerActivity(status, if (status == "workers.status.waiting-inputs")
+            authority.workStatusInputs(city, worker) else emptyList())
+    }
+
+    private fun workerStatus(city: Settlement, worker: CivWorker): String {
         if (city.pendingDeletion != null) return "workers.status.waiting"
         if (city.autonomy?.paused == true) return "workers.status.autonomy-paused"
         if (city.id in records.unhealthy && inventoryJournal.pending(city.id)) return "workers.status.inventory-recovery"
         if (city.id in records.unhealthy) return "workers.status.storage-unavailable"
+        citizens.observedStatus(city, worker)?.let { status ->
+            return if (status == "workers.status.construction-paused")
+                "workers.status.${constructionFailureStatus(city.construction?.failure)}" else status
+        }
         citizenPlan(city, worker)?.idleReason?.let {
             val reason = if (it == "construction-paused") constructionFailureStatus(city.construction?.failure) else it
             return "workers.status.$reason"
         }
-        val status = citizens.status(workerId)
+        val status = citizens.status(worker.id)
         return if (status in setOf("workers.status.unassigned", "workers.status.no-construction", "workers.status.building-unavailable",
                 "workers.status.construction-paused", "workers.status.waiting-materials", "workers.status.placing")) "workers.status.waiting" else status
     }
@@ -180,9 +195,19 @@ internal class CivsCityDiagnostics(
     fun workerStatusInputs(workerId: UUID): List<String> =
         if (workerStatus(workerId) == "workers.status.waiting-inputs") citizens.statusInputs(workerId) else emptyList()
 
-    fun buildingStatus(buildingId: UUID): String {
-        val city = records.cities.values.firstOrNull { it.building(buildingId) != null } ?: return "building-status.paused"
-        val building = requireNotNull(city.building(buildingId))
+    fun buildingStatus(buildingId: UUID): String =
+        records.cities.values.firstNotNullOfOrNull { city ->
+            city.building(buildingId)?.let { buildingStatus(city, it) }
+        } ?: "building-status.paused"
+
+    fun buildingStatus(cityId: UUID, buildingId: UUID): String {
+        val city = records.cities[cityId] ?: return "building-status.paused"
+        val building = city.building(buildingId) ?: return "building-status.paused"
+        return buildingStatus(city, building)
+    }
+
+    private fun buildingStatus(city: Settlement, building: CivBuilding): String {
+        val buildingId = building.id
         val order = city.construction?.takeIf { it.buildingId == buildingId }
         val status = when {
             city.pendingDeletion != null -> "deleting"
@@ -193,8 +218,15 @@ internal class CivsCityDiagnostics(
             order?.phase in setOf(ConstructionPhase.PLACING, ConstructionPhase.READY_TO_PLACE) -> "placing"
             buildingId in city.constructionQueue.orEmpty() -> {
                 val held = city.constructionOrder(buildingId)
-                if (held?.phase == ConstructionPhase.WAITING_MATERIALS) "waiting-materials"
-                else (construction.queueFailure(city.id, buildingId) ?: held?.failure)?.let(::constructionFailureStatus) ?: "queued"
+                val failure = construction.queueFailure(city.id, buildingId) ?: held?.failure
+                when (failure) {
+                    null -> if (held?.phase == ConstructionPhase.WAITING_MATERIALS) "waiting-materials" else "queued"
+                    "materials-required" -> "waiting-materials"
+                    "world-unavailable", "chunks-unloaded", "chunk-unloaded" -> "chunk-unloaded"
+                    "builder-unavailable" -> "builder-unavailable"
+                    "world-busy" -> "waiting-placement"
+                    else -> constructionFailureStatus(failure)
+                }
             }
             building.phase == BuildingPhase.SITE -> "site"
             else -> {
@@ -204,7 +236,7 @@ internal class CivsCityDiagnostics(
                 } == true }
                 if (workers.isEmpty()) {
                     if (order != null) "builder-required" else if (CivsRules.slots(city, building) > 0) "no-workers" else "active"
-                } else workers.map { workerStatus(it.id).removePrefix("workers.status.") }.let { states ->
+                } else workers.map { workerStatus(city, it).removePrefix("workers.status.") }.let { states ->
                     val selected = states.firstOrNull { it in setOf("working", "moving-to-work", "moving-to-storage") } ?: states.first()
                     when (selected) {
                         "delivering" -> "working"

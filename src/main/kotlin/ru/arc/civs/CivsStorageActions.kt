@@ -37,6 +37,7 @@ internal class CivsStorageActions(
     private val autoMigrations = CivsCityTurns()
     private val constructionReturns = CivsCityTurns()
     private val returnCursors = mutableMapOf<UUID, Int>()
+    private val materialReads = mutableMapOf<UUID, CompletableFuture<CivsMaterialsView>>()
 
     /** Explicit console maintenance only; never restores a chest again after a player removes it. */
     internal fun repairBuildingStorage(cityId: UUID, buildingId: UUID): CompletableFuture<Map<String, Int>> =
@@ -230,6 +231,40 @@ internal class CivsStorageActions(
         }
 
     fun availableMaterials(player: Player): Map<String, Long> = storage.available(authority.managed(player))
+
+    fun availableMaterialsView(player: Player): CompletableFuture<CivsMaterialsView> {
+        val city = authority.managed(player)
+        val mode = city.inventory?.mode ?: throw CivsRejection("materials-migration-pending")
+        if (mode == CivStorageMode.VIRTUAL)
+            return CompletableFuture.completedFuture(CivsMaterialsView(storage.available(city), true))
+
+        fun view(current: Settlement, capture: CivSupplyCaptureResult): CivsMaterialsView? {
+            val amounts = capture.plainStock ?: return null
+            if (current.buildings.size != capture.stores.size || current.buildings.any { it.id !in capture.stores } ||
+                !storage.supplyCaptureCurrent(current, capture, requireComplete = capture.complete, requireStableContents = true)) return null
+            return CivsMaterialsView(amounts, capture.complete)
+        }
+
+        val previous = (supply.observation(city.id)?.inputKey as? CivSupplyObservation)?.capture
+        previous?.let { view(city, it) }?.let { return CompletableFuture.completedFuture(it) }
+        val shared = materialReads[city.id] ?: run {
+            val cursor = storage.startSupplyCapture(city)
+            val future = supply.nativeWork.submit({ authority.ready() && city.id !in records.unhealthy &&
+                records.cities[city.id]?.let { it.pendingDeletion == null && it.inventory?.mode == mode &&
+                    it.owner == city.owner && it.worldId == city.worldId } == true }, cursor::step).thenApply {
+                view(requireNotNull(records.cities[city.id]), requireNotNull(cursor.result))
+                    ?: throw CivsRejection("storage-observation-stale")
+            }
+            materialReads[city.id] = future
+            future.whenComplete { _, _ -> materialReads.remove(city.id, future) }
+            future
+        }
+        return shared.thenApply { result ->
+            rejectIf(!player.isOnline || authority.managed(player).id != city.id, "not-authorized")
+            result
+        }
+    }
+
     fun constructionAvailable(player: Player, buildingId: UUID): Map<String, Long> =
         storage.constructionAvailable(authority.managed(player).also { rejectIf(it.building(buildingId) == null, "building-not-found") }, buildingId)
     fun localMaterials(player: Player, buildingId: UUID): Map<String, Long> =

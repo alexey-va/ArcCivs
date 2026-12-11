@@ -25,11 +25,23 @@ class CivsConstructionSchedulingTest : FunSpec({
     test("builder waits yield both native slots only after acknowledgement and resume the same paid row") {
         MockBukkitTestRuntime.open().use { paper ->
             ConstructionSchedulingFixture(paper).use { h ->
-                val first = h.addCity(1)
+                var planScans = 0
+                val first = h.addCity(1, capturedBlocks = { cells ->
+                    object : AbstractList<CivPlanBlock>() {
+                        override val size get() = cells.size
+                        override fun get(index: Int) = cells[index]
+                        override fun iterator(): Iterator<CivPlanBlock> {
+                            planScans++
+                            return cells.iterator()
+                        }
+                    }
+                })
                 val second = h.addCity(2, terrain = true)
                 h.arrived += first
                 h.pulse()
                 h.runtime.activeCount shouldBe 2
+                val initialPlanScans = planScans
+                (initialPlanScans > 0) shouldBe true
                 val firstPaste = h.pastes.getValue(first).single()
                 firstPaste.ready.asBoolean shouldBe true
                 firstPaste.write()
@@ -80,6 +92,7 @@ class CivsConstructionSchedulingTest : FunSpec({
                 val resumed = h.pastes.getValue(first).last()
                 resumed.ready.asBoolean shouldBe true
                 h.validations.count { it == first } shouldBe 2
+                planScans shouldBe initialPlanScans
                 resumed.write() // The retained native cell is already correct on the resumed capture.
                 resumed.completion.complete(ArcSchematicMutationResult(0, 1, false))
                 h.tick()
@@ -324,7 +337,8 @@ private class ConstructionSchedulingFixture(private val paper: MockBukkitTestRun
         }
     }
 
-    fun addCity(number: Int, terrain: Boolean = false, paid: Boolean = true): UUID {
+    fun addCity(number: Int, terrain: Boolean = false, paid: Boolean = true,
+        capturedBlocks: (List<CivPlanBlock>) -> List<CivPlanBlock> = { it }): UUID {
         val anchor = CivPosition(number * 32, 64, 0)
         val upper = anchor.copy(y = 65)
         val building = CivBuilding(UUID(301, number.toLong()), BuildingType.HOUSE, 1, anchor, 0, "fixture/house",
@@ -341,8 +355,8 @@ private class ConstructionSchedulingFixture(private val paper: MockBukkitTestRun
         val order = requireNotNull(city.construction)
         val route = anchor.copy(x = anchor.x - 1)
         val earth = CivPlanBlock(route.copy(y = 63), "minecraft:air", "minecraft:dirt")
-        val plan = CivPlacementPlan(order.id, city.id, city.worldId, building, listOf(
-            CivPlanBlock(anchor, "minecraft:air", "minecraft:stone"), CivPlanBlock(upper, "minecraft:air", "minecraft:stone")),
+        val plan = CivPlacementPlan(order.id, city.id, city.worldId, building, capturedBlocks(listOf(
+            CivPlanBlock(anchor, "minecraft:air", "minecraft:stone"), CivPlanBlock(upper, "minecraft:air", "minecraft:stone"))),
             "a".repeat(64), if (terrain) CivTerraformPlan(CivBox(earth.position, earth.position),
                 listOf(earth), listOf(route), 63, 1, 0) else null)
         val snapshot = mockk<ArcSchematicSnapshot>()

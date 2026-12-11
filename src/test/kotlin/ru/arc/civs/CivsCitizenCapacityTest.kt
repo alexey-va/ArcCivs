@@ -7,8 +7,135 @@ import org.bukkit.Material
 import org.bukkit.block.Barrel
 import org.bukkit.inventory.ItemStack
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 
 class CivsCitizenCapacityTest : FunSpec({
+    test("distant towns in the same world spend no plans and a visible roster shares one plan budget") {
+        residentRuntime { h ->
+            val original = h.city.workers.single()
+            val nearby = List(CivsCitizenAdmissions.PLAN_LIMIT + 10) { original.copy(id = UUID.randomUUID()) }
+            h.city = h.city.copy(workers = listOf(original) + nearby)
+            val distant = h.city.copy(id = UUID.randomUUID(), center = h.city.center.copy(x = 2_000),
+                workers = List(12) { original.copy(id = UUID.randomUUID()) })
+            h.otherCities.add(distant)
+            val probed = mutableSetOf<UUID>()
+            h.courierProvider = { _, worker -> probed += worker.id; null }
+            h.owner.pulse(2_000)
+            val planned = probed - original.id
+            planned.size shouldBe CivsCitizenAdmissions.PLAN_LIMIT
+            planned.all { id -> nearby.any { it.id == id } } shouldBe true
+            repeat(nearby.size) { pulse -> h.owner.pulse(3_000L + pulse * 1_000) }
+            probed.containsAll(nearby.map { it.id }) shouldBe true
+            probed.intersect(distant.workers.mapTo(hashSetOf()) { it.id }) shouldBe emptySet()
+        }
+    }
+
+    test("background residents from every town get a safe turn when there are fewer slots than towns") {
+        residentRuntime { h ->
+            h.maxActive = 1
+            h.background = true
+            h.world.time = 3_000
+            val viewer = requireNotNull(h.paper.server.getPlayer("ResidentViewer"))
+            viewer.teleport(Location(h.world, 240.5, 64.0, .5))
+            val original = h.city.workers.single()
+            h.city = h.city.copy(workers = listOf(original, original.copy(id = UUID.randomUUID())))
+            repeat(2) { h.otherCities += h.city.copy(id = UUID.randomUUID(),
+                workers = List(2) { original.copy(id = UUID.randomUUID()) }) }
+            h.recreateResidents()
+            h.owner.pulse(2_000)
+            fun active() = h.owner.collisionActors().single().uniqueId
+            val first = active()
+            h.owner.pulse(3_000)
+            active() shouldBe first
+            val seen = mutableSetOf(first)
+            repeat(12) { pulse ->
+                h.owner.pulse(2_000L + (pulse + 1) * CivsRules.PRODUCTION_INTERVAL)
+                seen += active()
+            }
+            seen shouldBe (listOf(h.city) + h.otherCities).flatMap { it.workers }.mapTo(hashSetOf()) { it.id }
+        }
+    }
+
+    test("a town reaching capacity first gives surplus idle slots to another town, keeping observed actors") {
+        residentRuntime { h ->
+            h.background = true
+            h.maxActive = 3
+            h.world.time = 3_000
+            val original = h.city.workers.single()
+            h.city = h.city.copy(workers = listOf(original) + List(2) { original.copy(id = UUID.randomUUID()) })
+            h.recreateResidents()
+            h.owner.pulse(2_000)
+            h.owner.pulse(3_000)
+            val townsfolk = h.city.workers.mapTo(hashSetOf()) { it.id }
+            fun active() = h.owner.collisionActors().mapTo(hashSetOf()) { it.uniqueId }
+            active() shouldBe townsfolk
+            val other = h.city.copy(id = UUID.randomUUID(), workers = List(3) { original.copy(id = UUID.randomUUID()) })
+            h.otherCities += other
+            h.owner.pulse(4_000)
+            active() shouldBe townsfolk
+            requireNotNull(h.paper.server.getPlayer("ResidentViewer")).teleport(Location(h.world, 240.5, 64.0, .5))
+            h.owner.pulse(5_000)
+            active().intersect(townsfolk).size shouldBe 2
+            active().size shouldBe 3
+        }
+    }
+
+    test("a visible newcomer takes the only slot from a background tavernkeeper waiting at the counter") {
+        residentRuntime { h ->
+            try {
+                val keeper = h.standingTavernkeeper()
+                h.city = h.city.copy(workers = h.city.workers.filter { it.id == keeper })
+                h.maxActive = 1
+                h.background = true
+                h.recreateResidents()
+                h.owner.pulse(5_000)
+                if (h.phase(keeper) != CitizenPhase.WORKING) {
+                    h.actor(keeper).npc.teleport(requireNotNull(h.routeTarget(keeper)))
+                    h.owner.pulse(6_000)
+                }
+                h.phase(keeper) shouldBe CitizenPhase.WORKING
+                h.actor(keeper).plan.idleReason shouldBe null
+                h.owner.canReassign(h.city.id, keeper) shouldBe true
+                val neighbour = h.visitNextTown()
+                h.owner.pulse(7_000)
+                h.owner.collisionActors().single().uniqueId shouldBe neighbour
+            } finally { CivsWorksiteLayouts.installCatalog(emptyMap()) }
+        }
+    }
+
+    test("a visible newcomer waits while the background tavernkeeper is collecting the seated guest's food") {
+        residentRuntime { h ->
+            try {
+                h.maxActive = 2
+                h.background = true
+                h.recreateResidents()
+                val keeper = h.standingTavernkeeper()
+                val tavern = h.city.buildings.first { it.type == BuildingType.TAVERN }
+                h.city = h.city.copy(workers = h.city.workers.map {
+                    if (it.id == keeper) it else it.copy(inventory = mapOf("IRON_AXE" to 1L))
+                })
+                h.tavernServiceSource = CivResidentFoodSource(tavern.id, requireNotNull(tavern.control), CivPosition(8, 64, 0))
+                val pickup = CompletableFuture<Settlement>()
+                h.physicalFoodPickup = { pickup }
+                h.owner.residentLifeEnabled = true
+                h.navigationNow = 5_000
+                h.owner.pulse(5_000)
+                for (tick in 1..800) {
+                    if (h.actor(keeper).tavernService?.pickup === pickup) break
+                    h.navigate()
+                    if (tick % 20 == 0) h.owner.pulse(requireNotNull(h.navigationNow))
+                }
+                val session = requireNotNull(h.actor(keeper).tavernService)
+                session.pickup shouldBe pickup
+                h.visitNextTown()
+                h.owner.pulse(requireNotNull(h.navigationNow) + 1_000)
+                h.owner.collisionActors().map { it.uniqueId }.toSet() shouldBe setOf(keeper, h.workerId)
+                h.actor(keeper).tavernService shouldBe session
+                pickup.isDone shouldBe false
+            } finally { CivsWorksiteLayouts.installCatalog(emptyMap()) }
+        }
+    }
+
     test("a funded background worker gets an idle slot without displacing viewers or pending work") {
         residentRuntime { h ->
             h.maxActive = 1
@@ -65,3 +192,15 @@ class CivsCitizenCapacityTest : FunSpec({
         }
     }
 })
+
+private fun ResidentRuntime.visitNextTown(): UUID {
+    val position = CivPosition(216, 64, 8)
+    world.loadChunk(position.x shr 4, position.z shr 4)
+    val hall = city.buildings.first { it.type == BuildingType.TOWN_HALL }.copy(id = UUID.randomUUID(),
+        anchor = position, entrance = position, control = null, bounds = CivBox(position, position))
+    val neighbour = CivWorker(UUID.randomUUID(), "Neighbour", null)
+    otherCities += Settlement(UUID.randomUUID(), UUID.randomUUID(), "Other town", world.uid, position, 96,
+        city.style, Stock(), listOf(hall), listOf(neighbour))
+    requireNotNull(paper.server.getPlayer("ResidentViewer")).teleport(position.location(world))
+    return neighbour.id
+}

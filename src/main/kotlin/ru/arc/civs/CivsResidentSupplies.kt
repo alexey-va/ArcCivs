@@ -8,6 +8,7 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 
 private const val UPKEEP_SUPPLY_BUFFER = 16L
+private const val EMPTY_BUILDER_SUPPLY_REVIEW_MILLIS = 30_000L
 
 internal class CivsResidentSupplies(
     private val authority: CivsService,
@@ -26,7 +27,10 @@ internal class CivsResidentSupplies(
 ) {
     private val cargoRequests get() = cargoRequestsOwner()
     private var testingSupplyCursor = 0
-    private val supplyNoopDiagnostics = linkedMapOf<UUID, String>()
+    private data class EmptyBuilderSupply(val diagnostic: String, val buildingId: UUID, val worker: CivWorker,
+        val order: CivConstruction?, val roadFloor: CivPosition?, val required: Map<String, Long>?,
+        val storeRevision: Long, val virtualStock: Map<String, Long>?, val buffer: CivConstructionStorageBuffer?, val checkedAt: Long)
+    private val emptyBuilderSupplies = linkedMapOf<UUID, EmptyBuilderSupply>()
     private val autoSupplies = CivsAutoSupplies()
     private val autoSupplyTurns = CivsCityTurns()
 
@@ -188,7 +192,7 @@ internal class CivsResidentSupplies(
         if (building.type == BuildingType.UNIVERSITY) return CivsRules.productionAvailable(city, building)
         if (CivsRules.isBuilder(city, building)) {
             if (roadMaintenance.waitingInputsReady(city, worker)) return true
-            val order = city.construction ?: return roadMaintenance.requirements(city)[worker.id]?.let {
+            val order = city.construction ?: return roadMaintenance.requirements(city, worker)?.let {
                 CivsEquipment.inputsReady(worker, it, authority.planningBuildingStock(city, building.id))
             } ?: true
             if (order.payment == null || order.payment.reservedBatch != null) return true
@@ -252,6 +256,21 @@ internal class CivsResidentSupplies(
             }
         }
 
+    /** A confirmed empty pickup sleeps until its source, bag or job changes. Silent native writers get a bounded retry. */
+    fun builderSuppliesDue(city: Settlement, worker: CivWorker): Boolean {
+        val empty = emptyBuilderSupplies[worker.id] ?: return true
+        if (authority.now() - empty.checkedAt !in 0 until EMPTY_BUILDER_SUPPLY_REVIEW_MILLIS ||
+            worker.assignment != empty.buildingId || worker.completedCycles != empty.worker.completedCycles ||
+            worker.items != empty.worker.items || worker.inventory != empty.worker.inventory ||
+            city.construction != empty.order || storage.supplyRevision(city, empty.buildingId) != empty.storeRevision ||
+            city.inventory?.buildingMaterials?.get(empty.buildingId.toString()) != empty.virtualStock ||
+            city.inventory?.constructionBuffers?.get(empty.buildingId.toString()) != empty.buffer) return true
+        val order = city.construction
+        if (order != null) return (order.payment?.awaiting ?: construction.supplyNeed(city)) != empty.required
+        val work = roadMaintenance.selectedSupplyWork(worker.id)
+        return work?.upkeep?.floor != empty.roadFloor || work?.inputs != empty.required
+    }
+
     internal fun prepareResidentSupplies(cityId: UUID, workerId: UUID, buildingId: UUID, craftJobId: UUID? = null): CompletableFuture<Settlement> =
         authority.action("resident_supplies", null, "city" to cityId, "worker" to workerId, "building" to buildingId) {
             authority.afterCityAvailable(cityId) {
@@ -288,7 +307,7 @@ internal class CivsResidentSupplies(
                         rejectIf(worker.assignment != buildingId || worker.cargo != null || CivsResidents.isChild(worker), "invalid-assignment")
                         if (builder) {
                             if (city.construction == null) {
-                                required = roadMaintenance.requirements(city)[workerId] ?: throw CivsRejection("no-construction")
+                                required = roadMaintenance.requirements(city, worker) ?: throw CivsRejection("no-construction")
                                 val stock = storage.buildingAvailable(city, buildingId)
                                 val pickup = CivsEquipment.storageInputs(worker,
                                     requireNotNull(required).mapValues { (_, count) -> maxOf(count, UPKEEP_SUPPLY_BUFFER) })
@@ -316,7 +335,7 @@ internal class CivsResidentSupplies(
                     before.copy(workers = before.workers.map { if (it.id == workerId) worker else it },
                         inventory = inventory, revision = Math.addExact(before.revision, 1))
                 }.thenApply { saved ->
-                    construction.materialsChanged(cityId)
+                    if (supplyChanged) construction.materialsChanged(cityId)
                     if (!reportSupply) return@thenApply saved
                     val worker = requireNotNull(supplied)
                     val carriedAfter = CivsEquipment.available(worker, emptyMap())
@@ -328,13 +347,17 @@ internal class CivsResidentSupplies(
                         "missing_after" to required?.let { CivsEquipment.storageInputs(worker, it) },
                         "carried_before" to carriedBefore, "carried_after" to carriedAfter,
                         "picked" to picked, "returned" to returned, "amount" to picked.values.sum())
-                    val noOp = !supplyChanged
-                    val signature = if (noOp) CivsDiagnostics.line("resident_supplies_result", *fields) else null
-                    if (!noOp || supplyNoopDiagnostics.put(workerId, requireNotNull(signature)) != signature)
+                    val previous = emptyBuilderSupplies.remove(workerId)
+                    val signature = if (supplyChanged) null else CivsDiagnostics.line("resident_supplies_result", *fields)
+                    if (signature == null || previous?.diagnostic != signature)
                         CivsDiagnostics.event("resident_supplies_result", *fields, "revision" to saved.revision)
-                    if (!noOp) supplyNoopDiagnostics.remove(workerId)
-                    // Only coalesce unchanged no-ops; real committed transfers are always reported.
-                    if (supplyNoopDiagnostics.size > 128) supplyNoopDiagnostics.remove(supplyNoopDiagnostics.keys.first())
+                    if (signature != null) {
+                        emptyBuilderSupplies[workerId] = EmptyBuilderSupply(signature, buildingId, worker, saved.construction,
+                            roadMaintenance.selectedSupplyWork(workerId)?.upkeep?.floor, required, storage.supplyRevision(saved, buildingId),
+                            saved.inventory?.buildingMaterials?.get(buildingId.toString()),
+                            saved.inventory?.constructionBuffers?.get(buildingId.toString()), authority.now())
+                        if (emptyBuilderSupplies.size > CivsSettings.MAXIMUM_NPCS) emptyBuilderSupplies.remove(emptyBuilderSupplies.keys.first())
+                    }
                     saved
                 }
             }

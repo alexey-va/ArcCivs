@@ -43,7 +43,7 @@ class CivsCitizenToolPriorityTest : FunSpec({
                     CivsResidentFoods.BREAD_ONLY, { _, _ -> null }, CivsNavigationSettings())
                 work = CivsCitizenWork(runtime, { routes }, { mockk() }, { couriers }, { leisure }, { logistics },
                     { mockk() }, { mockk() }, { mockk() }, mockk(), paths, { _, _ -> null }, { _, _ -> true },
-                    { _, _ -> null }, { _, _ -> }, { _, _ -> })
+                    { _, _ -> true }, { _, _ -> null }, { _, _ -> }, { _, _ -> })
                 val plan = CitizenPlan(CitizenToken(forest.id, 0, 1, null), control, control,
                     BuildingType.FORESTER, 0, "waiting-tool")
                 val actor = CitizenActor(city.id, worker.id, world.uid, mockk(relaxed = true), plan)

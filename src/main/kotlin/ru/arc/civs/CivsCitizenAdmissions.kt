@@ -15,11 +15,59 @@ internal class CivsCitizenAdmissions(
     private val admissions = mutableMapOf<UUID, CitizenAdmission>()
     private val admissionOrigins = mutableMapOf<UUID, Pair<UUID, CivPosition>>()
 
-    fun retain(workers: Set<UUID>, actors: Set<UUID>) {
+    private val workerCursor = mutableMapOf<UUID, Int>()
+    private var nearbyCursor = 0
+    private var backgroundCursor = 0
+    private val admittedAt = mutableMapOf<UUID, Long>()
+    private val cityTurn = mutableMapOf<UUID, Long>()
+    private var plannedLastPulse = 0
+
+    fun retain(workers: Set<UUID>, actors: Set<UUID>, cities: Set<UUID>) {
+        workerCursor.keys.retainAll(cities)
+        admittedAt.keys.retainAll(workers)
+        cityTurn.keys.retainAll(cities)
         spawnRetries.keys.retainAll(workers)
-        admissions.keys.retainAll(workers - actors)
-        admissionOrigins.keys.retainAll(workers - actors)
+        admissions.keys.removeIf { it !in workers || it in actors }
+        admissionOrigins.keys.removeIf { it !in workers || it in actors }
     }
+
+    /** Spend a single plan allowance across both groups. Interleave towns and rotate the first worker even if every slot is full. */
+    fun candidates(nearby: List<Settlement>, background: List<Settlement>, absent: (CivWorker) -> Boolean): List<Pair<Settlement, CivWorker>> {
+        val selected = ArrayList<Pair<Settlement, CivWorker>>(PLAN_LIMIT)
+        fun take(towns: List<Settlement>, cursor: Int, limit: Int): Int {
+            if (towns.isEmpty() || limit == 0) return 0
+            val start = Math.floorMod(cursor, towns.size)
+            val rest = ArrayDeque<Pair<Settlement, Iterator<Int>>>()
+            for (offset in towns.indices) {
+                val city = towns[(start + offset) % towns.size]
+                val size = city.workers.size
+                val first = (workerCursor[city.id] ?: 0) % size
+                val indices = (0 until size).asSequence().map { (first + it) % size }.filter { absent(city.workers[it]) }.iterator()
+                if (!indices.hasNext()) continue
+                val index = indices.next()
+                workerCursor[city.id] = (index + 1) % size
+                selected += city to city.workers[index]
+                if (selected.size == limit) break
+                rest.addLast(city to indices)
+            }
+            while (selected.size < limit && rest.isNotEmpty()) {
+                val entry = rest.removeFirst()
+                val (city, indices) = entry
+                if (!indices.hasNext()) continue
+                selected += city to city.workers[indices.next()]
+                rest.addLast(entry)
+            }
+            return (start + 1) % towns.size
+        }
+        // Reserve two probes for the background when a nearby town also has unadmitted residents.
+        nearbyCursor = take(nearby, nearbyCursor, if (background.isEmpty()) PLAN_LIMIT else PLAN_LIMIT - 2)
+        backgroundCursor = take(background, backgroundCursor, PLAN_LIMIT)
+        plannedLastPulse = selected.size
+        return selected
+    }
+
+    fun admittedSince(workerId: UUID): Long = admittedAt[workerId] ?: Long.MIN_VALUE
+    fun cityLastServed(cityId: UUID): Long = cityTurn[cityId] ?: Long.MIN_VALUE
 
     fun origin(city: Settlement, workerId: UUID, plan: CitizenPlan): CivPosition =
         admissionOrigins[workerId]?.takeIf { it.first == city.id }?.second ?: plan.spawnOrigin
@@ -40,13 +88,21 @@ internal class CivsCitizenAdmissions(
         spawnRetries[workerId] = requireNotNull(plan) to retry
     }
 
-    fun accepted(workerId: UUID) {
+    fun accepted(cityId: UUID, workerId: UUID, now: Long) {
+        admittedAt[workerId] = now
+        cityTurn[cityId] = now
         spawnRetries.remove(workerId)
         admissions.remove(workerId)
         admissionOrigins.remove(workerId)
     }
 
     fun clear() {
+        workerCursor.clear()
+        admittedAt.clear()
+        cityTurn.clear()
+        nearbyCursor = 0
+        backgroundCursor = 0
+        plannedLastPulse = 0
         spawnRetries.clear()
         admissions.clear()
         admissionOrigins.clear()
@@ -54,7 +110,8 @@ internal class CivsCitizenAdmissions(
 
     fun debug(cityId: UUID?, workerId: UUID?): Map<String, Any?> {
         val absent = admissions.values.filter { (cityId == null || it.cityId == cityId) && (workerId == null || it.workerId == workerId) }
-        return mapOf("source" to "last-resident-pulse", "total" to absent.size,
+        return mapOf("source" to "last-observed-admission", "total" to absent.size,
+                "global_plans_last_pulse" to plannedLastPulse, "global_plan_limit" to PLAN_LIMIT,
                 "truncated" to (absent.size > 8), "entries" to absent.take(8).map { admission -> mapOf(
                     "city" to admission.cityId, "worker" to admission.workerId, "reason" to admission.reason,
                     "observed_at_ms" to admission.at, "origin" to admission.plan?.spawnOrigin,
@@ -76,6 +133,12 @@ internal class CivsCitizenAdmissions(
             origin?.let { mapOf("world" to city.worldId, "x" to (it.x shr 4), "z" to (it.z shr 4),
                 "loaded" to (level != null), "load_level" to level) },
             retry ?: spawnRetries[worker.id]?.takeIf { it.first == plan }?.second, spawn ?: previous?.spawn)
+    }
+
+    fun dormant(city: Settlement, worker: CivWorker, reason: String, at: Long) {
+        sleeping(worker.id)
+        if (admissions[worker.id]?.let { it.cityId == city.id && it.reason == reason } != true)
+            record(city, worker, null, null, reason, at)
     }
 
     fun spawnPoint(city: Settlement, world: World, storage: CivPosition, ordinal: Int,
@@ -127,6 +190,9 @@ internal class CivsCitizenAdmissions(
         return CitizenSpawnSearch(null, at, inspected, rejections, samples)
     }
 
+    companion object {
+        const val PLAN_LIMIT = 8
+    }
 }
 
 private const val CITIZEN_SPAWN_SAMPLE_LIMIT = 16

@@ -91,6 +91,7 @@ internal class ServiceScenario(val paper: MockBukkitTestRuntime, empty: Boolean,
         every { boundary.drained() } returns CompletableFuture.completedFuture(null)
         every { store.loadInventoryTransactions() } returns CompletableFuture.completedFuture(emptyList())
         every { store.loadConsumedItems() } returns CompletableFuture.completedFuture(CivConsumedItemIndex.EMPTY)
+        every { citizens.observedStatus(any(), any()) } returns null
         every { citizens.autonomousVisualWork(any(), any()) } returns null
         every { citizens.pendingStockDelivery(any(), any()) } returns null
         every { store.markConsumedItems(any()) } answers { CompletableFuture.completedFuture(CivConsumedItemIndex.EMPTY.adding(

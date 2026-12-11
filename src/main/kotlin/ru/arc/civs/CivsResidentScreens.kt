@@ -40,7 +40,7 @@ internal fun CivsUi.showWorkers(player: Player, page: Int = 0, error: Component?
     ), buildList {
         city.workers.drop(current * PAGE_SIZE).take(PAGE_SIZE).forEachIndexed { index, worker ->
             add(valueButton(player, "worker_$index", "common.destination", text.literal(worker.name), PEOPLE,
-                workerStatus(player, worker)) { showWorker(player, worker.id) })
+                workerStatus(player, city, worker)) { showWorker(player, worker.id) })
         }
         pages(player, current, city.workers.size) { showWorkers(player, it) }
     }, reopen = { showWorkers(player, current) }, cityId = city.id)
@@ -75,7 +75,7 @@ internal fun CivsUi.showWorker(player: Player, workerId: UUID, error: Component?
             tr(player, "workers.learning-cap") to tr(player, "workers.experience", "xp" to residentLearningCap(city, worker)),
             if (child) tr(player, "workers.education") to tr(player, "workers.education-progress",
                 "xp" to worker.life?.education.orEmpty().values.sum(), "max" to CivsResidentLife.MAX_EDUCATION_XP) else null,
-            tr(player, "label.state") to DialogDecoration.stateBadge(workerStatus(player, worker), DialogDecoration.StateTone.INFO),
+            tr(player, "label.state") to DialogDecoration.stateBadge(workerStatus(player, city, worker), DialogDecoration.StateTone.INFO),
             tr(player, "workers.happiness") to residentMood(player, needs.happiness),
         ), DialogTables.PanelSkin.PLUM),
         residentNeeds(player, needs),
@@ -253,10 +253,9 @@ internal fun CivsUi.showAssignments(player: Player, workerId: UUID, page: Int = 
 }
 
 
-internal fun CivsUi.workerStatus(player: Player, worker: CivWorker): Component {
-    val status = host.workerStatus(worker.id)
+internal fun CivsUi.workerStatus(player: Player, city: Settlement, worker: CivWorker): Component {
+    val (status, inputs) = host.workerActivity(city.id, worker.id)
     val hasWork = !CivsResidents.isChild(worker) && (worker.assignment != null || worker.cargo != null)
-    return tint(text.status(player, status, if (status == "workers.status.waiting-inputs")
-        host.workerStatusInputs(worker.id) else emptyList(), hasWork = hasWork),
+    return tint(text.status(player, status, inputs, hasWork = hasWork),
         statusColor(text.publicStatusKey(status, hasWork)))
 }

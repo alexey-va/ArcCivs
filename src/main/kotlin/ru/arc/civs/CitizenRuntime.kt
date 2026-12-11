@@ -22,6 +22,7 @@ internal class CitizenRuntime(
     var residentLifeEnabled = false
     var residentObservedAt = 0L
     var navigationTick = 0L
+    var navigationChunks: CitizenRouteChunkReadiness? = null
     var navigationAt = 0L
     var navigationCadenceMillis = 0L
     var wanderBudget = 0

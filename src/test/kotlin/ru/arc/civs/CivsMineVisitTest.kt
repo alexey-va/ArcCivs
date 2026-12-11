@@ -1374,7 +1374,7 @@ private class MineVisitFixture(paper: MockBukkitTestRuntime, maximumAttempts: In
             mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
         return CivsCitizenWork(runtime, { routes }, { mockk(relaxed = true) }, { couriers }, { leisure },
             { logistics }, { mockk(relaxed = true) }, { mockk(relaxed = true) }, { life }, mockk(relaxed = true),
-            CivsPaths(), { _, _ -> null }, { _, _ -> true }, { _, _ -> null }, { _, _ -> }, { _, _ -> })
+            CivsPaths(), { _, _ -> null }, { _, _ -> true }, { _, _ -> true }, { _, _ -> null }, { _, _ -> }, { _, _ -> })
     }
 
     fun physical(miner: MineVisitMiner, started: Boolean = true): CivWorldWork {

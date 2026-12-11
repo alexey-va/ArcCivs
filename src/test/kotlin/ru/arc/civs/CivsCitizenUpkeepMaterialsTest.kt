@@ -41,6 +41,21 @@ class CivsCitizenUpkeepMaterialsTest : FunSpec({
                 h.deliveries shouldBe 0
                 h.city shouldBe before
             }
+            h.builderSuppliesDue = false
+            h.pendingSupplies.complete(h.city)
+            repeat(20) {
+                h.navigationNow = requireNotNull(h.navigationNow) + 1_000
+                h.owner.pulse(requireNotNull(h.navigationNow))
+            }
+            h.phase() shouldBe CitizenPhase.TO_STORAGE
+            h.owner.status(h.workerId) shouldBe "workers.status.waiting-materials"
+            h.supplyRequests shouldBe 1
+            h.deliveries shouldBe 0
+            actor.supplyPickup shouldBe null
+            h.builderSuppliesDue = true
+            h.navigationNow = requireNotNull(h.navigationNow) + 1_000
+            h.owner.pulse(requireNotNull(h.navigationNow))
+            h.supplyRequests shouldBe 2
         }
     }
 

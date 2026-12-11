@@ -42,6 +42,7 @@ class CivsWorld(
     tasks: LifecycleTaskScope,
     private val nanoTime: () -> Long = System::nanoTime,
     private val navigationSettings: CivsNavigationSettings = CivsNavigationSettings(),
+    private val nativeWork: ru.arc.core.BudgetedTaskQueue? = null,
     private val cities: () -> Collection<Settlement>,
 ) : AutoCloseable {
     internal var onTerrainChanged: (UUID, Collection<CivPosition>) -> Unit = { _, _ -> }
@@ -54,6 +55,8 @@ class CivsWorld(
     private val scanDemands = mutableMapOf<CivsWorldScan<*>, CivsChunkDemand>()
     private var closed = false
     private var nextScan = 0
+    private var scanTask: CompletableFuture<Unit>? = null
+    private var scanTick: Int? = null
     private var tickSequence = 0L
     private var accessRepairChangedTick = Long.MIN_VALUE
     private var lands: CivsLandsAccess? = null
@@ -366,6 +369,7 @@ class CivsWorld(
             pending.toList().also { pending.clear() }
         }
         timer?.cancel()
+        scanTask?.cancel(false)
         cancelled.forEach { it.future.cancel(false) }
     }
 
@@ -433,29 +437,53 @@ class CivsWorld(
 
     private fun tick() {
         check(Bukkit.isPrimaryThread()) { "Civs world scans require the server thread" }
-        tickSequence++
-        val scans = synchronized(monitor) {
-            if (closed) return
-            pending.removeIf { it.future.isDone }
-            pending.toList()
+        if (synchronized(monitor) { closed || pending.isEmpty() }) return
+        val queue = nativeWork
+        if (queue == null) {
+            val turn = ScanTurn()
+            while (!turn.step()) continue
+            return
         }
-        if (scans.isEmpty()) return
-        val started = nanoTime()
-        val loaded = scans.filter { scan ->
+        if (scanTask?.isDone == false || scanTick == Bukkit.getCurrentTick()) return
+        var turn: ScanTurn? = null
+        scanTask = queue.submit({ !closed }) {
+            // A different producer can pump the queue before our timer. Never carry chunk
+            // readiness or a partially spent allowance over a server tick boundary.
+            val tick = Bukkit.getCurrentTick()
+            if (scanTick != tick) {
+                scanTick = tick
+                turn = ScanTurn()
+            }
+            checkNotNull(turn).step()
+        }
+        scanTask?.whenComplete { _, failure ->
+            if (failure != null && !closed && failure !is java.util.concurrent.CancellationException)
+                plugin.logger.log(java.util.logging.Level.SEVERE, "Civs world scan failed", failure)
+        }
+        queue.drainAvailable { Bukkit.getCurrentTick().toLong() }
+    }
+
+    private inner class ScanTurn {
+        init { tickSequence++ }
+        private val started = nanoTime()
+        private val loaded = synchronized(monitor) { pending.toList() }.filter { scan ->
             var ready = false
             scan.guarded { scan.validateContext(); ready = chunksReady(scan) }
             ready && !scan.future.isDone
         }
-        if (loaded.isEmpty()) return
-        var remaining = CELLS_PER_TICK
-        // Keep the next participant across ticks even when one expensive cell exhausts the time budget.
-        while (remaining > 0 && loaded.any { !it.future.isDone && it.ready() }) {
-            if (remaining < CELLS_PER_TICK && nanoTime() - started >= NANOS_PER_TICK) break
-            val scan = loaded[nextScan.mod(loaded.size)]
-            nextScan = (nextScan + 1).mod(loaded.size)
-            if (scan.future.isDone || !scan.ready()) continue
-            scan.guarded { scan.step() }
-            remaining--
+        private var remaining = CELLS_PER_TICK
+
+        fun step(): Boolean {
+            if (remaining < CELLS_PER_TICK && nanoTime() - started >= NANOS_PER_TICK) return true
+            repeat(loaded.size) {
+                val scan = loaded[nextScan.mod(loaded.size)]
+                nextScan = (nextScan + 1).mod(loaded.size)
+                if (!scan.future.isDone && scan.ready()) {
+                    scan.guarded { scan.step() }
+                    return --remaining == 0
+                }
+            }
+            return true
         }
     }
 

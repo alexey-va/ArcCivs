@@ -63,7 +63,8 @@ class CivsService(
     private val records = CivsCityRecords({ cities }, busy, unhealthy, { closed }, { loading },
         { loadFailure }, { geometryGeneration }, { completions.size })
     private val villageTravel = CivsVillageTravel(plugin, tasks, records, ::ready)
-    private val world = worldAdapter ?: CivsWorld(plugin, tasks, navigationSettings = settings.navigation) { cities.values.toList() }
+    private val world = worldAdapter ?: CivsWorld(plugin, tasks, navigationSettings = settings.navigation,
+        nativeWork = nativeWork) { cities.values }
     private val workstations = CivsWorkstations(blueprints::workstations, plugin.logger)
     private val roadMaintenance = CivsRoadMaintenance(world,
         registerSurface = { cityId, position -> footTraffic.registerSurface(cityId, position) },
@@ -160,6 +161,7 @@ class CivsService(
         },
         residentSupplySource = ::residentSupplySource,
         prepareSupplies = { c, w, b -> residentSupplies.prepareResidentSupplies(c, w, b) },
+        builderSuppliesDue = ::builderSuppliesDue,
         residentFoodSource = { city, worker -> residentSupplies.citizensFeetForFood(worker.id)?.let {
             storage.residentFoodSource(city, worker, it)
         } },
@@ -478,13 +480,7 @@ class CivsService(
             }
             if (ready()) vegetation.pulse(cities.values)
         }
-        tasks.runTimer(5, 5) {
-            if (ready()) {
-                cargoRequests.pulseSupply()
-                worksites.pulse(cities.values)
-                citizens.pulseFieldWork(now())
-            }
-        }
+        tasks.runTimer(5, 5) { if (ready()) fieldWork.run() }
         tasks.runTimer(20, 20) { pulse() }
         tasks.runTimer(20, 20) { flushCities() }
     }
@@ -1071,7 +1067,7 @@ class CivsService(
                 }
             } else {
                 busy -= cityId
-                val rejected = CivsDiagnostics.rejection(failure)
+                val rejected = failure.storageAdmissionRejection()?.asRejection() ?: CivsDiagnostics.rejection(failure)
                 if (rejected != null) result.completeExceptionally(rejected)
                 else {
                     unhealthy += cityId
@@ -1091,7 +1087,7 @@ class CivsService(
         val flush = store.flushNext()
         cityFlush = flush
         flush.whenCompleteSync(tasks) { _, failure ->
-            if (failure != null) {
+            if (failure != null && failure.storageAdmissionRejection() == null) {
                 // A failed checkpoint retains the RAM state and its receipts; maintenance reload retries it.
                 val checkpoint = generateSequence(failure) { it.cause }.filterIsInstance<CivsCheckpointFailure>().firstOrNull()
                 unhealthy.addAll(checkpoint?.failures?.keys ?: cities.keys)
@@ -1107,6 +1103,8 @@ class CivsService(
         labGrowth.clear()
         villageSites.cancel("reload")
         loading = true
+        fieldWork.cancel()
+        maintenance.cancel()
         planBoardSnapshots.retain(emptySet())
         planBoards.pulse(emptyList())
         autonomousDevelopment.reset()
@@ -1247,36 +1245,36 @@ class CivsService(
         if (ready()) pulseQuarryStaffing()
         citizens.pulse(now())
         plugin.server.onlinePlayers.forEach({ player -> placement.refreshBoundary(player) })
-        if (ready()) {
+        if (ready()) maintenance.run()
+        else refreshBoards()
+        updateHealth()
+    }
+
+    // Keep movement and interaction responsive. Yield between independent jobs and read current
+    // cities when each job starts. Never enqueue another pass behind an unfinished one.
+    private val fieldWork = CivsMaintenance(nativeWork, ::ready, { log("field work", it) },
+        { cargoRequests.pulseSupply() }, { worksites.pulse(cities.values) }, { citizens.pulseFieldWork(now()) })
+    private val maintenance = CivsMaintenance(nativeWork, ::ready, { log("settlement maintenance", it) },
+        {
             cities.values.asSequence().filter { it.id !in busy && it.id !in unhealthy && it.pendingDeletion == null }
                 .forEach { city -> roadMaintenance.backfillSurfaces(city) { worker ->
                     if (city.construction?.phase == ConstructionPhase.WAITING_MATERIALS) citizens.availableForRoad(city, worker)
                     else citizens.canReassign(city.id, worker)
                 } }
-            inventoryJournal.recover()
-            mineMaintenance.pulse()
-            pulseCorpses()
-            deletion.pulseDeletions()
-            controlInstallations.pulse(::now, ::initialAutonomousApproachAllowed, buildingRequests::repairInitialAutonomousApproach)
-            controlRelocations.pulse()
-            residentLife.pulseImmigration()
-            cityResearch.pulseResearch()
-            residentLife.pulseAutoAssignments()
-            residentLife.pulsePopulation()
-            membership.pulseMemberNames()
-            storageActions.pulseStorage()
-            storageActions.pulseAutoStorage()
-            residentSupplies.pulseAutoSupplies()
-            residentSupplies.pulseTestingSupplies()
-            construction.pulseQueue()
-            autonomousDevelopment.pulseAccessRepair()
-            autonomousDevelopment.pulse()
-        }
-        construction.pulse()
+        },
+        { inventoryJournal.recover() }, { mineMaintenance.pulse() }, ::pulseCorpses, { deletion.pulseDeletions() },
+        { controlInstallations.pulse(::now, ::initialAutonomousApproachAllowed, buildingRequests::repairInitialAutonomousApproach) },
+        { controlRelocations.pulse() }, { residentLife.pulseImmigration() }, { cityResearch.pulseResearch() },
+        { residentLife.pulseAutoAssignments() }, { residentLife.pulsePopulation() }, { membership.pulseMemberNames() },
+        { storageActions.pulseStorage() }, { storageActions.pulseAutoStorage() },
+        { residentSupplies.pulseAutoSupplies() }, { residentSupplies.pulseTestingSupplies() },
+        { construction.pulseQueue() }, { autonomousDevelopment.pulseAccessRepair() },
+        { autonomousDevelopment.pulse() }, { construction.pulse() }, ::refreshBoards)
+
+    private fun refreshBoards() {
         val visibleCities = if (ready()) cities.values.filter { it.id !in unhealthy && it.pendingDeletion == null } else emptyList()
         planBoardSnapshots.retain(visibleCities.mapTo(hashSetOf(), Settlement::id))
         planBoards.pulse(visibleCities)
-        updateHealth()
     }
 
     private fun pulseQuarryStaffing() {
@@ -1329,6 +1327,7 @@ class CivsService(
         if (!ready() || placement.selection(player) != null || placement.preview(player) != null) return
         val block = event.clickedBlock ?: return
         val point = CivPosition(block.x, block.y, block.z)
+        if (!protection.isControl(block.world.uid, point)) return
         val autonomous = cities.values.firstOrNull { it.autonomy != null && it.worldId == block.world.uid &&
             it.buildings.any { b -> b.control == point } }
         if (autonomous != null) {
@@ -1481,6 +1480,8 @@ class CivsService(
         if (closed) return
         closed = true
         initialized = false
+        fieldWork.cancel()
+        maintenance.cancel()
         villageSites.close()
         layoutDebug.close()
         planBoardSnapshots.close()
@@ -1667,10 +1668,12 @@ class CivsService(
         }
 
     override fun workerStatus(workerId: UUID): String = diagnostics.workerStatus(workerId)
+    override fun workerActivity(cityId: UUID, workerId: UUID): CivsWorkerActivity = diagnostics.workerActivity(cityId, workerId)
 
     override fun workerStatusInputs(workerId: UUID): List<String> = diagnostics.workerStatusInputs(workerId)
 
     override fun buildingStatus(buildingId: UUID): String = diagnostics.buildingStatus(buildingId)
+    override fun buildingStatus(cityId: UUID, buildingId: UUID): String = diagnostics.buildingStatus(cityId, buildingId)
 
     override fun preview(player: Player): CivsPreviewView? = placement.preview(player)
 
@@ -1776,6 +1779,7 @@ class CivsService(
     internal fun requireAutonomousStorage(city: Settlement, buildingId: UUID? = null) = residentSupplies.requireAutonomousStorage(city, buildingId)
 
     internal fun workInputsReady(city: Settlement, worker: CivWorker): Boolean = residentSupplies.workInputsReady(city, worker)
+    internal fun builderSuppliesDue(city: Settlement, worker: CivWorker): Boolean = residentSupplies.builderSuppliesDue(city, worker)
 
     internal fun residentSupplySource(city: Settlement, worker: CivWorker): UUID? = residentSupplies.residentSupplySource(city, worker)
 
@@ -1802,6 +1806,7 @@ class CivsService(
     internal fun depositCollected(cityId: UUID, workerId: UUID, destination: CivPosition?): CompletableFuture<Settlement> = cargoRequests.depositCollected(cityId, workerId, destination)
 
     override fun availableMaterials(player: Player): Map<String, Long> = storageActions.availableMaterials(player)
+    override fun availableMaterialsView(player: Player): CompletableFuture<CivsMaterialsView> = storageActions.availableMaterialsView(player)
 
     override fun constructionAvailable(player: Player, buildingId: UUID): Map<String, Long> = storageActions.constructionAvailable(player, buildingId)
 

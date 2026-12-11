@@ -5523,6 +5523,7 @@ internal class ResidentRuntime(val paper: MockBukkitTestRuntime, private val use
     val pendingGroundCollection = CompletableFuture<Settlement>()
     val pendingHomeDeposit = CompletableFuture<Settlement>()
     var workReady = true
+    var builderSuppliesDue = true
     var sleepingFloorSource: ((CivBuilding) -> CompletableFuture<CivSleepingFloorMask>)? = null
     var statusInputs = emptyList<String>()
     var testingAllowed = false
@@ -5721,6 +5722,7 @@ internal class ResidentRuntime(val paper: MockBukkitTestRuntime, private val use
             craftSupplies = { _, _, _, _ -> supplyRequests++; pendingSupplies },
             productionReady = { city, worker -> productionReady(city, worker) },
             workInputsReady = { _, _ -> workReady }, workStatusInputs = { _, _ -> statusInputs },
+            builderSuppliesDue = { _, _ -> builderSuppliesDue },
             workstation = workstationProvider, prepareSupplies = { _, _, _ ->
                 supplyRequests++
                 pendingSupplies

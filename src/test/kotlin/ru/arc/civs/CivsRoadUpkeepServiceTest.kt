@@ -333,18 +333,39 @@ class CivsUpkeepResidentPickupServiceTest : FunSpec({
         }
     }
 
-    test("an empty hut never invents upkeep stock and retains its ordinary courier demand") {
-        serviceScenario(nativeGeometry = true, storageFactory = { CivsStorage(it) { emptyArray() } }) { h ->
+    test("an empty upkeep pickup waits for its own hut, work, bag or a silent-writer retry and preserves courier demand") {
+        lateinit var storage: CivsStorage
+        serviceScenario(nativeGeometry = true, storageFactory = { plugin ->
+            CivsStorage(plugin) { emptyArray() }.also { storage = it }
+        }) { h ->
             val upkeep = ServiceRoadUpkeep(h, physical = true)
             h.start(); upkeep.publish()
-            val maintenance = CivsService::class.java.getDeclaredField("roadMaintenance").also { it.isAccessible = true }
-                .get(h.service) as CivsRoadMaintenance
+            val maintenance = serviceRoadMaintenance(h.service)
             maintenance.plan(upkeep.city, upkeep.worker) shouldBe upkeep.work
-            val after = h.await(h.service.prepareResidentSupplies(upkeep.city.id, upkeep.worker.id, upkeep.worker.assignment!!))
+            val hutId = requireNotNull(upkeep.worker.assignment)
+            fun due(worker: CivWorker = upkeep.worker) = h.service.builderSuppliesDue(upkeep.city, worker)
+            fun pickup() = h.await(h.service.prepareResidentSupplies(upkeep.city.id, upkeep.worker.id, hutId))
+            due() shouldBe true
+            val after = pickup()
             after shouldBe upkeep.city
             h.service.upkeepSupplyRequests(after) { emptyMap() } shouldBe
-                listOf(CivSupplyRequest(upkeep.worker.assignment!!, "COBBLESTONE", 16, 0))
+                listOf(CivSupplyRequest(hutId, "COBBLESTONE", 16, 0))
+            due() shouldBe false
+            due(upkeep.worker.copy(hunger = 13)) shouldBe false
+            due(CivsEquipment.collectSupplies(upkeep.worker, mapOf("COBBLESTONE" to 1L))) shouldBe true
+            due(upkeep.worker.copy(assignment = null)) shouldBe true
+            storage.invalidateSupply(after.id, setOf(after.buildings.first().id))
+            due() shouldBe false
+            h.time += 29_999
+            due() shouldBe false
+            h.time++
+            due() shouldBe true
+            pickup() shouldBe after
+            due() shouldBe false
+            maintenance.invalidate(upkeep.worker.id)
+            due() shouldBe true
             h.saves shouldBe emptyList()
+            verify(exactly = 0) { h.store.completeLocalInventory(any()) }
             verify(exactly = 0) { h.store.saveInventoryTransaction(any()) }
         }
     }

@@ -833,6 +833,29 @@ class CivsWorldTest : FunSpec({
         }
     }
 
+    test("world capture shares the native allowance and rechecks ownership on a resumed tick") {
+        MockBukkitTestRuntime.open().use { paper ->
+            WorldScenario(paper, sharedSteps = 1).use { s ->
+                val work = checkNotNull(s.work)
+                val building = worldBuilding(worldBox(0, 0))
+                val city = worldCity(s.world.uid, building).copy(buildings = emptyList())
+                s.cities += city
+                val other = work.submit({ true }) { true }
+                val capture = s.subject.capture(city.id, city.owner, city.worldId, building, worldCells(building), null)
+                s.scheduler.tick()
+                other.isDone shouldBe true
+                capture.isDone shouldBe false
+                paper.server.scheduler.performOneTick()
+                s.scheduler.tick()
+                capture.isDone shouldBe false
+                s.cities[0] = city.copy(owner = UUID.randomUUID())
+                paper.server.scheduler.performOneTick()
+                s.scheduler.tick()
+                failureReason(capture) shouldBe "not-authorized"
+            }
+        }
+    }
+
     test("the time budget yields after an expensive cell without starving other scans") {
         MockBukkitTestRuntime.open().use { paper ->
             var nanos = 0L
@@ -2907,6 +2930,55 @@ class CivsUpgradeStorageQueuedProposalTest : FunSpec({
     }
 })
 
+class CivsTerraformRetainedClearanceTest : FunSpec({
+    test("a repeated retained floor checks fresh support and both clearance cells before the rest of the site") {
+        failOnUnsupportedMockBukkitOperation {
+            MockBukkitTestRuntime.open().use { paper ->
+                var nanos = 0L
+                WorldScenario(paper, collisionWorld = true) { nanos.also { nanos += CivsWorld.NANOS_PER_TICK } }.use { s ->
+                    val building = worldBuilding(worldBox(0, 0))
+                    val city = worldCity(s.world.uid, building).copy(buildings = emptyList(), autonomy = CivAutonomy())
+                    s.cities += city
+                    val floor = CivPosition(4, 63, 0)
+                    val previous = CivTerraformColumn(floor.x, floor.z, floor.y, floor.y, 90, preserve = true)
+                    val base = worldTerrainDraft(building, 63)
+                    val draft = base.copy(columns = base.columns + previous, recheckRetainedFloor = floor)
+                    fun capture(input: CivTerraformDraft) =
+                        s.subject.captureTerraform(city, input, java.util.concurrent.Executor(Runnable::run))
+                    fun finish(input: CivTerraformDraft): CivTerraformPlan {
+                        val result = capture(input)
+                        repeat(300) { if (!result.isDone) s.scheduler.tick() }
+                        return completed(result)
+                    }
+                    for (dy in 0..2) {
+                        val block = s.world.getBlockAt(floor.x, floor.y + dy, floor.z)
+                        val original = block.type
+                        block.type = if (dy == 0) Material.AIR else Material.STONE
+                        val refused = capture(draft)
+                        s.scheduler.tick((3 - dy).toLong())
+                        val error = rejection(refused)
+                        error.reason shouldBe "autonomy-no-path"
+                        error.values shouldBe mapOf("stage" to "retained-clearance", "x" to "4", "y" to "63", "z" to "0")
+                        if (dy == 1) {
+                            val alternate = draft.copy(columns = base.columns + previous.copy(preserve = false, surfaceY = 64))
+                            finish(alternate).blocks.any { it.position == floor.copy(y = 64) && it.after == "minecraft:air" } shouldBe true
+                            block.type shouldBe Material.STONE
+                        }
+                        block.type = original
+                    }
+                    val restored = finish(draft)
+                    restored shouldBe finish(draft.copy(recheckRetainedFloor = null))
+                    restored.blocks.none { it.position.x == floor.x && it.position.z == floor.z } shouldBe true
+
+                    val grass = floor.copy(y = floor.y - 1)
+                    s.world.getBlockAt(grass.x, grass.y, grass.z).type = Material.GRASS_BLOCK
+                    finish(draft.copy(requiredGrass = listOf(grass))).requiredGrass shouldBe listOf(grass)
+                }
+            }
+        }
+    }
+})
+
 class CivsOrdinaryOreTerrainTest : FunSpec({
     test("terrain blacklist admits ores crafted blocks and obsidian without adding them to the fill palette") {
         worldScenario(collisionWorld = true) { s ->
@@ -3127,19 +3199,20 @@ private fun worldTerrainDraft(building: CivBuilding, surfaceY: Int) = CivTerrafo
     CivTerraformColumn(-1, 0, 63, 63, 63, preserve = true),
     CivTerraformColumn(0, 0, 64, 63, surfaceY)), listOf(building.entrance), 64)
 
-private class WorldScenario(val paper: MockBukkitTestRuntime, collisionWorld: Boolean = false,
+private class WorldScenario(val paper: MockBukkitTestRuntime, collisionWorld: Boolean = false, sharedSteps: Int? = null,
     nanoTime: () -> Long = { 0L }) : AutoCloseable {
     val world = if (collisionWorld) CivsWorksiteWorldFixture("civs-world").also(paper.server::addWorld)
         else paper.addSimpleWorld("civs-world")
     val cities = mutableListOf<Settlement>()
     val scheduler = TestTaskScheduler()
     private val tasks = LifecycleTaskScope(scheduler, true)
-    val subject = CivsWorld(paper.createSimplePlugin("CivsWorldTest"), tasks, nanoTime) { cities }
+    val work = sharedSteps?.let { ru.arc.core.BudgetedTaskQueue(tasks, it, 4_000_000L, nanoTime) }
+    val subject = CivsWorld(paper.createSimplePlugin("CivsWorldTest"), tasks, nanoTime, nativeWork = work) { cities }
     init {
         for (x in -2..1) for (z in -1..1) world.loadChunk(x, z)
         world.getBlockAt(-1, 63, 0).type = Material.STONE
     }
-    override fun close() { subject.close(); tasks.close() }
+    override fun close() { subject.close(); work?.close(); tasks.close() }
 }
 
 private fun worldScenario(collisionWorld: Boolean = false, action: (WorldScenario) -> Unit) = failOnUnsupportedMockBukkitOperation {

@@ -14,6 +14,7 @@ import org.bukkit.event.block.BlockPlaceEvent
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.player.PlayerChangedWorldEvent
 import org.bukkit.event.player.PlayerQuitEvent
+import org.bukkit.event.world.ChunkLoadEvent
 import org.bukkit.event.world.ChunkUnloadEvent
 import org.bukkit.event.world.WorldUnloadEvent
 import org.bukkit.plugin.Plugin
@@ -102,6 +103,7 @@ class CivsCitizens(
     sleepingFloors: (CivBuilding) -> CompletableFuture<CivSleepingFloorMask> = {
         CompletableFuture.completedFuture(CivSleepingFloorMask(emptyList())) },
     cityById: ((UUID) -> Settlement?)? = null,
+    builderSuppliesDue: (Settlement, CivWorker) -> Boolean = { _, _ -> true },
 ) : Listener, AutoCloseable {
     private val runtime = CitizenRuntime(plugin, navigationSettings.entityCollisions, cityById, cityProvider)
     internal var residentLifeEnabled: Boolean
@@ -330,6 +332,7 @@ class CivsCitizens(
             paths = paths,
             constructionFocus = constructionFocus,
             workInputsReady = workInputsReady,
+            builderSuppliesDue = builderSuppliesDue,
             constructionSite = constructionSite,
             worksiteTerrainChanged = { world, point -> worksiteTerrainChanged(world, point) },
             remove = ::remove)
@@ -448,10 +451,12 @@ class CivsCitizens(
         combat.retain(cities.keys, nowMillis)
         workRuntime.retainConstruction(cities.values)
         paths.retain(cities)
-        val workers = cities.values.flatMap { city -> city.workers.map { it.id to (city to it) } }.toMap()
+        val workers = buildMap {
+            for (city in cities.values) for (worker in city.workers) put(worker.id, city to worker)
+        }
         voices.retain(workers.keys)
         statuses.keys.retainAll(workers.keys)
-        admission.retain(workers.keys, actors.keys)
+        admission.retain(workers.keys, actors.keys, cities.keys)
 
         // Finish every outstanding group before publishing this round, including coarse pulse-only callers.
         for (actor in actors.values.toList()) {
@@ -474,29 +479,36 @@ class CivsCitizens(
         nextResidentGroup = 0
 
         var budget = citizenSpawnBudget(0, maxActive)
-        var checkedBackgroundSlot = false
-        workers.values.filter { it.second.id !in actors && it.second.id in pendingHarm }.forEach { (city, worker) ->
-            admission.record(city, worker, null, null, "injury-pending", nowMillis)
-        }
-        val dormantCities = cities.values.filter { city ->
-            city.workers.isNotEmpty() && viewers.none { it.worldId == city.worldId } && !backgroundActive(city.id)
-        }.associate { it.id to if (plugin.server.getWorld(it.worldId) == null) "world-unloaded" else "sleeping" }
-        val candidates = workers.values.filter { it.second.id !in actors && it.second.id !in pendingHarm }
-            .mapNotNull { (city, worker) ->
-                val reason = dormantCities[city.id]
-                if (reason == null) Triple(city, worker, plans.plan(city, worker)) else {
+        var replacedBackground = false
+        val nearby = mutableListOf<Settlement>()
+        val background = mutableListOf<Settlement>()
+        val activeCounts = actors.values.groupingBy { it.cityId }.eachCount().toMutableMap()
+        for (city in cities.values) {
+            if (city.workers.size == (activeCounts[city.id] ?: 0)) continue
+            val watched = audience.nearCity(city, viewers)
+            val world = plugin.server.getWorld(city.worldId)
+            if (world != null && !audience.hydrating(city.id) && (watched || backgroundActive(city.id))) {
+                (if (watched) nearby else background).add(city)
+            } else {
+                val reason = if (world == null) "world-unloaded" else "sleeping"
+                for (worker in city.workers) if (worker.id !in actors && worker.id !in pendingHarm) {
                     statuses[worker.id] = reason
-                    if (reason == "sleeping") admission.sleeping(worker.id)
-                    admission.record(city, worker, null, null, reason, nowMillis)
-                    null
+                    admission.dormant(city, worker, reason, nowMillis)
                 }
             }
-            .sortedByDescending { (city, worker, plan) -> plan != null &&
-                citizenHasViewer(city.worldId, admission.origin(city, worker.id, plan).point(), viewers, viewerRange) }
-        for ((city, worker, plan) in candidates) {
+        }
+        for (id in pendingHarm) if (id !in actors) workers[id]?.let { (city, worker) ->
+            admission.record(city, worker, null, null, "injury-pending", nowMillis)
+        }
+        val candidates = admission.candidates(nearby, background) { it.id !in actors && it.id !in pendingHarm }.map { (city, worker) ->
+            val plan = plans.plan(city, worker)
+            val origin = plan?.let { admission.origin(city, worker.id, it) }
+            AdmissionPlan(city, worker, plan, origin, origin != null && citizenHasViewer(city.worldId, origin.point(), viewers, viewerRange))
+        }.sortedWith(compareByDescending<AdmissionPlan> { it.visible }
+            .thenBy { (activeCounts[it.city.id] ?: 0).toDouble() / it.city.workers.size }
+            .thenBy { admission.cityLastServed(it.city.id) }.thenBy { admission.admittedSince(it.worker.id) })
+        for ((city, worker, plan, origin, visible) in candidates) {
             val workerId = worker.id
-            val origin = plan?.let { admission.origin(city, workerId, it) }
-            val visible = origin != null && citizenHasViewer(city.worldId, origin.point(), viewers, viewerRange)
             val world = plugin.server.getWorld(city.worldId)
             val reason = when {
                 plan == null -> "storage-unavailable"
@@ -521,22 +533,12 @@ class CivsCitizens(
                 admission.record(city, worker, plan, world, "spawn-retry-cooldown", nowMillis, retry)
                 continue
             }
-            if (actors.size >= maxActive && visible) actors.values.firstOrNull { actor ->
-                actor.workerId !in pendingHarm && actor.supplyPickup == null &&
-                    actor.cycle.phase !in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING) &&
-                    !citizenHasViewer(actor.worldId, actor.npc.location.point(), viewers, viewerRange)
-            }?.let { remove(it, "capacity") }
-            val idleSlot = if (actors.size >= maxActive && !visible && !checkedBackgroundSlot &&
-                plan?.workplace != null && plan.idleReason == null &&
-                plan.workMillis != Long.MAX_VALUE && requireNotNull(world).time !in 12_000L..23_000L &&
-                citizenHasCapacity(city, plan)) {
-                checkedBackgroundSlot = true
-                actors.values.firstOrNull { actor ->
-                    actor.plan.idleReason != null && actor.workDetour == null && actor.outputReturn == null &&
-                        actor.tavernService == null && observations.canReassign(actor.cityId, actor.workerId) &&
-                        !citizenHasViewer(actor.worldId, actor.npc.location.point(), viewers, viewerRange)
-                }
-            } else null
+            val idleSlot = if (actors.size < maxActive || !visible && replacedBackground) null else {
+                val usefulWork = !visible && plan?.workplace != null && plan.idleReason == null &&
+                    plan.workMillis != Long.MAX_VALUE && citizenHasCapacity(city, plan)
+                if (!visible && requireNotNull(world).time in 12_000L..23_000L) null
+                else replacement(city, visible, usefulWork, workers, activeCounts, viewers, nowMillis)
+            }
             if (actors.size >= maxActive && idleSlot == null) {
                 statuses[workerId] = "capacity"
                 admission.record(city, worker, plan, world, "capacity", nowMillis, retry)
@@ -560,20 +562,27 @@ class CivsCitizens(
                     continue
                 }
                 val skin = citizenSkin(skins, worker)
-                idleSlot?.let { remove(it, "capacity") }
                 npc = packets.spawnPlayer(point, PacketNpcProfile(workerId, "civ_" + workerId.toString().replace("-", "").take(12),
                     skin.texture, skin.signature))
                 npc.viewRange = viewerRange.toDouble()
                 val actor = CitizenActor(city.id, workerId, city.worldId, npc, plan)
                 equipment.setEquipment(actor, plan)
+                if (idleSlot != null) {
+                    remove(idleSlot, "capacity")
+                    activeCounts[idleSlot.cityId] = activeCounts.getValue(idleSlot.cityId) - 1
+                    if (!visible) replacedBackground = true
+                }
                 actors[workerId] = actor
                 registerUpdate(actor, workerIndex)
                 equipment.syncResident(npc, worker, plan)
-                admission.accepted(workerId)
+                admission.accepted(city.id, workerId, nowMillis)
                 workRuntime.update(actor, city, world, nowMillis)
-                if (actors[workerId] === actor) CivsDiagnostics.event("citizen_spawn", "city" to city.id,
-                    "worker" to workerId, "type" to "PACKET_PLAYER",
-                    "skin" to skin.name, "tool" to (CivsEquipment.slots(worker)[4]?.material ?: citizenTool(plan)?.name))
+                if (actors[workerId] === actor) {
+                    activeCounts[city.id] = (activeCounts[city.id] ?: 0) + 1
+                    CivsDiagnostics.event("citizen_spawn", "city" to city.id,
+                        "worker" to workerId, "type" to "PACKET_PLAYER",
+                        "skin" to skin.name, "tool" to (CivsEquipment.slots(worker)[4]?.material ?: citizenTool(plan)?.name))
+                }
             } catch (error: Exception) {
                 actors.remove(workerId)?.let { actor ->
                     forgetUpdate(workerId)
@@ -596,6 +605,43 @@ class CivsCitizens(
         observations.publishReadFrame(workers, nowMillis, supplyActivityChanged)
         wanderToShare = (runtime.wanderBudget - unusedWander).coerceAtLeast(0)
         campToShare = (runtime.campBudget - unusedCamp).coerceAtLeast(0)
+    }
+
+    private data class AdmissionPlan(val city: Settlement, val worker: CivWorker, val plan: CitizenPlan?,
+        val origin: CivPosition?, val visible: Boolean)
+
+    /** Keep observed actors and accepted episodes. A fair turn retires only an unseen idle resident, after a safe spawn was found. */
+    private fun replacement(city: Settlement, visible: Boolean, usefulWork: Boolean, workers: Map<UUID, Pair<Settlement, CivWorker>>,
+        activeCounts: Map<UUID, Int>, viewers: List<CitizenViewer>, now: Long): CitizenActor? {
+        val destinationShare = (activeCounts[city.id] ?: 0).toDouble() / city.workers.size
+        var best: CitizenActor? = null
+        var bestShare = -1.0
+        var oldest = Long.MAX_VALUE
+        for (actor in actors.values) {
+            val (town, worker) = workers[actor.workerId] ?: continue
+            // An unobserved tavernkeeper waiting at the counter has no idle reason and can yield to a viewer.
+            if (!visible && actor.plan.idleReason == null) continue
+            if (worker.cargo != null || worker.hasCollectedItems == true || worker.pendingStock != null ||
+                actor.workDetour != null || actor.outputReturn != null || actor.tavernService != null || actor.mineVisit != null ||
+                actor.traversal != null || actor.pendingChunkTarget != null || actor.route?.let { it.wanderWalk == null } == true ||
+                !observations.canReassign(actor.cityId, actor.workerId) ||
+                citizenHasViewer(actor.worldId, actor.npc.location.point(), viewers, viewerRange)) continue
+            val count = activeCounts.getValue(town.id)
+            val share = count.toDouble() / town.workers.size
+            val since = admission.admittedSince(actor.workerId)
+            if (!visible) {
+                if (share < destinationShare) continue
+                // Move genuine surplus now. At equal coverage, give each background actor one production minute before rotating.
+                val surplus = town.id != city.id && (count - 1).toDouble() / town.workers.size > destinationShare
+                if (!surplus && !usefulWork && now - since < CivsRules.PRODUCTION_INTERVAL) continue
+            }
+            if (share > bestShare || share == bestShare && since < oldest) {
+                best = actor
+                bestShare = share
+                oldest = since
+            }
+        }
+        return best
     }
 
     private fun registerUpdate(actor: CitizenActor, workerIndex: Int): ResidentUpdate {
@@ -1124,6 +1170,7 @@ class CivsCitizens(
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onWorldUnload(event: WorldUnloadEvent) {
+        runtime.navigationChunks?.invalidate(event.world)
         campfires.removeWorld(event.world.uid)
         paths.removeWorld(event.world.uid)
         navigation.removeWorld(event.world.uid)
@@ -1131,8 +1178,14 @@ class CivsCitizens(
         actors.values.toList().filter { it.worldId == event.world.uid }.forEach { remove(it, "world-unloaded") }
     }
 
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onChunkLoad(event: ChunkLoadEvent) {
+        runtime.navigationChunks?.invalidate(event.world)
+    }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onChunkUnload(event: ChunkUnloadEvent) {
+        runtime.navigationChunks?.invalidate(event.world)
         campfires.invalidate(event.world.uid, event.chunk.x, event.chunk.z)
         paths.invalidateChunk(event.world.uid, event.chunk.x, event.chunk.z)
         navigation.removeChunk(event.world.uid, event.chunk.x, event.chunk.z)
@@ -1250,6 +1303,8 @@ class CivsCitizens(
     fun reconcileResidents() = combat.reconcileResidents()
 
     fun status(workerId: UUID): String = observations.status(workerId)
+
+    internal fun observedStatus(city: Settlement, worker: CivWorker): String? = observations.observedStatus(city, worker)
 
     fun statusInputs(workerId: UUID): List<String> = observations.statusInputs(workerId)
 

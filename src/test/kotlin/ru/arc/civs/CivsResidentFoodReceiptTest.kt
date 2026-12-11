@@ -33,6 +33,9 @@ class CivsResidentFoodReceiptTest : FunSpec({
         h.storage.residentFoodSource(h.city, h.worker, h.feet) shouldBe source
         shouldThrow<CivsRejection> { h.pickup(source) }.reason shouldBe "resident-food-missing"
         h.barrel.getItem(0) shouldBe null
+        h.storage.residentFoodSource(h.city, h.worker, h.feet) shouldBe null
+        h.barrel.setItem(0, ItemStack(Material.BREAD, 4))
+        h.observedFoodSource(h.worker, h.feet) shouldBe source
     }
 
     test("a dirty holder leaves fresh food visible in another holder of the same building") {
@@ -1673,7 +1676,13 @@ private class ResidentFoodFixture : AutoCloseable {
     fun pickup(target: CivResidentFoodSource = source): CivInventoryTransaction {
         val id = UUID.randomUUID()
         storage.reserve(city, id)
-        val prepared = storage.prepareFoodPickup(city, worker.id, target, feet)
+        val prepared = try {
+            storage.prepareFoodPickup(city, worker.id, target, feet)
+        } catch (failure: Exception) {
+            // Mirror CivsCargoRequests.collectedReceipt so subsequent observations see an unlocked holder.
+            storage.unlock(id)
+            throw failure
+        }
         val tx = CivInventoryTransaction(id, city.id, city.revision,
             city.copy(workers = listOf(prepared.worker), revision = city.revision + 1),
             emptyList(), collected = requireNotNull(prepared.transfer))

@@ -92,6 +92,8 @@ internal fun citizenStepProfile(from: CitizenPoint, to: CitizenPoint, floors: Li
 internal data class CitizenCollisionSnapshot(val liquid: Boolean, val door: Boolean,
     val localBoxes: List<BoundingBox>, val boxes: List<BoundingBox>, val bottomStair: Boolean = false)
 
+private val airCollision = CitizenCollisionSnapshot(false, false, emptyList(), emptyList())
+
 /** Ground passages only: opening a trapdoor could remove a resident's floor or ladder access. */
 internal fun citizenRouteOpenable(data: BlockData): Openable? = when (data) {
     is Door -> data
@@ -101,6 +103,7 @@ internal fun citizenRouteOpenable(data: BlockData): Openable? = when (data) {
 
 internal fun citizenCollisionSnapshot(world: World, x: Int, y: Int, z: Int): CitizenCollisionSnapshot {
     val block = world.getBlockAt(x, y, z)
+    if (block.type.isAir) return airCollision
     val data = block.blockData
     val local = block.collisionShape.boundingBoxes.map { it.clone() }
     return CitizenCollisionSnapshot(block.isLiquid, citizenRouteOpenable(data) != null, local,

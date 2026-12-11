@@ -1,10 +1,13 @@
 package ru.arc.civs
 
+import it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap
 import org.bukkit.Chunk
 import org.bukkit.FluidCollisionMode
 import org.bukkit.Location
 import org.bukkit.World
+import java.util.IdentityHashMap
 import java.util.UUID
+import java.util.function.LongPredicate
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -259,14 +262,49 @@ internal fun citizenChunkLoadLevel(world: World, x: Int, z: Int): Chunk.LoadLeve
 internal data class CitizenChunks(val minX: Int, val maxX: Int, val minZ: Int, val maxZ: Int) {
     fun contains(x: Int, z: Int) = x in minX..maxX && z in minZ..maxZ
     // The one-chunk search margin only needs loaded terrain; movement needs entity ticking.
-    fun ready(world: World): Boolean = (minX..maxX).all { x -> (minZ..maxZ).all { z ->
-        if (x == minX || x == maxX || z == minZ || z == maxZ) world.isChunkLoaded(x, z)
-        else citizenChunkReady(world, x, z)
-    } }
+    fun ready(world: World): Boolean = ready { x, z, ticking ->
+        if (ticking) citizenChunkReady(world, x, z) else world.isChunkLoaded(x, z)
+    }
+
+    inline fun ready(check: (Int, Int, Boolean) -> Boolean): Boolean {
+        for (x in minX..maxX) for (z in minZ..maxZ)
+            if (!check(x, z, x != minX && x != maxX && z != minZ && z != maxZ)) return false
+        return true
+    }
+
     companion object {
         fun between(x1: Int, z1: Int, x2: Int, z2: Int) = CitizenChunks(
             (minOf(x1, x2) shr 4) - 1, (maxOf(x1, x2) shr 4) + 1,
             (minOf(z1, z2) shr 4) - 1, (maxOf(z1, z2) shr 4) + 1)
+    }
+}
+
+/** Shared coarse route admission for one navigation frame. Movement and arrival still check the live world. */
+internal class CitizenRouteChunkReadiness {
+    private val worlds = IdentityHashMap<World, WorldReadiness>()
+
+    fun ready(world: World, area: CitizenChunks): Boolean =
+        worlds.getOrPut(world) { WorldReadiness(world) }.ready(area)
+
+    fun invalidate(world: World) {
+        worlds.remove(world)
+    }
+
+    private class WorldReadiness(world: World) {
+        private val loaded = Long2BooleanOpenHashMap()
+        private val ticking = Long2BooleanOpenHashMap()
+        private val areas = hashMapOf<CitizenChunks, Boolean>()
+        private val isLoaded = LongPredicate { world.isChunkLoaded(it.toInt(), (it shr 32).toInt()) }
+        private val isTicking = LongPredicate {
+            world.getChunkAt(it.toInt(), (it shr 32).toInt(), false).loadLevel == Chunk.LoadLevel.ENTITY_TICKING
+        }
+
+        fun ready(area: CitizenChunks): Boolean = areas.getOrPut(area) {
+            area.ready { x, z, requireTicking ->
+                val key = Chunk.getChunkKey(x, z)
+                loaded.computeIfAbsent(key, isLoaded) && (!requireTicking || ticking.computeIfAbsent(key, isTicking))
+            }
+        }
     }
 }
 

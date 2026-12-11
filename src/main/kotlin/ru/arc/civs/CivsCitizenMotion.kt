@@ -44,6 +44,17 @@ internal class CivsCitizenMotion(
         navigation.pulse()
         threats.tick()
         val viewers = audience.viewers()
+        val chunks = CitizenRouteChunkReadiness()
+        runtime.navigationChunks = chunks
+        try {
+            advanceActors(viewers, now, chunks)
+        } finally {
+            runtime.navigationChunks = null
+        }
+        return viewers
+    }
+
+    private fun advanceActors(viewers: List<CitizenViewer>, now: Long, chunks: CitizenRouteChunkReadiness) {
         var separationBudget = 4 // Shared by overlap exits, separation and fresh dynamic-body detours.
         val wanderExtensions = ArrayList<() -> Unit>(runtime.wanderHandoffs)
         for (actor in runtime.actors.values.toList().sortedBy {
@@ -58,7 +69,7 @@ internal class CivsCitizenMotion(
                 }
                 if (actor.traversal == CitizenRouteAction.GRAPPLE && motionAtStart?.grapple != null &&
                     (routes.navigationHeld(actor) || !audience.activeAt(actor.cityId, actor.worldId, npc.location.point(), viewers) ||
-                        actor.route?.demandChunks?.ready(npc.world) == false)) motionAtStart.releaseGrapple()
+                        actor.route?.demandChunks?.let { chunks.ready(npc.world, it) } == false)) motionAtStart.releaseGrapple()
                 if (motionAtStart?.nextTraversal != actor.traversal) {
                     runtime.traversal.clear(actor)
                     if (!leaveTraversal(actor)) {
@@ -139,7 +150,7 @@ internal class CivsCitizenMotion(
             }
             if (route == null || routes.navigationHeld(actor) || !npc.isValid ||
                 !canAdvance(actor, route, viewers) ||
-                route.demandChunks?.ready(npc.world) == false) {
+                route.demandChunks?.let { chunks.ready(npc.world, it) } == false) {
                 actor.footsteps.reset()
                 continue
             }
@@ -411,7 +422,6 @@ internal class CivsCitizenMotion(
             it.npc.isSeated || it.sleeping || it.traversal != null && routes.transferPending(it) || it.route?.motion?.navigating == true &&
                 (it.traversal == null || it.route?.motion?.nextTraversal == it.traversal)
         }.mapTo(hashSetOf()) { it.workerId })
-        return viewers
     }
 
     /** Dropping a route doesn't create headroom or a foothold. Gravity owns an unhooked body until it lands. */

@@ -111,12 +111,19 @@ internal class CivsCitizenObservations(
             val city = runtime.cityProvider().firstOrNull { it.workers.any { worker -> worker.id == workerId } }
             val worker = city?.workers?.firstOrNull { it.id == workerId }
             if (city != null && worker != null) {
-                val actor = runtime.actors[workerId]
-                if (actor != null) return "workers.status.${activityStatus(actor, city, worker)}"
+                observedStatus(city, worker)?.let { return it }
                 citizenPlan(city, worker)?.idleReason?.takeUnless { it == "placing" }?.let { return "workers.status.$it" }
             }
         }
         return "workers.status.${if (runtime.closed.get()) "closed" else runtime.statuses[workerId] ?: "sleeping"}"
+    }
+
+    fun observedStatus(city: Settlement, worker: CivWorker): String? {
+        checkCitizenMainThread()
+        if (runtime.closed.get()) return null
+        if (worker.id in runtime.pendingHarm) return "workers.status.injury-pending"
+        val actor = runtime.actors[worker.id]?.takeIf { it.cityId == city.id && it.npc.isValid } ?: return null
+        return "workers.status.${activityStatus(actor, city, worker)}"
     }
 
     fun statusInputs(workerId: UUID): List<String> {

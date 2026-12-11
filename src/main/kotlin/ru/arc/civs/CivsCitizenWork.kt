@@ -28,6 +28,7 @@ internal class CivsCitizenWork(
     private val paths: CivsPaths,
     private val constructionFocus: (UUID, UUID) -> CivPosition?,
     private val workInputsReady: (Settlement, CivWorker) -> Boolean,
+    private val builderSuppliesDue: (Settlement, CivWorker) -> Boolean,
     private val constructionSite: (UUID, UUID) -> CivConstructionSite?,
     private val worksiteTerrainChanged: (UUID, CivPosition) -> Unit,
     private val remove: (CitizenActor, String) -> Unit,
@@ -200,7 +201,8 @@ internal class CivsCitizenWork(
                     return
                 }
                 if (actor.plan.type == BuildingType.BUILDER_HUT && it == "waiting-materials") {
-                    logistics.travelForSupplies(actor, city, world, actor.plan.storage, now)
+                    if (!waitingForBuilderSupplies(actor, city, worker))
+                        logistics.travelForSupplies(actor, city, world, actor.plan.storage, now)
                     return
                 }
                 if (it !in setOf("waiting-materials", "construction-paused")) leisure.wander(actor, city, world, now)
@@ -229,6 +231,7 @@ internal class CivsCitizenWork(
         }
         when (cycle.phase) {
             CitizenPhase.TO_STORAGE, CitizenPhase.TO_WORK, CitizenPhase.RETURNING -> {
+                if (cycle.phase == CitizenPhase.TO_STORAGE && actor.plan.suppliesNeeded && waitingForBuilderSupplies(actor, city, worker)) return
                 if (actor.route?.wanderWalk != null) routes.cancelRoute(actor)
                 val target = actor.plan.travelTarget(cycle.phase)
                 if (routes.arrivedAt(actor, city, world, target)) {
@@ -315,6 +318,13 @@ internal class CivsCitizenWork(
         actor.cycle.beginPickup()?.let { ticket -> logistics.submitPickup(actor, ticket) }
     }
 
+    private fun waitingForBuilderSupplies(actor: CitizenActor, city: Settlement, worker: CivWorker): Boolean {
+        if (actor.plan.type != BuildingType.BUILDER_HUT || actor.plan.courier != null || city.inventory == null ||
+            builderSuppliesDue(city, worker)) return false
+        runtime.statuses[worker.id] = "waiting-materials"
+        return true
+    }
+
     fun arriveForWork(actor: CitizenActor, city: Settlement, worker: CivWorker, now: Long) {
         if (actor.traversal != null) return
         actor.arrivalWait = null
@@ -334,8 +344,12 @@ internal class CivsCitizenWork(
         if (actor.cycle.phase == CitizenPhase.TO_STORAGE && city.inventory != null && actor.plan.courier == null &&
             actor.plan.type !in CivsWorksites.TYPES &&
             (actor.plan.type == BuildingType.BUILDER_HUT || !workInputsReady(city, worker))) {
-            val source = routes.storageForTarget(actor, city, actor.plan.storage) ?: return
-            logistics.beginSupplies(actor, source.id, now, resumeWork = true)
+            if (waitingForBuilderSupplies(actor, city, worker)) {
+                if (workInputsReady(city, worker)) actor.cycle.arrive(now)
+            } else {
+                val source = routes.storageForTarget(actor, city, actor.plan.storage) ?: return
+                logistics.beginSupplies(actor, source.id, now, resumeWork = true)
+            }
         } else if (actor.cycle.phase != CitizenPhase.TO_WORK || workInputsReady(city, worker)) actor.cycle.arrive(now)
         else {
             actor.cycle = actor.plan.copy(suppliesNeeded = true).cycle()

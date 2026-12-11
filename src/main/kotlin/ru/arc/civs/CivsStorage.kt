@@ -262,6 +262,7 @@ class CivsStorage(private val plugin: Plugin,
         return containers.supplyCaptureCurrent(city, result, buildingIds, requireComplete, requireStableContents)
     }
     internal fun supplyRevision(cityId: UUID): Long { checkReady(); return containers.supplyRevision(cityId) }
+    internal fun supplyRevision(city: Settlement, buildingId: UUID): Long { checkReady(); return containers.supplyRevision(city, buildingId) }
     internal fun rememberAutonomousCapacity(city: Settlement, result: CivSupplyCaptureResult) {
         checkReady(); containers.rememberAutonomousCapacity(city, result)
     }

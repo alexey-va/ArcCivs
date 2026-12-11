@@ -59,24 +59,61 @@ internal fun CivsUi.showQueue(player: Player, page: Int = 0) {
     val city = city(player) ?: return
     val queued = city.constructionQueue.orEmpty()
     val current = page.coerceIn(0, lastPage(queued.size))
+    data class Entry(val target: CivBuilding, val label: Component, val position: Int, val status: String)
+    val entries = queued.drop(current * PAGE_SIZE).take(PAGE_SIZE).mapIndexedNotNull { index, id ->
+        city.building(id)?.let { building ->
+            val held = city.constructionOrder(id)
+            val level = held?.targetLevel ?: if (building.phase == BuildingPhase.ACTIVE) building.level + 1 else building.level
+            val position = current * PAGE_SIZE + index + 1
+            val label = tr(player, "queue.entry", "position" to position, "building" to buildingName(player, building.type, level))
+            Entry(building, label, position, host.buildingStatus(city.id, id))
+        }
+    }
+    val details = entries.mapNotNull { (building, label, _, status) ->
+        val held = city.constructionOrder(building.id)
+        val lines = listOfNotNull(
+            if (status != "building-status.queued") text.buildingStatus(player, city, building, status) else null,
+            held?.let { tr(player, "queue.progress", "done" to it.workDone, "total" to it.workRequired) },
+        )
+        if (lines.isEmpty()) null else label to civsJoinText(Component.newline(), lines)
+    }
+    fun actionKey(status: String) = when (status) {
+        "building-status.waiting-materials" -> "queue.supply"
+        "building-status.builder-required" -> "queue.builder"
+        else -> "common.destination"
+    }
+    fun openTarget(building: CivBuilding, status: String) {
+        when (status) {
+            "building-status.waiting-materials" -> loadBuildingMaterials(player, building.id)
+            "building-status.builder-required" -> {
+                val workplace = city.buildings.firstOrNull { CivsRules.builderCanWork(city, it) && CivsRules.slots(city, it) > 0 }
+                if (workplace != null) showBuildingWorkers(player, workplace.id)
+                else city.buildings.firstOrNull { it.type == BuildingType.BUILDER_HUT }?.let { showBuilding(player, it.id) }
+                    ?: showOffer(player, BuildingType.BUILDER_HUT)
+            }
+            else -> showBuilding(player, building.id)
+        }
+    }
     present(player, "civs.queue", "queue.title", listOfNotNull(
         city.construction?.let { presentation.summary(civsJoinText(Component.newline(),
             listOf(tr(player, "queue.active").color(LAND), constructionText(player, city)))) }
             ?: presentation.paragraph(tr(player, "queue.no-active")),
         presentation.divider(),
         presentation.paragraph(tr(player, if (queued.isEmpty()) "queue.empty" else "queue.waiting", "count" to queued.size)),
+        if (details.isNotEmpty()) facts(player, details) else null,
     ), buildList {
         city.construction?.let { order ->
-            add(button(player, "active", "queue.active-open", LAND) { showBuilding(player, order.buildingId) })
+            val building = city.building(order.buildingId) ?: return@let
+            val status = host.buildingStatus(city.id, building.id)
+            if (actionKey(status) == "common.destination")
+                add(button(player, "active", "queue.active-open", LAND) { showBuilding(player, building.id) })
+            else add(valueButton(player, "active", actionKey(status), tr(player, "queue.active"), LAND) { openTarget(building, status) })
         }
-        queued.drop(current * PAGE_SIZE).take(PAGE_SIZE).forEachIndexed { index, id ->
-            city.building(id)?.let { building ->
-                add(valueButton(player, "queue_$index", "common.destination", tr(player, "queue.entry",
-                    "position" to current * PAGE_SIZE + index + 1,
-                    "building" to buildingName(player, building.type,
-                        if (building.phase == BuildingPhase.ACTIVE) building.level + 1 else building.level)), LAND,
-                    buildingStatus(player, city, building)) { showBuilding(player, id) })
-            }
+        entries.forEachIndexed { index, (building, label, position, status) ->
+            val key = actionKey(status)
+            val caption = if (key == "common.destination") label else tr(player, "queue.number", "position" to position)
+            add(valueButton(player, "queue_$index", key, caption, LAND,
+                buildingStatus(player, city, building, status)) { openTarget(building, status) })
         }
         pages(player, current, queued.size) { showQueue(player, it) }
     }, reopen = { showQueue(player, current) }, cityId = city.id)

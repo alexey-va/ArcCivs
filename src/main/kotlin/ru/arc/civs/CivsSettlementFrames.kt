@@ -54,6 +54,8 @@ internal class CivRouteTerritory(city: Settlement, previous: CivRouteTerritory?)
     private val center = city.center
     private val radius = city.radius
     val buildings = city.buildings
+    // Publishing a worker change can detach an equal immutable list. Compare it once for all walkers.
+    @Volatile private var equivalentBuildings = buildings
     private val planned = city.constructionFootprints()
     private val chunks = hashMapOf<Long, MutableList<Plot>>()
     private val large = mutableListOf<Plot>()
@@ -81,8 +83,14 @@ internal class CivRouteTerritory(city: Settlement, previous: CivRouteTerritory?)
         }
     }
 
-    fun matches(city: Settlement): Boolean = world == city.worldId && center == city.center && radius == city.radius &&
-        buildings == city.buildings && city.matchesConstructionFootprints(planned)
+    fun matches(city: Settlement): Boolean {
+        if (world != city.worldId || center != city.center || radius != city.radius) return false
+        if (city.buildings !== buildings && city.buildings !== equivalentBuildings) {
+            if (city.buildings != buildings) return false
+            equivalentBuildings = city.buildings
+        }
+        return city.matchesConstructionFootprints(planned)
+    }
 
     fun onPlot(point: CivPosition): Boolean =
         chunks[columnKey(point.x shr 4, point.z shr 4)]?.any { it.covers(point.x, point.z) } == true ||
