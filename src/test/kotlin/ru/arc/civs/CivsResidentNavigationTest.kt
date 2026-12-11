@@ -722,9 +722,35 @@ class CivsResidentNavigationTest : FunSpec({
         }
     }
 
-    test("one native movement check reuses its shapes and the next invocation observes fresh terrain") {
+    test("simple terrain needs no native shape lookup and replacement geometry is immediately visible") {
         MockBukkitTestRuntime.open().use {
             val terrain = ResidentRouteTerrain()
+            val point = CivPosition(0, 64, 0)
+            for (material in listOf(Material.AIR, Material.CAVE_AIR, Material.VOID_AIR)) {
+                terrain.blocks[point] = material
+                citizenCollisionSnapshot(terrain.world, 0, 64, 0) shouldBe
+                    CitizenCollisionSnapshot(false, false, emptyList(), emptyList())
+            }
+            terrain.shapeReads shouldBe 0
+            for ((type, top) in listOf(Material.STONE to 65.0, Material.DIRT_PATH to 64.9375, Material.GRASS_BLOCK to 65.0)) {
+                terrain.blocks[point] = type
+                val state = citizenCollisionSnapshot(terrain.world, 0, 64, 0)
+                state.boxes.single() shouldBe BoundingBox(0.0, 64.0, 0.0, 1.0, top, 1.0)
+                state.localBoxes.single().maxY shouldBe top - 64
+                citizenPacketSupported(terrain.world, CitizenPoint(.5, top, .5), allowClimbable = false) shouldBe true
+            }
+            terrain.shapeReads shouldBe 0
+            terrain.blocks[point] = Material.OAK_SLAB
+            terrain.boxes[point] = listOf(BoundingBox(0.0, 0.0, 0.0, 1.0, .5, 1.0))
+            citizenCollisionSnapshot(terrain.world, 0, 64, 0).boxes.single().maxY shouldBe 64.5
+            terrain.shapeReads shouldBe 1
+        }
+    }
+
+    test("one native movement check reuses its shapes and the next invocation observes fresh terrain") {
+        MockBukkitTestRuntime.open().use {
+            // A passable non-air block exercises the native shape cache on every cell.
+            val terrain = ResidentRouteTerrain(aboveGround = Material.SHORT_GRASS)
             fun point(x: Double, y: Double, z: Double) = CitizenPoint(12257 + x, 29 + y, 8367 + z)
             val paths = listOf(
                 Triple(point(.5, 64.0, .5) to point(.672, 64.0, .5), 3, 9),
@@ -772,9 +798,11 @@ class CivsResidentNavigationTest : FunSpec({
             val from = CitizenPoint(.5, 64.0, .5)
             val to = CitizenPoint(1.5, 64.0, .5)
             check(from, to, false) { terrain ->
+                terrain.blocks[CivPosition(1, 64, 0)] = Material.GLASS_PANE
                 terrain.boxes[CivPosition(1, 64, 0)] = listOf(BoundingBox(0.0, 0.0, 0.0, .03125, 1.0, 1.0))
             }
             check(from, to, true) { terrain ->
+                terrain.blocks[CivPosition(0, 64, 0)] = Material.GLASS_PANE
                 terrain.boxes[CivPosition(0, 64, 0)] = listOf(BoundingBox(0.0, 0.0, .799, 1.0, 1.0, 1.0))
             }
             for ((start, expected) in listOf(1.28 to true, 1.0 to false)) {
@@ -788,6 +816,7 @@ class CivsResidentNavigationTest : FunSpec({
                 terrain.boxes[door] = listOf(BoundingBox(0.0, 0.0, 0.0, 1.0, 1.0, 1.0))
             }
             check(from, to, false) { terrain ->
+                terrain.blocks[CivPosition(1, 64, 0)] = Material.WATER
                 val liquid = terrain.world.getBlockAt(1, 64, 0)
                 every { liquid.isLiquid } returns true
             }
@@ -816,7 +845,7 @@ class CivsResidentNavigationTest : FunSpec({
 
     test("large native movement envelopes retain the uncached fallback") {
         MockBukkitTestRuntime.open().use {
-            val terrain = ResidentRouteTerrain()
+            val terrain = ResidentRouteTerrain(aboveGround = Material.SHORT_GRASS)
             val from = CitizenPoint(.5, 64.0, .5)
             val to = CitizenPoint(28.5, 64.0, .5) // 29 x 3 x 1 cells exceeds the 80-slot bound.
             citizenPacketSegmentClear(terrain.world, from, to, false, from, null) shouldBe true
@@ -2555,7 +2584,7 @@ private fun touchesNativeFloor(world: World, at: Location): Boolean {
 }
 
 /** Explicit geometric unit fixture. It does not model a live server or claim native client movement. */
-private class ResidentRouteTerrain {
+private class ResidentRouteTerrain(private val aboveGround: Material = Material.AIR) {
     private val ownerThread = Thread.currentThread()
     val blocks = mutableMapOf<CivPosition, Material>()
     val boxes = mutableMapOf<CivPosition, List<BoundingBox>>()
@@ -2615,7 +2644,7 @@ private class ResidentRouteTerrain {
             chunk.loadLevel
         }
     }
-    private fun material(point: CivPosition) = blocks[point] ?: if (point.y <= 63) Material.STONE else Material.AIR
+    private fun material(point: CivPosition) = blocks[point] ?: if (point.y <= 63) Material.STONE else aboveGround
     fun allowed(point: CivPosition) = point.x in -3..8 && point.z in -5..5 && point.y in 64..65
     fun route() = CitizenPacketRoute(world, Location(world, .5, 64.0, .5), Location(world, 5.5, 64.0, .5),
         ::allowed, { _, _ -> true }, { 1.0 })

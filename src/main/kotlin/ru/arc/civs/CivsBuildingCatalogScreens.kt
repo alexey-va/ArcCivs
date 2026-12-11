@@ -23,14 +23,14 @@ internal fun CivsUi.showBuildings(player: Player, page: Int = 0) {
     val buildings = ordinary.drop(current * BUILDING_OVERVIEW_PAGE_SIZE).take(BUILDING_OVERVIEW_PAGE_SIZE)
     present(player, "civs.buildings", "buildings.title", listOfNotNull(
         body(player, "buildings.help"), infrastructureSummary(player, city),
-        if (buildings.isNotEmpty()) DialogTables.body(buildings.map { building -> listOf(
+        if (buildings.isNotEmpty()) presentation.table(buildings.map { building -> listOf(
             tint(text.building(player, building.type), buildingColor(building.type)),
             tint(text.literal(building.level), PERSONAL),
             buildingSummaryStatus(player, city, building),
             tint(tr(player, "common.fraction", "value" to city.workers.count { it.assignment == building.id },
                 "limit" to CivsRules.slots(city, building)), PEOPLE),
         ) }, listOf("building", "level", "state", "workers").map { tr(player, "buildings.column-$it") },
-            DialogTables.Frame.RARE, 400, listOf(5, 1, 5, 3)) else null,
+            listOf(12, 3, 9, 7), DialogTables.PanelSkin.NAVY, 400) else null,
     ), buildList {
         buildings.forEachIndexed { index, building ->
             add(valueButton(player, "building_$index", "common.destination", buildingName(player, building.type, building.level), buildingColor(building.type),
@@ -94,13 +94,13 @@ internal fun CivsUi.showQueue(player: Player, page: Int = 0) {
             else -> showBuilding(player, building.id)
         }
     }
-    present(player, "civs.queue", "queue.title", listOfNotNull(
-        city.construction?.let { presentation.summary(civsJoinText(Component.newline(),
-            listOf(tr(player, "queue.active").color(LAND), constructionText(player, city)))) }
-            ?: presentation.paragraph(tr(player, "queue.no-active")),
-        presentation.divider(),
-        presentation.paragraph(tr(player, if (queued.isEmpty()) "queue.empty" else "queue.waiting", "count" to queued.size)),
-        if (details.isNotEmpty()) facts(player, details) else null,
+    present(player, "civs.queue", "queue.title", listOf(
+        tableNote(city.construction?.let { tr(player, "queue.active").color(LAND).append(Component.newline())
+            .append(constructionText(player, city)) } ?: tr(player, "queue.no-active")),
+        tableNote(tr(player, if (queued.isEmpty()) "queue.empty" else "queue.waiting", "count" to queued.size),
+            if (details.isEmpty()) null else civsJoinText(Component.newline(), details.map { (name, state) ->
+                tr(player, "common.detail", "label" to name, "value" to state)
+            })),
     ), buildList {
         city.construction?.let { order ->
             val building = city.building(order.buildingId) ?: return@let

@@ -2,6 +2,7 @@ package ru.arc.civs
 
 import net.kyori.adventure.key.Key
 import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.format.ShadowColor
 import net.kyori.adventure.text.format.TextDecoration
 import ru.arc.paper.menu.DialogDecoration
 import ru.arc.paper.menu.DialogTables
@@ -14,11 +15,14 @@ import ru.arc.text.TextAlignment
 internal class CivsDialogPresentation(font: String) {
     init { require(font.isEmpty() || (':' in font && Key.parseable(font))) { "presentation.font must be a namespaced font key or empty" } }
     private val decoration = font.takeIf(String::isNotEmpty)?.let { DialogDecoration(Key.key(it), 0xF9F00, 0xF9F10) }
+    private val inkShadow = ShadowColor.shadowColor(0xFF17191D.toInt())
+    fun readable(text: Component): Component = text.shadowColor(inkShadow)
+
     private val corners = DialogDecoration.Corners(piece(0xF9100), piece(0xF9101), piece(0xF9102), piece(0xF9103))
     private val rule = DialogDecoration.Divider(piece(0xF9104), piece(0xF9106), piece(0xF9105))
 
-    fun paragraph(text: Component, width: Int = 320): PaperDialogBody = if (decoration == null) PaperDialogBody(text, width)
-        else DialogTextLayout.modelBody(text, TextAlignment.LEFT, width)
+    fun paragraph(text: Component, width: Int = 320): PaperDialogBody = if (decoration == null) PaperDialogBody(readable(text), width)
+        else DialogTextLayout.modelBody(readable(text), TextAlignment.LEFT, width)
 
     fun callout(text: Component, width: Int = 320): PaperDialogBody =
         decoration?.openCorners(text, width, corners) ?: PaperDialogBody(text, width)
@@ -51,10 +55,10 @@ internal class CivsDialogPresentation(font: String) {
 
     fun table(rows: List<List<Component>>, headers: List<Component>?, columnWeights: List<Int>,
         skin: DialogTables.PanelSkin, width: Int = 320): PaperDialogBody =
-        if (decoration == null) PaperDialogBody(civsJoinText(Component.newline(), (listOfNotNull(headers) + rows).map {
+        if (decoration == null) PaperDialogBody(readable(civsJoinText(Component.newline(), (listOfNotNull(headers) + rows).map {
             if (it.all { cell -> cell == Component.empty() }) Component.empty()
             else civsJoinText(Component.text(" · ", CivsText.BODY), it)
-        }), width)
+        })), width)
         else DialogTables.filledBody(rows, headers, width, columnWeights, skin)
 
     fun lists(columns: List<Pair<Component, List<Component>>>, skin: DialogTables.PanelSkin, width: Int = 320): PaperDialogBody {
@@ -91,9 +95,6 @@ internal class CivsDialogPresentation(font: String) {
         decoration?.progressBody(label, current.toDouble(), total.toDouble(), value, width, 12, DialogDecoration.ProgressColor.AMBER)
             ?: PaperDialogBody(label.append(Component.text(": ")).append(value), width)
 
-    fun supplyTable(rows: List<List<Component>>, headers: List<Component>): PaperDialogBody =
-        table(rows, headers, listOf(5, 2), DialogTables.PanelSkin.NAVY)
-
     fun divider(width: Int = 320): PaperDialogBody? = decoration?.let { PaperDialogBody(it.divider(width, rule), width) }
 
     /** IDs and advances from the installed dialogue-ui/library.json; labels stay native. */
@@ -106,7 +107,7 @@ internal class CivsDialogPresentation(font: String) {
     }
 
     fun button(button: PaperDialogButton, action: Action?): PaperDialogButton {
-        if (decoration == null && action == Action.BACK) return button.copy(label = Component.text("‹ ").append(button.label))
+        if (decoration == null && action == Action.BACK) return button.copy(label = readable(Component.text("‹ ").append(button.label)))
         if (decoration == null || action == null) return button
         val frame = DialogDecoration.ButtonFrame(DialogDecoration.Glyph(action.base, 16),
             DialogDecoration.Glyph(action.base + 1, 17), DialogDecoration.Glyph(action.base + 3, 15))

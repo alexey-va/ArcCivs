@@ -21,6 +21,8 @@ import io.papermc.paper.connection.PlayerGameConnection
 import io.papermc.paper.dialog.DialogResponseView
 import net.kyori.adventure.key.Key
 import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.ComponentIteratorType
+import net.kyori.adventure.text.TextComponent
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer
 import net.kyori.adventure.text.format.TextColor
@@ -632,7 +634,8 @@ class CivsUiTest : FunSpec({
                 h.screen.id shouldBe "civs.queue"
                 h.body() shouldContain "40/475"
                 h.screen.buttons.map { it.id.value } shouldBe listOf("active", "queue_0")
-                h.body().codePoints().anyMatch { it in 0xF9000..0xF9FFF } shouldBe font.isNotEmpty()
+                h.screen.body.all { it.text.children().firstOrNull()?.font()?.asString() == "arc:dialog_panel_navy" } shouldBe font.isNotEmpty()
+                if (font.isEmpty()) h.body().codePoints().anyMatch { Character.getType(it) == Character.PRIVATE_USE.toInt() } shouldBe false
                 export("queue")
             }
         }
@@ -865,8 +868,9 @@ class CivsUiTest : FunSpec({
             h.preview = preview().copy(autonomous = true, cityName = "Новая деревня", materials = materialEstimate())
             h.ui.openAutonomous(h.player)
             h.screen.id shouldBe "civs.preview"
-            h.body() shouldContain "первая ратуша автономной деревни"
-            h.body() shouldContain "общие ресурсы деревни"
+            val previewText = h.body().replace(Regex("\\p{Co}"), "").replace(Regex("\\s+"), " ")
+            previewText shouldContain "первая ратуша автономной деревни"
+            previewText shouldContain "общие ресурсы деревни"
             h.body().contains("Булыжник") shouldBe false
             h.body().contains("2 000 003") shouldBe false
             h.screen.buttons.map { it.id.value } shouldBe listOf("placement", "villages")
@@ -1826,12 +1830,86 @@ class CivsUiTest : FunSpec({
             h.click("refresh")
             h.body() shouldContain "Nothing stored yet"
             verify(exactly = 3) { h.host.availableMaterialsView(h.player) }
-            System.getenv("CIVS_UI_PREVIEW_OUT")?.let { directory ->
-                h.player.setLocale(Locale.forLanguageTag("ru-RU"))
-                every { h.host.availableMaterialsView(h.player) } returns
-                    CompletableFuture.completedFuture(CivsMaterialsView(materials, false))
-                h.click("refresh")
-                exportUiScreen(directory, "stock-partial-ru", h.screen, listOf(588, 380))
+
+        }
+    }
+
+    test("material quantities share one measured line without a divider in both languages and font modes") {
+        for (font in listOf("", "arc:dialog_ui")) withUi(decorationFont = font) { h ->
+            h.player.setLocale(Locale.forLanguageTag("ru-RU"))
+            val base = settlement(h.player)
+            val smith = base.buildings.last().copy(type = BuildingType.BLACKSMITH, level = 2)
+            val amounts = listOf("BREAD", "COAL", "DIRT", "GLASS", "GRAVEL", "IRON_INGOT", "LADDER", "OAK_LOG", "STONE")
+                .associateWith { 7L }
+            val mason = smith.copy(id = UUID.randomUUID(), type = BuildingType.STONEMASON)
+            h.city = base.copy(buildings = base.buildings.dropLast(1) + listOf(smith, mason), inventory = CivInventory(CivStorageMode.PHYSICAL))
+            every { h.host.availableMaterialsView(h.player) } returns
+                CompletableFuture.completedFuture(CivsMaterialsView(amounts, false))
+            fun export(name: String, locale: String = "ru") = System.getenv("CIVS_UI_PREVIEW_OUT")?.let {
+                exportUiScreen(it, "$name${if (font.isEmpty()) "-plain" else ""}-$locale", h.screen, listOf(588, 380))
+            }
+            fun rows() = materialTableCells(h.screen)
+            for (locale in listOf("en", "ru")) {
+                h.player.setLocale(Locale.forLanguageTag(locale))
+                h.city = h.city!!.copy(inventory = CivInventory(CivStorageMode.PHYSICAL))
+                h.open(); h.click("management"); h.click("stock"); h.click("materials")
+                val names = if (locale == "ru") listOf("Хлеб", "Уголь", "Земля", "Стекло", "Гравий", "Железный слиток", "Лестница", "Дубовое бревно")
+                    else listOf("Bread", "Coal", "Dirt", "Glass", "Gravel", "Iron Ingot", "Ladder", "Oak Log")
+                val panel = h.screen.body.last()
+                visibleLines(panel.text) shouldBe names.map { "$it × 7" }
+                (panel.width in 70..180) shouldBe true
+                val spans = panel.text.iterable(ComponentIteratorType.DEPTH_FIRST).filterIsInstance<TextComponent>()
+                spans.any { names[5] in it.content() && it.color() == CivsText.BODY } shouldBe true
+                spans.any { it.content() == "7" && it.color() == CivsUi.STOCK } shouldBe true
+                if (font.isNotEmpty()) {
+                    h.screen.body.all { it.text.children().firstOrNull()?.font()?.asString() == "arc:dialog_panel_navy" } shouldBe true
+                    // Core emits left inset, one cell, right inset for each native line.
+                    panel.text.children().filter { it.children().size > 1 }.map { it.children().size } shouldBe List(8) { 3 }
+                    // NAVY has distinct top, middle and bottom join tiles for vertical dividers.
+                    plainText(panel.text.children().first()).codePoints().anyMatch {
+                        it in 0x100000..0x101FFF && (it - 0x100000) % 32 in setOf(3, 10, 17)
+                    } shouldBe false
+                } else {
+                    h.body().codePoints().anyMatch { Character.getType(it) == Character.PRIVATE_USE.toInt() } shouldBe false
+                }
+                for (id in listOf("refresh", "next"))
+                    h.screen.buttons.single { it.id.value == id }.label.shadowColor()?.value() shouldBe 0xFF17191D.toInt()
+                export("stock-partial", locale)
+
+                h.city = h.city!!.copy(inventory = CivInventory(CivStorageMode.VIRTUAL,
+                    buildingMaterials = mapOf(smith.id.toString() to mapOf("OAK_LOG" to Long.MAX_VALUE))))
+                h.ui.showWarehouse(h.player, smith.id)
+                val large = h.screen.body[1]
+                visibleLines(large.text) shouldBe listOf("${names.last()} × ${Long.MAX_VALUE}")
+                (large.width in (panel.width + 1)..320) shouldBe true
+                export("warehouse-quantity-large", locale)
+            }
+
+            h.city = h.city!!.copy(inventory = CivInventory(CivStorageMode.VIRTUAL, mapOf("BIRCH_LOG" to 64L),
+                buildingMaterials = mapOf(smith.id.toString() to amounts)))
+            h.ui.showWarehouse(h.player, smith.id)
+            rows() shouldContain listOf("Берёзовое бревно", "0 · резерв 64")
+            export("warehouse-wide")
+            h.ui.showProduction(h.player, smith.id)
+            rows().any { it.first() == "Железный слиток" && " / " in it[1] } shouldBe true
+            h.screen.body.single { plainText(it.text).contains("Результат") }.text.shadowColor()?.value() shouldBe 0xFF17191D.toInt()
+            export("recipe-inputs")
+            h.preview = preview().copy(materials = mapOf("DARK_OAK_LOG" to 17L, "IRON_INGOT" to 28L))
+            h.ui.showPreview(h.player)
+            h.screen.body.flatMap { visibleLines(it.text) } shouldContain "Железный слиток · до 28"
+            export("preview-estimate")
+            every { h.player.hasPermission("arccivs.admin") } returns true
+            h.ui.showAdmin(h.player)
+            visibleLines(h.screen.body.first().text).any { it.startsWith("Активные жители · ") && " / " in it } shouldBe true
+            export("admin-counts")
+            h.ui.showAdminCity(h.player, base.id)
+            rows() shouldContain listOf("ID города", base.id.toString())
+            export("admin-city-id")
+            h.player.setLocale(Locale.US)
+            h.ui.showBuildings(h.player)
+            rows().any { it.first() == "Stonemason workshop" } shouldBe true
+            System.getenv("CIVS_UI_PREVIEW_OUT")?.let {
+                exportUiScreen(it, "buildings-wide${if (font.isEmpty()) "-plain" else ""}-en", h.screen, listOf(588, 380))
             }
         }
     }
@@ -1920,16 +1998,16 @@ class CivsUiTest : FunSpec({
             h.body() shouldContain "К отправке: 1 шт."
             h.body() shouldContain "В пути: 2 шт."
             h.click("recipients")
-            logisticsTableCells(h.screen).first() shouldBe listOf("Материал", "Не хватает")
-            logisticsTableCells(h.screen).first { it.first() == "Бумага" } shouldBe listOf("Бумага", "1")
-            logisticsTableCells(h.screen).first { it.first() == "Кожа" } shouldBe listOf("Кожа", "1")
-            logisticsTableCells(h.screen).first { it.first() == "Камень" } shouldBe listOf("Камень", "8")
+            h.screen.body.flatMap { visibleLines(it.text) } shouldContain "Не хватает"
+            inlineQuantityRows(h.screen).first { it.first() == "Бумага" } shouldBe listOf("Бумага", "1")
+            inlineQuantityRows(h.screen).first { it.first() == "Кожа" } shouldBe listOf("Кожа", "1")
+            inlineQuantityRows(h.screen).first { it.first() == "Камень" } shouldBe listOf("Камень", "8")
             stockSnapshots shouldBe beforeRequests
             h.body().contains("Нет данных") shouldBe false
             h.body().contains("Неизвестно") shouldBe false
             h.screen.body.size shouldBe 1 // One card for all four requests from this hall.
             h.screen.buttons shouldBe emptyList()
-            logisticsTableCells(h.screen).first { it.first() == "Дубовое бревно" } shouldBe listOf("Дубовое бревно", "4")
+            inlineQuantityRows(h.screen).first { it.first() == "Дубовое бревно" } shouldBe listOf("Дубовое бревно", "4")
             export("logistics-requests-ru")
             export("logistics-stock-unavailable-ru")
             every { h.host.availableMaterials(h.player) } answers { stockSnapshots++; physical }
@@ -1937,7 +2015,7 @@ class CivsUiTest : FunSpec({
             h.click("history"); h.click("history")
             val beforeRefresh = stockSnapshots
             h.click("logistics"); h.click("recipients")
-            logisticsTableCells(h.screen).first { it.first() == "Дубовое бревно" } shouldBe listOf("Дубовое бревно", "4")
+            inlineQuantityRows(h.screen).first { it.first() == "Дубовое бревно" } shouldBe listOf("Дубовое бревно", "4")
             stockSnapshots shouldBe beforeRefresh
             h.screen.buttons shouldBe emptyList()
             export("logistics-requests-refreshed-ru")
@@ -1991,7 +2069,7 @@ class CivsUiTest : FunSpec({
                 exportUiScreen(it, "$name-$locale", h.screen, listOf(640, 360))
             }
             h.ui.openBuilding(h.player, base.id, warehouse.id); h.click("logistics"); h.click("recipients")
-            h.screen.body.single().width shouldBe 320
+            (h.screen.body.single().width in 100 until 320) shouldBe true
             h.body().codePoints().anyMatch { it in 0x100000..0x101FFF } shouldBe true
             val observed = mutableListOf<List<String>>()
             repeat(4) { materialPage ->
@@ -1999,10 +2077,8 @@ class CivsUiTest : FunSpec({
                 h.body() shouldContain "12, 64, 8"
                 h.body() shouldContain "${materialPage + 1}/4"
                 h.body().contains("22, 64, 8") shouldBe false
-                logisticsTableCells(h.screen).first() shouldBe if (locale == "ru")
-                    listOf("Материал", "Не хватает")
-                    else listOf("Material", "Missing")
-                val rows = logisticsMaterialRows(h.screen)
+                visibleLines(h.screen.body.single().text) shouldContain if (locale == "ru") "Не хватает" else "Missing"
+                val rows = inlineQuantityRows(h.screen)
                 rows.size shouldBe 6
                 observed += rows
                 h.screen.buttons.map { it.id.value } shouldBe buildList {
@@ -2023,7 +2099,7 @@ class CivsUiTest : FunSpec({
             }
             h.click("materials_previous")
             h.body() shouldContain "3/4"
-            logisticsMaterialRows(h.screen) shouldBe observed.subList(12, 18)
+            inlineQuantityRows(h.screen) shouldBe observed.subList(12, 18)
             h.click("materials_next")
             h.click("next")
             h.screen.body.size shouldBe 2
@@ -2037,7 +2113,7 @@ class CivsUiTest : FunSpec({
             h.click("previous")
             h.screen.body.size shouldBe 1
             h.body() shouldContain "4/4" // Switching sources retains the source's local material page.
-            logisticsMaterialRows(h.screen) shouldBe observed.takeLast(6)
+            inlineQuantityRows(h.screen) shouldBe observed.takeLast(6)
             h.click("next"); h.click("next")
             h.screen.body.size shouldBe 1
             h.body() shouldContain "42, 64, 8"
@@ -2067,9 +2143,9 @@ class CivsUiTest : FunSpec({
             h.screen.body.size shouldBe if (font.isEmpty()) 2 else 1
             if (font.isEmpty()) h.body().codePoints().anyMatch { Character.getType(it) == Character.PRIVATE_USE.toInt() } shouldBe false
             h.click("recipients")
-            logisticsTableCells(h.screen).first { it.first() == "Бумага" } shouldBe listOf("Бумага", "0")
-            logisticsTableCells(h.screen).first { it.first() == "Кожа" } shouldBe listOf("Кожа", "2")
-            logisticsTableCells(h.screen).drop(1).none { it.getOrNull(1)?.startsWith("-") == true } shouldBe true
+            inlineQuantityRows(h.screen).first { it.first() == "Бумага" } shouldBe listOf("Бумага", "0")
+            inlineQuantityRows(h.screen).first { it.first() == "Кожа" } shouldBe listOf("Кожа", "2")
+            inlineQuantityRows(h.screen).none { it[1].startsWith("-") } shouldBe true
             h.body().codePoints().anyMatch { it in 0x100000..0x101FFF } shouldBe font.isNotEmpty()
             if (font.isEmpty()) h.body().codePoints().anyMatch { Character.getType(it) == Character.PRIVATE_USE.toInt() } shouldBe false
             System.getenv("CIVS_UI_PREVIEW_OUT")?.let { exportUiScreen(it, "logistics-covered-and-short-ru", h.screen, listOf(588, 380)) }
@@ -2140,9 +2216,8 @@ class CivsUiTest : FunSpec({
             h.click("previous")
             h.screen.body.map { plainText(it.text) } shouldBe cards
             h.click("recipients")
-            val firstRows = logisticsTableCells(h.screen)
-            firstRows.count { it.first() == oak } shouldBe 1
-            firstRows.first { it.first() == oak }[1] shouldBe "8"
+            h.screen.body.map { body -> visibleLines(body.text).filter { it.startsWith("$oak × ") } } shouldBe
+                listOf(listOf("$oak × 8"), listOf("$oak × 6"))
             every { h.host.supplyRequests(h.player) } returns requests.take(3)
             h.click("history")
             h.screen.body.size shouldBe 2
@@ -2530,7 +2605,7 @@ class CivsUiTest : FunSpec({
             h.body() shouldContain "Site marked out"
             h.click("materials"); h.paper.performTicks(2)
             h.body() shouldContain "Missing materials can be added later"
-            materialTableCells(h.screen).last() shouldBe listOf("Oak Log", "900")
+            inlineQuantityRows(h.screen).last() shouldBe listOf("Oak Log", "900")
             val before = h.screen
             h.click("start"); h.click("start", screen = before)
             h.body() shouldBe "Preparing construction…"
@@ -2554,14 +2629,14 @@ class CivsUiTest : FunSpec({
             h.body() shouldContain "refill storage so the builder can continue"
             h.ui.openBuilding(h.player, base.id, building.id); h.click("materials")
             h.body() shouldContain "Waiting for materials"
-            materialTableCells(h.screen).last() shouldBe listOf("Cobblestone", "17")
+            inlineQuantityRows(h.screen).last() shouldBe listOf("Cobblestone", "17")
             h.body() shouldContain "A courier can deliver them"
             h.body().contains("up to") shouldBe false
             h.screen.buttons.map { it.id.value } shouldBe listOf("supply")
             h.city = h.city!!.copy(construction = order.copy(phase = ConstructionPhase.CONSTRUCTING,
                 materials = mapOf("COBBLESTONE" to 3L)))
             h.ui.openBuilding(h.player, base.id, building.id); h.click("materials")
-            materialTableCells(h.screen).last() shouldBe listOf("Cobblestone", "1")
+            inlineQuantityRows(h.screen).last() shouldBe listOf("Cobblestone", "1")
             h.body().contains("Waiting for materials") shouldBe false
             h.city = h.city!!.copy(construction = order.copy(payment = null))
             h.ui.openBuilding(h.player, base.id, building.id); h.click("materials")
@@ -2584,11 +2659,11 @@ class CivsUiTest : FunSpec({
             plainText(h.screen.buttons.single { it.id.value == "warehouse" }.label) shouldBe "Склад ›"
             h.click("materials"); h.paper.performTicks(2)
             plainText(h.screen.title) shouldBe "Строительство"
-            materialTableCells(h.screen).first() shouldBe listOf("Материал", "Не хватает")
+            h.screen.body.flatMap { visibleLines(it.text) } shouldContain "Не хватает"
             h.body() shouldContain "Булыжные ступеньки"
-            materialTableCells(h.screen).single { it.first() == "Булыжник" } shouldBe listOf("Булыжник", "68")
-            materialTableCells(h.screen).single { it.first() == "Земля" } shouldBe listOf("Земля", "516")
-            h.body() shouldContain "\uE580"
+            inlineQuantityRows(h.screen).single { it.first() == "Булыжник" } shouldBe listOf("Булыжник", "68")
+            inlineQuantityRows(h.screen).single { it.first() == "Земля" } shouldBe listOf("Земля", "516")
+            h.body().contains('\uE580') shouldBe false
             h.body().contains("Cobblestone") shouldBe false
             h.body().contains("Еловые доски") shouldBe false
             h.body().contains("9000001") shouldBe false
@@ -2642,7 +2717,7 @@ class CivsUiTest : FunSpec({
                 editMeta { it.displayName(Component.text("Сувенир")) }
             })
             fun openMaterials() { h.ui.openBuilding(h.player, base.id, hut.id); h.paper.performTicks(2) }
-            fun tableText() = plainText(h.screen.body.single { plainText(it.text).contains('\uE580') }.text)
+            fun tableText() = inlineQuantityRows(h.screen).joinToString("\n") { it.joinToString(" × ") }
             fun export(id: String) { System.getenv("CIVS_UI_PREVIEW_OUT")?.let { exportUiScreen(it, id, h.screen, listOf(588, 380)) } }
 
             openMaterials()
@@ -2650,19 +2725,19 @@ class CivsUiTest : FunSpec({
             h.body() shouldContain "Строим: Лесорубка · ур. 2 · 40/475"
             h.body() shouldContain "Припасы попадут в этот дом строителя"
             h.body() shouldContain "В очереди: 1"
-            materialTableCells(h.screen).size shouldBe 9
-            materialTableCells(h.screen).first() shouldBe listOf("Материал", "Не хватает")
+            inlineQuantityRows(h.screen).size shouldBe 8
+            h.screen.body.flatMap { visibleLines(it.text) } shouldContain "Не хватает"
             tableText() shouldContain "Резная книжная полка"
-            materialTableCells(h.screen).single { it.first() == "Булыжник" } shouldBe listOf("Булыжник", "1")
+            inlineQuantityRows(h.screen).single { it.first() == "Булыжник" } shouldBe listOf("Булыжник", "1")
             tableText().contains(" / ") shouldBe false
             tableText().contains("Факел") shouldBe false
             h.screen.buttons.single { it.id.value == "supply" }.label.color() shouldBe TextColor.color(0x9BD48D)
             export("builder-hut-materials-ready-ru")
             val firstPage = tableText()
             h.click("next"); h.paper.performTicks(2)
-            materialTableCells(h.screen).size shouldBe 6
+            inlineQuantityRows(h.screen).size shouldBe 5
             tableText() shouldContain "Факел"
-            materialTableCells(h.screen).last() shouldBe listOf("Факел", "34")
+            inlineQuantityRows(h.screen).last() shouldBe listOf("Факел", "34")
             export("builder-hut-materials-page-2-ru")
             h.click("previous"); h.paper.performTicks(2)
             tableText() shouldBe firstPage
@@ -2720,7 +2795,7 @@ class CivsUiTest : FunSpec({
             h.click("supply", screen = before)
             freshMaterials.complete(mapOf("COBBLESTONE" to 20L)); h.paper.performTicks(2)
             h.screens.size shouldBe renderCount + 1
-            materialTableCells(h.screen).last() shouldBe listOf("Булыжник", "13")
+            inlineQuantityRows(h.screen).last() shouldBe listOf("Булыжник", "13")
             h.body() shouldContain "Передано: 5. Ещё нужно: 13."
             h.body().contains("Освободите место и повторите.") shouldBe false
             System.getenv("CIVS_UI_PREVIEW_OUT")?.let { exportUiScreen(it, "builder-hut-materials-partial-ru", h.screen, listOf(588, 380)) }
@@ -2764,7 +2839,7 @@ class CivsUiTest : FunSpec({
             val grant = h.screen.buttons.single { it.id.value == "grant" }
             plainText(grant.label) shouldBe "Выдать всё"
             grant.label.color() shouldBe TextColor.color(0x9BD48D)
-            materialTableCells(h.screen).last() shouldBe listOf("Булыжник", "20")
+            inlineQuantityRows(h.screen).last() shouldBe listOf("Булыжник", "20")
             h.screen.buttons.map { it.id.value } shouldNotContain "supply"
             System.getenv("CIVS_UI_PREVIEW_OUT")?.let { exportUiScreen(it, "builder-hut-materials-creative-ru", h.screen, listOf(588, 380)) }
             val before = h.screen
@@ -2803,7 +2878,7 @@ class CivsUiTest : FunSpec({
             stored = 7L
             pending.complete(CivsSupplyResult(5L, 12L, false)); h.paper.performTicks(2)
             h.screens.size shouldBe renderCount + 1
-            materialTableCells(h.screen).last() shouldBe listOf("Cobblestone", "12")
+            inlineQuantityRows(h.screen).last() shouldBe listOf("Cobblestone", "12")
             h.body() shouldContain "Transferred: 5. Still needed: 12."
             h.body().contains("Free up space") shouldBe false
             verify(exactly = 1) { h.host.supplyConstruction(h.player, building.id) }
@@ -2815,7 +2890,7 @@ class CivsUiTest : FunSpec({
                 CompletableFuture.completedFuture(CivsSupplyResult(4L, 8L, true))
             }
             h.ui.openBuilding(h.player, base.id, building.id); h.click("materials"); h.click("grant"); h.paper.performTicks(2)
-            materialTableCells(h.screen).last() shouldBe listOf("Cobblestone", "8")
+            inlineQuantityRows(h.screen).last() shouldBe listOf("Cobblestone", "8")
             h.body() shouldContain "Transferred: 4. Still needed: 8."
             h.body() shouldContain "Free up space and try again."
             verify(exactly = 1) { h.host.grantConstructionMaterials(h.player, building.id) }
@@ -2851,7 +2926,7 @@ class CivsUiTest : FunSpec({
             h.screens.size shouldBe renderCount + 1
             h.screen.id shouldBe "civs.building-materials"
             h.body() shouldContain "Your inventory has no plain items needed for this construction."
-            materialTableCells(h.screen).last() shouldBe listOf("Cobblestone", "19")
+            inlineQuantityRows(h.screen).last() shouldBe listOf("Cobblestone", "19")
             val pending = CompletableFuture<CivsSupplyResult>()
             every { h.host.supplyConstruction(h.player, building.id) } returns pending
             h.click("supply")
@@ -3682,8 +3757,7 @@ class CivsUiTest : FunSpec({
             System.getenv("CIVS_UI_PREVIEW_OUT")?.let { exportUiScreen(it, "buildings-constructing-ru", h.screen, listOf(588, 380)) }
             h.player.setLocale(Locale.US)
             h.open(); h.click("buildings")
-            materialTableCells(h.screen).any { it.first() == "Stonemason" } shouldBe true
-            materialTableCells(h.screen).any { it.first() == "workshop" } shouldBe true
+            materialTableCells(h.screen).any { it.first() == "Stonemason workshop" } shouldBe true
             System.getenv("CIVS_UI_PREVIEW_OUT")?.let { exportUiScreen(it, "buildings-constructing-en", h.screen, listOf(588, 380)) }
         }
     }
@@ -4039,7 +4113,7 @@ class CivsUiTest : FunSpec({
             verify(exactly = 1) { h.host.startBuilding(h.player, second.id) }
             h.click("materials"); h.paper.performTicks(2)
             h.body() shouldContain "Queued · No. 2"
-            materialTableCells(h.screen).last() shouldBe listOf("Cobblestone", "19")
+            inlineQuantityRows(h.screen).last() shouldBe listOf("Cobblestone", "19")
             h.screen.buttons.map { it.id.value } shouldBe listOf("supply")
 
             h.player.setLocale(Locale.forLanguageTag("ru-RU"))
@@ -4569,13 +4643,26 @@ private fun materialEstimate() = mapOf("COBBLESTONE" to 73L, "COBBLESTONE_STAIRS
     "COBBLESTONE_WALL" to 28L, "DIRT" to 516L, "OAK_PLANKS" to 48L, "RED_BED" to 1L,
     "SPRUCE_DOOR" to 2L, "SPRUCE_FENCE" to 90L, "SPRUCE_PLANKS" to 2_000_003L)
 
+/** Reads actual visible lines, including continuations, with or without the installed panel font. */
 private fun materialTableCells(screen: PaperDialogScreen): List<List<String>> {
-    val base = listOf(0xE540, 0xE550, 0xE560, 0xE570, 0xE580, 0xE590)
-        .single { point -> screen.body.any { plainText(it.text).contains(point.toChar()) } }
-    return screen.body.single { plainText(it.text).contains(base.toChar()) }.let { plainText(it.text) }.lineSequence()
-        .filter { it.contains((base + 4).toChar()) }.map { line -> line.split((base + 5).toChar()).map { cell -> buildString {
-            cell.codePoints().filter { it !in base..base + 14 && it !in 0xF0F01..0xF0F11 }.forEach(::appendCodePoint)
-        } } }.toList()
+    val columns = if (screen.id in setOf("civs.buildings", "civs.autonomous-buildings")) 4 else 2
+    for (body in screen.body) {
+        val root = body.text
+        if (root.children().firstOrNull()?.font()?.asString() == "arc:dialog_panel_navy") {
+            val rows = root.children().filter { it.children().size == columns * 2 + 1 }.map { row ->
+                (0 until columns).map { plainText(row.children()[it * 2 + 1]).replace(Regex("\\p{Co}"), "").trim() }
+            }
+            if (rows.isNotEmpty()) return rows
+        } else {
+            val rows = (listOf(root) + root.children()).mapNotNull { row ->
+                val parts = row.children()
+                if (parts.size == columns * 2 - 1 && (1 until parts.size step 2).all { plainText(parts[it]) == " · " })
+                    (0 until columns).map { plainText(parts[it * 2]) } else null
+            }
+            if (rows.isNotEmpty()) return rows
+        }
+    }
+    error("No $columns-column data table in ${screen.id}")
 }
 
 /** Read the two visible columns from either the authored panel or the native fallback. */
@@ -4594,17 +4681,14 @@ private fun logisticsTableCells(screen: PaperDialogScreen): List<List<String>> {
         .filter { it.size == 2 }.toList() }
 }
 
-/** Reassemble wrapped cell lines so a dense-board assertion checks every full name and deficit. */
-private fun logisticsMaterialRows(screen: PaperDialogScreen): List<List<String>> {
-    val rows = mutableListOf<MutableList<String>>()
-    for (line in logisticsTableCells(screen).dropWhile { it[1].toLongOrNull() == null }) {
-        if (line[1].isNotBlank()) rows += line.toMutableList()
-        else line.forEachIndexed { column, value ->
-            if (value.isNotBlank()) rows.last()[column] = listOf(rows.last()[column], value).filter(String::isNotBlank).joinToString(" ")
-        }
+private fun visibleLines(text: Component): List<String> =
+    plainText(text).replace(Regex("\\p{Co}"), "").lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+
+private fun inlineQuantityRows(screen: PaperDialogScreen): List<List<String>> =
+    screen.body.flatMap { visibleLines(it.text) }.mapNotNull { line ->
+        val parts = line.split(" × ", limit = 2)
+        parts.takeIf { it.size == 2 && it[1].toLongOrNull() != null }
     }
-    return rows
-}
 
 private fun builderMaterialEstimate() = mapOf("CHISELED_BOOKSHELF" to 2L, "COBBLESTONE" to 4L,
     "CRAFTING_TABLE" to 1L, "DIRT" to 161L, "GRAVEL" to 47L, "SPRUCE_DOOR" to 2L, "SPRUCE_FENCE" to 83L,
@@ -4670,7 +4754,10 @@ private fun exportUiScreen(directory: String, id: String, screen: PaperDialogScr
         mapOf("content" to content, "dialog" to dialog, "sourceSha256" to uiSourceHashes(),
             "components" to mapOf("id" to screen.id, "body" to screen.body.map {
                 mapOf("text" to GsonComponentSerializer.gson().serializeToTree(it.text), "width" to it.width)
-            }, "actions" to screen.buttons.map { it.id.value }),
+            }, "actions" to screen.buttons.map { it.id.value },
+                "buttonLabels" to (screen.buttons + listOfNotNull(screen.exitButton)).associate {
+                    it.id.value to GsonComponentSerializer.gson().serializeToTree(it.label)
+                }),
             "evidence" to "Actual native dialog presenter components with fixture town state and server-resolved material names. No native-client acceptance.")))
 }
 

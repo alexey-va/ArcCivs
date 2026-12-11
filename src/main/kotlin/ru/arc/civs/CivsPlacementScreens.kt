@@ -114,22 +114,17 @@ internal fun CivsUi.showPreview(player: Player, error: Component? = null, page: 
     val materials = if (preview.autonomous) emptyList() else preview.materials.toSortedMap().entries.toList()
     val current = page.coerceIn(0, lastPage(materials.size))
     present(player, "civs.preview", "preview.title", listOfNotNull(
-        body(player, if (preview.autonomous) "autonomy.preview-help" else if (preview.movable) "preview.site-help" else "preview.upgrade-help"),
-        facts(player, listOf(
-            tr(player, "label.building") to buildingName(player, preview.type, preview.level),
-            tr(player, "label.style") to text.style(player, preview.style),
-            tr(player, "label.city") to text.literal(preview.cityName),
-            tr(player, "label.control") to coordinates(player, preview.control),
-            tr(player, "label.entrance") to coordinates(player, preview.entrance),
-            tr(player, "label.size") to tr(player, "preview.size", "x" to preview.sizeX, "y" to preview.sizeY, "z" to preview.sizeZ),
-            tr(player, "label.rotation") to tr(player, "preview.rotation", "value" to preview.rotation),
-        )),
-        if (materials.isNotEmpty()) table(materials.drop(current * PAGE_SIZE).take(PAGE_SIZE).map { (material, count) ->
+        tableNote(tr(player, if (preview.autonomous) "autonomy.preview-help" else if (preview.movable) "preview.site-help" else "preview.upgrade-help"),
+            detail(player, "label.building", buildingName(player, preview.type, preview.level)),
+            detail(player, "label.style", text.style(player, preview.style)), detail(player, "label.city", text.literal(preview.cityName)),
+            detail(player, "label.control", coordinates(player, preview.control)), detail(player, "label.entrance", coordinates(player, preview.entrance)),
+            detail(player, "label.size", tr(player, "preview.size", "x" to preview.sizeX, "y" to preview.sizeY, "z" to preview.sizeZ)),
+            detail(player, "label.rotation", tr(player, "preview.rotation", "value" to preview.rotation))),
+        if (materials.isNotEmpty()) quantityList(materials.drop(current * PAGE_SIZE).take(PAGE_SIZE).map { (material, count) ->
             materialName(player, material) to tr(player, "materials.up-to", "amount" to count)
-        }) else null,
-        if (materials.isNotEmpty()) body(player, "materials.estimate-help") else null,
-        if (preview.autonomous) body(player, "autonomy.resources-help") else null,
-        body(player, "preview.protected"), error?.let(::body),
+        }, separator = " · ") else null,
+        tableNote(if (materials.isNotEmpty()) tr(player, "materials.estimate-help") else null,
+            if (preview.autonomous) tr(player, "autonomy.resources-help") else null, tr(player, "preview.protected"), error),
     ), buildList {
         add(button(player, "placement", "panel.return", NAVIGATION) { resumePlacement(player) })
         if (preview.autonomous) {

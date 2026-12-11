@@ -16,6 +16,7 @@ import org.bukkit.plugin.Plugin
 import ru.arc.core.LifecycleTaskScope
 import ru.arc.core.whenCompleteSync
 import ru.arc.paper.menu.DialogTables
+import ru.arc.paper.menu.DialogTextLayout
 import ru.arc.paper.menu.DialogDecoration
 import ru.arc.civs.CivsDialogPresentation.Action
 import ru.arc.paper.menu.PaperDialogActionId
@@ -282,7 +283,8 @@ class CivsUi internal constructor(
                 "next", "materials_next" -> PaperDialogNavigation.next(button, button.label)
                 else -> button
             }
-            control.copy(closeDialogBeforeAction = false, onClick = { context ->
+            val label = if (control !== button) presentation.readable(control.label) else control.label
+            control.copy(label = label, closeDialogBeforeAction = false, onClick = { context ->
                 val accepted = current(player, visit) && !visit.consumed
                 CivsDiagnostics.event("ui_click", *CivsDiagnostics.actor(player), "screen" to id, "visit" to visit.id, "city" to visit.cityId,
                     "action" to button.id.toString(), "outcome" to if (accepted) "accepted" else "ignored",
@@ -295,7 +297,7 @@ class CivsUi internal constructor(
                 }
             })
         }
-        val screen = PaperDialogScreen(id = id, title = tint(tr(player, title), screenColor(id)), body = bodies,
+        val screen = PaperDialogScreen(id = id, title = presentation.readable(tint(tr(player, title), screenColor(id))), body = bodies,
             inputs = inputs, buttons = guarded,
             columns = actionColumns,
             exitButton = if (hasParent) presentation.button(
@@ -323,12 +325,12 @@ class CivsUi internal constructor(
     internal fun button(player: Player, id: String, key: String, color: TextColor = WHITE,
         close: Boolean = false, appearance: Action? = null,
         action: ru.arc.paper.menu.PaperDialogClickHandler = ru.arc.paper.menu.PaperDialogClickHandler {}): PaperDialogButton =
-        presentation.button(PaperDialogButton(PaperDialogActionId.of(id), tint(tr(player, key), color), width = 230,
+        presentation.button(PaperDialogButton(PaperDialogActionId.of(id), presentation.readable(tint(tr(player, key), color)), width = 230,
             closeDialogBeforeAction = close, onClick = action), appearance)
 
     internal fun valueButton(player: Player, id: String, key: String, value: Component, color: TextColor = WHITE,
         tooltip: Component = Component.empty(), action: () -> Unit): PaperDialogButton =
-        PaperDialogButton(PaperDialogActionId.of(id), tint(tr(player, key, "value" to value), color), tooltip,
+        PaperDialogButton(PaperDialogActionId.of(id), presentation.readable(tint(tr(player, key, "value" to value), color)), tooltip,
             width = 230, onClick = { action() })
 
     internal fun requestTool(request: CivsBuildingRequest?): String? =
@@ -372,20 +374,31 @@ class CivsUi internal constructor(
     internal fun isAdmin(player: Player): Boolean = player.hasPermission("arccivs.admin")
     internal fun tr(player: Player, key: String, vararg values: Pair<String, Any?>): Component = text.render(player, key, *values)
     internal fun body(player: Player, key: String): PaperDialogBody = presentation.paragraph(tr(player, key))
-    internal fun body(component: Component): PaperDialogBody = PaperDialogBody(component, 320)
+    internal fun body(component: Component): PaperDialogBody = PaperDialogBody(presentation.readable(component), 320)
+    internal fun tableNote(vararg lines: Component?, width: Int = 320): PaperDialogBody =
+        presentation.panel(civsJoinText(Component.newline(), lines.filterNotNull()), DialogTables.PanelSkin.NAVY, width)
     internal fun detail(player: Player, label: String, value: Component): Component =
         tr(player, "common.detail", "label" to tr(player, label), "value" to value)
     internal fun card(lines: List<Component>, width: Int = 320): PaperDialogBody =
-        DialogTables.framedBody(civsJoinText(Component.newline(), lines), DialogTables.Frame.COMMON, width)
+        presentation.panel(civsJoinText(Component.newline(), lines), DialogTables.PanelSkin.NAVY, width)
     internal fun facts(player: Player, rows: List<Pair<Component, Component>>): PaperDialogBody =
         presentation.paragraph(civsJoinText(Component.newline(), rows.map { (label, value) ->
             tr(player, "common.detail", "label" to label, "value" to value)
         }))
-    internal fun table(rows: List<Pair<Component, Component>>, columns: DialogTables.Columns = DialogTables.Columns.VALUE_WIDE,
-        frame: DialogTables.Frame = DialogTables.Frame.UNCOMMON): PaperDialogBody = DialogTables.body(
-        rows.map { (label, value) -> label.color(CivsText.BODY) to value.colorIfAbsent(WHITE) },
-        null, frame, 320, columns,
-    )
+    internal fun table(rows: List<Pair<Component, Component>>, weights: List<Int> = listOf(3, 1),
+        headers: Pair<Component, Component>? = null, width: Int = 320): PaperDialogBody =
+        presentation.table(rows.map { (label, value) -> listOf(label.colorIfAbsent(CivsText.BODY), value.colorIfAbsent(WHITE)) },
+            headers?.toList(), weights, DialogTables.PanelSkin.NAVY, width)
+    internal fun quantityList(rows: List<Pair<Component, Component>>, heading: Component? = null,
+        separator: String = " × "): PaperDialogBody {
+        val lines = listOfNotNull(heading) + rows.map { (name, amount) ->
+            name.append(Component.text(separator, CivsText.BODY)).append(tint(amount, STOCK))
+        }
+        val content = civsJoinText(Component.newline(), lines)
+        // The native one-column panel reserves 10px outside and 16px on either side of the text.
+        val width = DialogTextLayout.naturalWidth(content)?.let { it.coerceIn(16, 278) + 42 } ?: 320
+        return presentation.panel(content, DialogTables.PanelSkin.NAVY, width)
+    }
     internal fun busyBody(player: Player): PaperDialogBody? = if (host.cityBusy(player)) body(tint(tr(player, "reason.city-busy"), STOCK)) else null
     internal fun materialName(player: Player, material: String): Component = text.material(player, material)
     internal fun orderComment(player: Player, place: UUID, material: String): Component {

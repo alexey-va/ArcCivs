@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import org.bukkit.Material
 import org.bukkit.Tag
 import org.bukkit.World
 import org.bukkit.block.data.Bisected
@@ -94,6 +95,23 @@ internal data class CitizenCollisionSnapshot(val liquid: Boolean, val door: Bool
 
 private val airCollision = CitizenCollisionSnapshot(false, false, emptyList(), emptyList())
 
+private fun fixedState(boxes: List<CitizenTerrainBox>) =
+    CitizenSnapshotState(CitizenTerrainShape(false, false, false, false, boxes), dynamic = false)
+
+private val fixedAir = fixedState(emptyList())
+private val fixedCube = fixedState(listOf(CitizenTerrainBox(0.0, 0.0, 0.0, 1.0, 1.0, 1.0)))
+private val fixedPath = fixedState(listOf(CitizenTerrainBox(0.0, 0.0, 0.0, 1.0, 15.0 / 16.0, 1.0)))
+
+/** Only state- and neighbour-independent village terrain. Solid alone does not imply a cube. */
+internal fun citizenFixedTerrain(type: Material): CitizenSnapshotState? = when (type) {
+    Material.AIR, Material.CAVE_AIR, Material.VOID_AIR -> fixedAir
+    Material.DIRT_PATH -> fixedPath
+    Material.STONE, Material.COBBLESTONE, Material.STONE_BRICKS, Material.DEEPSLATE,
+    Material.DIRT, Material.COARSE_DIRT, Material.ROOTED_DIRT, Material.GRASS_BLOCK, Material.PODZOL,
+    Material.SAND, Material.GRAVEL, Material.OAK_PLANKS, Material.SPRUCE_PLANKS -> fixedCube
+    else -> null
+}
+
 /** Ground passages only: opening a trapdoor could remove a resident's floor or ladder access. */
 internal fun citizenRouteOpenable(data: BlockData): Openable? = when (data) {
     is Door -> data
@@ -103,7 +121,11 @@ internal fun citizenRouteOpenable(data: BlockData): Openable? = when (data) {
 
 internal fun citizenCollisionSnapshot(world: World, x: Int, y: Int, z: Int): CitizenCollisionSnapshot {
     val block = world.getBlockAt(x, y, z)
-    if (block.type.isAir) return airCollision
+    val fixed = citizenFixedTerrain(block.type)
+    if (fixed != null) {
+        val box = fixed.shape.boxes.firstOrNull() ?: return airCollision
+        return CitizenCollisionSnapshot(false, false, listOf(box.at(0, 0, 0)), listOf(box.at(x, y, z)))
+    }
     val data = block.blockData
     val local = block.collisionShape.boundingBoxes.map { it.clone() }
     return CitizenCollisionSnapshot(block.isLiquid, citizenRouteOpenable(data) != null, local,
@@ -147,6 +169,9 @@ internal fun citizenPacketSupported(world: World, point: CitizenPoint, allowClim
     if (allowClimbable && Tag.CLIMBABLE.isTagged(world.getBlockAt(x, y, z).type)) return true
     val by = citizenSupportY(point.y)
     val block = world.getBlockAt(x, by, z)
+    citizenFixedTerrain(block.type)?.let { fixed ->
+        return fixed.shape.boxes.any { abs(by + it.maxY - point.y) <= .13 }
+    }
     if (block.isLiquid || citizenRouteOpenable(block.blockData) != null) return false
     return block.collisionShape.boundingBoxes.any {
         abs(by + it.maxY - point.y) <= .13 && point.x - x in it.minX..it.maxX && point.z - z in it.minZ..it.maxZ

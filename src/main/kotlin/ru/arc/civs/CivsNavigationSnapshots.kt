@@ -28,6 +28,8 @@ internal data class CitizenSnapshotPolicy(
     val specialTraversal: Boolean = false,
     val traversalAllowed: (CivPosition) -> Boolean = { true },
     val earlyMovement: Boolean = false,
+    /** Owner-captured tag membership for resolving simple shapes on a detached worker. */
+    val climbable: Set<Material>? = null,
 )
 
 /** Explicit trip cost identity; arbitrary caller closures never become cache keys. */
@@ -193,7 +195,10 @@ internal class CivsNavigationSnapshots(
     private val sections = LinkedHashMap<SectionKey, Cached>()
     private val cities = linkedMapOf<UUID?, City>()
     private var warmCities = emptySet<UUID>()
-    private val palette = hashMapOf<BlockData, CitizenSnapshotState>()
+    // The owner publishes immutable state descriptors. Workers can encounter the same
+    // BlockData in a newly decoded section before a route has received a warm seed.
+    private val palette = ConcurrentHashMap<BlockData, CitizenSnapshotState>()
+    fun newTerrain() = CitizenSnapshotTerrain(palette)
     private val revisions = hashMapOf<Key, Long>()
     private val revisionTicks = hashMapOf<Key, Long>()
     private val minimumRevisions = hashMapOf<Key, Long>()
@@ -363,7 +368,13 @@ internal class CivsNavigationSnapshots(
     fun retainedPayloads(): List<CitizenSnapshotSection> { checkOwner(); return sections.values.map { it.value } }
     fun knownStates(values: Collection<CitizenSnapshotSection>): Map<BlockData, CitizenSnapshotState> {
         checkOwner()
-        return buildMap { values.forEach { section -> section.samples.keys.forEach { data -> palette[data]?.let { put(data, it) } } } }
+        return buildMap {
+            for (section in values) for (data in section.samples.keys) {
+                val known = palette[data] ?: citizenFixedTerrain(data.material)
+                    ?.takeUnless { Tag.CLIMBABLE.isTagged(data.material) }?.also { palette[data] = it }
+                if (known != null) put(data, known)
+            }
+        }
     }
 
     fun state(world: World, data: BlockData, sample: CivPosition): CitizenSnapshotState {

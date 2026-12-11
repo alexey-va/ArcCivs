@@ -54,13 +54,12 @@ internal fun CivsUi.showStock(player: Player, page: Int = 0, error: Component? =
     val pending = inventory.materials.values.sum() + inventory.buildingMaterials.orEmpty().values.sumOf { it.values.sum() }
     val busy = host.cityBusy(player)
     present(player, "civs.stock", "stock.title", listOfNotNull(
-        body(player, if (physical) "stock.physical-help" else "stock.help"), facts(player, buildList {
-            add(tr(player, "stock.mode-label") to tr(player, "stock.mode.${inventory.mode.name.lowercase(Locale.ROOT)}"))
-            if (!physical) add(tr(player, "stock.reserve-label") to tr(player, "stock.items", "amount" to inventory.materials.values.sum()))
-            else if (pending > 0) add(tr(player, "stock.pending-label") to tr(player, "stock.items", "amount" to pending))
-        }), if (!physical) body(player, "stock.reserve-help") else null,
-        if (physical && pending > 0) body(player, "stock.pending-help") else null,
-        busyBody(player), error?.let(::body),
+        tableNote(tr(player, if (physical) "stock.physical-help" else "stock.help"),
+            detail(player, "stock.mode-label", tr(player, "stock.mode.${inventory.mode.name.lowercase(Locale.ROOT)}")),
+            if (!physical) detail(player, "stock.reserve-label", tr(player, "stock.items", "amount" to inventory.materials.values.sum()))
+            else if (pending > 0) detail(player, "stock.pending-label", tr(player, "stock.items", "amount" to pending)) else null,
+            if (!physical) tr(player, "stock.reserve-help") else if (pending > 0) tr(player, "stock.pending-help") else null,
+            if (busy) text.reason(player, "city-busy") else null, error),
     ), buildList {
         add(button(player, "materials", "stock.available", STOCK) { showAvailableMaterials(player) })
         add(button(player, "mode", "stock.mode-open", PERSONAL, appearance = Action.SETTINGS) { showStorageMode(player) })
@@ -98,13 +97,13 @@ internal fun CivsUi.showAvailableMaterials(player: Player) {
             }
             val current = number.coerceIn(0, lastPage(rows.size))
             present(player, "civs.materials", "stock.available-title", listOfNotNull(
-                body(player, if (mode == CivStorageMode.PHYSICAL) "stock.available-physical-help" else "stock.available-help"),
-                if (view?.complete == false) body(tint(tr(player, "stock.partial"), STOCK)) else null,
-                if (rows.isEmpty() && view?.complete == true) body(player, "stock.empty") else null,
-                if (rows.isNotEmpty()) table(rows.drop(current * PAGE_SIZE).take(PAGE_SIZE).map { (material, count) ->
+                tableNote(tr(player, if (mode == CivStorageMode.PHYSICAL) "stock.available-physical-help" else "stock.available-help"),
+                    if (view?.complete == false) tint(tr(player, "stock.partial"), STOCK) else null,
+                    if (rows.isEmpty() && view?.complete == true) tr(player, "stock.empty") else null,
+                    failure?.let { text.failure(player, it) }, if (host.cityBusy(player)) text.reason(player, "city-busy") else null),
+                if (rows.isNotEmpty()) quantityList(rows.drop(current * PAGE_SIZE).take(PAGE_SIZE).map { (material, count) ->
                     materialName(player, material) to text.literal(count)
-                }, DialogTables.Columns.LABEL_WIDE) else null,
-                failure?.let { body(text.failure(player, it)) }, busyBody(player),
+                }) else null,
             ), buildList {
                 add(button(player, "refresh", "stock.refresh", NAVIGATION) { showAvailableMaterials(player) })
                 pages(player, current, rows.size, show = ::page)
@@ -121,7 +120,7 @@ internal fun CivsUi.showAvailableMaterials(player: Player) {
         show(result.getOrNull(), result.exceptionOrNull())
         return
     }
-    val visit = present(player, "civs.materials", "stock.available-title", listOf(body(player, "stock.counting")),
+    val visit = present(player, "civs.materials", "stock.available-title", listOf(tableNote(tr(player, "stock.counting"))),
         emptyList(), reopen = { showAvailableMaterials(player) }, cityId = cityId) ?: return
     future.whenCompleteSync(tasks, visit.epoch) { result, failure ->
         if (current(player, visit)) show(result, failure)
@@ -205,15 +204,18 @@ internal fun CivsUi.showWarehouse(player: Player, buildingId: UUID, page: Int = 
     val reserve = inventory.materials
     val materials = (own.keys + reserve.keys).sorted()
     val current = page.coerceIn(0, lastPage(materials.size))
+    val visible = materials.drop(current * PAGE_SIZE).take(PAGE_SIZE)
     val busy = host.cityBusy(player)
     present(player, "civs.warehouse", "warehouse.title", listOfNotNull(
-        body(buildingName(player, building.type, building.level)),
-        body(detail(player, "warehouse.capacity", tr(player, "common.fraction",
-            "value" to own.values.sum(), "limit" to CivInventory.buildingCapacity(building)))),
-        body(player, "warehouse.help"),
-        if (materials.isEmpty()) body(player, "stock.empty") else table(materials.drop(current * PAGE_SIZE).take(PAGE_SIZE).map { material ->
-            materialName(player, material) to warehouseAmount(player, own[material] ?: 0, reserve[material] ?: 0)
-        }),
+        tableNote(buildingName(player, building.type, building.level), detail(player, "warehouse.capacity", tr(player, "common.fraction",
+            "value" to own.values.sum(), "limit" to CivInventory.buildingCapacity(building))), tr(player, "warehouse.help")),
+        when {
+            visible.isEmpty() -> body(player, "stock.empty")
+            visible.any { (reserve[it] ?: 0L) > 0L } -> table(visible.map { material ->
+                materialName(player, material) to warehouseAmount(player, own[material] ?: 0, reserve[material] ?: 0)
+            }, weights = listOf(3, 2))
+            else -> quantityList(visible.map { material -> materialName(player, material) to text.literal(own[material] ?: 0L) })
+        },
         if (reserve.isNotEmpty()) body(player, "warehouse.reserve-help") else null,
         if (building.control == null) body(player, "reason.control-missing") else null,
         busyBody(player), error?.let(::body),
@@ -317,25 +319,22 @@ internal fun CivsUi.showBuildingMaterials(player: Player, buildingId: UUID, esti
         showBuildingMaterials(player, buildingId, estimate, current, message.color(if (result.remaining > 0) STOCK else COMMIT))
     }
     present(player, "civs.building-materials", "materials.title", listOfNotNull(
-        PaperDialogBody(buildingName(player, building.type, order?.targetLevel
+        tableNote(buildingName(player, building.type, order?.targetLevel
             ?: if (queued != null && building.phase == BuildingPhase.ACTIVE) building.level + 1 else building.level).let { name ->
             if (order == null) name else name.append(Component.text(" · ${order.workDone}/${order.workRequired}"))
-        }, 460),
-        if (queued != null) body(buildingStatus(player, city, building)) else null,
-        PaperDialogBody(error ?: tr(player, when {
+        }, if (queued != null) buildingStatus(player, city, building) else null,
+            error ?: tr(player, when {
             order != null && !incremental -> "materials.prepaid-help"
             order?.phase == ConstructionPhase.WAITING_MATERIALS -> "materials.waiting-help"
             incremental -> "materials.remaining-help"
             queued != null -> "queue.estimate"
             else -> "materials.site-help"
-        }), 460),
-        order?.payment?.awaiting?.let(CivsMaterials::unpaid)?.takeIf { order.phase == ConstructionPhase.WAITING_MATERIALS && it.isNotEmpty() }?.let {
-            body(tr(player, "materials.next-batch", "materials" to materialAmounts(player, it)))
-        },
-        if (entries.isNotEmpty()) DialogTables.body(entries.drop(current * MATERIALS_PAGE_SIZE).take(MATERIALS_PAGE_SIZE).map { (material, count) ->
-            materialName(player, material) to tint(text.literal(count), STOCK)
-        }, tint(tr(player, "materials.item"), STOCK) to tint(tr(player, "materials.missing"), STOCK),
-            DialogTables.Frame.LEGENDARY, 320, DialogTables.Columns.LABEL_WIDE)
+        }), order?.payment?.awaiting?.let(CivsMaterials::unpaid)?.takeIf { order.phase == ConstructionPhase.WAITING_MATERIALS && it.isNotEmpty() }?.let {
+            tr(player, "materials.next-batch", "materials" to materialAmounts(player, it))
+        }, width = 400),
+        if (entries.isNotEmpty()) quantityList(entries.drop(current * MATERIALS_PAGE_SIZE).take(MATERIALS_PAGE_SIZE).map { (material, count) ->
+            materialName(player, material) to text.literal(count)
+        }, heading = tr(player, "materials.missing"))
         else if (available.isSuccess) body(player, if (required.isEmpty()) "materials.no-cost" else "materials.supplies-ready") else null,
         available.exceptionOrNull()?.let { body(text.failure(player, it)) },
     ), buildList {
@@ -432,15 +431,13 @@ internal fun CivsUi.showBuilderMaterials(player: Player, hutId: UUID, workerId: 
         }, failure = { reload(it) }, workingKey = null)
     }
     present(player, "civs.builder-materials", "materials.title", listOfNotNull(
-        body(worker?.let { tint(text.literal(it.name), PEOPLE) } ?: buildingName(player, hut.type, hut.level)),
-        PaperDialogBody(tr(player, "materials.current-build", "building" to buildingName(player, target.type, order.targetLevel),
-            "done" to order.workDone, "total" to order.workRequired), 400),
-        body(tr(player, if (recipient == null) "materials.hut-destination" else "materials.worker-destination",
-            "name" to recipient?.name)),
-        if (entries.isNotEmpty()) DialogTables.body(entries.drop(current * PAGE_SIZE).take(PAGE_SIZE).map { (material, count) ->
-            materialName(player, material) to tint(text.literal(count), STOCK)
-        }, tint(tr(player, "materials.item"), STOCK) to tint(tr(player, "materials.missing"), STOCK),
-            DialogTables.Frame.LEGENDARY, 320, DialogTables.Columns.LABEL_WIDE)
+        tableNote(worker?.let { tint(text.literal(it.name), PEOPLE) } ?: buildingName(player, hut.type, hut.level),
+            tr(player, "materials.current-build", "building" to buildingName(player, target.type, order.targetLevel),
+                "done" to order.workDone, "total" to order.workRequired),
+            tr(player, if (recipient == null) "materials.hut-destination" else "materials.worker-destination", "name" to recipient?.name), width = 400),
+        if (entries.isNotEmpty()) quantityList(entries.drop(current * PAGE_SIZE).take(PAGE_SIZE).map { (material, count) ->
+            materialName(player, material) to text.literal(count)
+        }, heading = tr(player, "materials.missing"))
         else if (available.isSuccess) body(player, "materials.supplies-ready") else null,
         body(player, "materials.builder-stock-help"),
         if (city.constructionQueue.orEmpty().isNotEmpty()) body(tr(player, "queue.waiting", "count" to city.constructionQueue.orEmpty().size)) else null,
@@ -531,11 +528,10 @@ private fun CivsUi.showSupplyRecipients(player: Player, warehouseId: UUID, page:
             ?: tr(player, "buildings.generic")
         if (last > 0) source = source.append(text.literal(" · ")).append(tr(player, "logistics.material-page",
             "page" to materialPage + 1, "pages" to last + 1).color(CivsText.BODY))
-        val table = presentation.supplyTable(materials.drop(materialPage * LOGISTICS_MATERIAL_PAGE_SIZE)
+        val body = quantityList(materials.drop(materialPage * LOGISTICS_MATERIAL_PAGE_SIZE)
             .take(LOGISTICS_MATERIAL_PAGE_SIZE).map { (material, requests) ->
-            listOf(materialName(player, material).color(STOCK), text.literal(requests.remainingToSend()).color(CivsText.BODY))
-        }, listOf(tr(player, "materials.item"), tr(player, "materials.missing")))
-        val body = PaperDialogBody(source.append(Component.newline()).append(table.text), table.width)
+            materialName(player, material) to text.literal(requests.remainingToSend())
+        }, heading = source.append(Component.newline()).append(tr(player, "materials.missing")))
         SupplyCard(buildingId, materialPage, last, body,
             PlainTextComponentSerializer.plainText().serialize(body.text).count { it == '\n' } + 1)
     }

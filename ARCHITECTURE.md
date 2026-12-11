@@ -455,8 +455,12 @@ native queue and worker and uses spare cache capacity. The Paper API supplies a
 temporary full-column snapshot. A warm batch decodes at most four requested sections,
 releases that native snapshot and resolves shared static collision shapes. Searches
 seed their initial corridor and probe halo from current cached sections. Missing
-sections use the normal bounded capture path. Dynamic shapes and native caller costs
-keep their live checks.
+sections use the normal bounded capture path. A cold section made of air, common
+full blocks and dirt paths resolves from immutable shapes on the worker. The
+owner supplies the climbable tag set. Workers also look up exact BlockData
+in the shared, owner-populated palette before requesting a missing shape.
+Context-dependent boxes stay per position. Movement checks the current
+block type on each step.
 
 When the worker can build the next set of neighbours entirely from sections
 already supplied to the search, it can advance A* immediately. At the end
@@ -1284,8 +1288,10 @@ building views show the resolved current work or blocking reason. **Очеред
 the active job and waiting plans; ordinary building/plan removal has a confirmation.
 Selection and
 confirmation revalidate current city revision and authority; async callbacks
-cannot open a stale preview. Menus use Core tables/frames, light body text,
-plain untrusted placeholders and RU/EN locale resources. Admin status/recovery
+cannot open a stale preview. Core panels keep stock and its warnings legible
+against the world. Stock pages reuse one capture until the player refreshes.
+Blank-font mode keeps native text without decorative glyphs. Menus use plain
+untrusted placeholders and RU/EN locale resources. Admin status/recovery
 is permission gated. Suggestions reflect the exact argument only.
 **Деревни** and `/city villages` list local autonomous villages for public visits.
 Selecting a destination travels to a safe point beside its town hall;

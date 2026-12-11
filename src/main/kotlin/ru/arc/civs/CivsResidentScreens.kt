@@ -62,7 +62,8 @@ internal fun CivsUi.showWorker(player: Player, workerId: UUID, error: Component?
     val toolKind = requestTool(request)
     present(player, "civs.worker", "workers.detail-title", listOfNotNull(
         body(tint(text.literal(worker.name), PEOPLE)),
-        body(text.residentVitals(player, CivsResidents.health(worker), CivsResidents.maxHealth(worker), CivsResidents.hunger(worker))),
+        PaperDialogBody(text.residentVitals(player, CivsResidents.health(worker), CivsResidents.maxHealth(worker),
+            CivsResidents.hunger(worker)), 320),
         presentation.facts(listOfNotNull(
             tr(player, "label.profession") to tr(player, "profession.${if (child) "child"
                 else building?.let { CivsRules.profession(city, it) } ?: "unassigned"}").color(PEOPLE),
@@ -153,16 +154,12 @@ internal fun CivsUi.showWorkerSkills(player: Player, workerId: UUID, page: Int =
     val child = CivsResidents.isChild(worker)
     val cap = residentLearningCap(city, worker)
     val current = page.coerceIn(0, lastPage(professions.size, SKILLS_PAGE_SIZE))
-    val introduction = presentation.compact(listOf(
-        body(text.literal(worker.name)), body(player, if (child) "workers.child-learning-help"
-            else if (worker.life != null) "workers.skills-life-help" else "workers.skills-help"),
-        facts(player, listOfNotNull(
-            tr(player, "workers.aptitude") to residentAptitude(player, worker),
-            tr(player, "workers.learning-cap") to tr(player, "workers.experience", "xp" to cap),
-            if (child) tr(player, "workers.education") to tr(player, "workers.education-progress",
-                "xp" to worker.life?.education.orEmpty().values.sum(), "max" to CivsResidentLife.MAX_EDUCATION_XP) else null,
-        )),
-    ))
+    val introduction = tableNote(text.literal(worker.name), tr(player, if (child) "workers.child-learning-help"
+        else if (worker.life != null) "workers.skills-life-help" else "workers.skills-help"),
+        detail(player, "workers.aptitude", residentAptitude(player, worker)),
+        detail(player, "workers.learning-cap", tr(player, "workers.experience", "xp" to cap)),
+        if (child) detail(player, "workers.education", tr(player, "workers.education-progress",
+            "xp" to worker.life?.education.orEmpty().values.sum(), "max" to CivsResidentLife.MAX_EDUCATION_XP)) else null)
     present(player, "civs.worker-skills", "workers.skills-title", listOf(
         introduction,
         table(professions.drop(current * SKILLS_PAGE_SIZE).take(SKILLS_PAGE_SIZE).map { type ->
@@ -174,9 +171,9 @@ internal fun CivsUi.showWorkerSkills(player: Player, workerId: UUID, page: Int =
                 experience >= cap -> tr(player, "workers.skill-home-cap", "level" to level, "xp" to experience)
                 else -> tr(player, "workers.skill-progress", "level" to level, "xp" to experience, "goal" to minOf(cap, level * 10L))
             }
-        }, frame = DialogTables.Frame.EPIC),
-        presentation.compact(listOf(body(player, "workers.learning-cap-help"),
-            body(tr(player, "workers.endurance-help", "health" to residentNumber(CivsResidents.maxHealth(worker)))))),
+        }, weights = listOf(5, 6)),
+        tableNote(tr(player, "workers.learning-cap-help"),
+            tr(player, "workers.endurance-help", "health" to residentNumber(CivsResidents.maxHealth(worker)))),
     ), buildList { pages(player, current, professions.size, SKILLS_PAGE_SIZE) { showWorkerSkills(player, workerId, it, cityId) } },
         reopen = { showWorkerSkills(player, workerId, current, cityId) }, cityId = city.id)
 }

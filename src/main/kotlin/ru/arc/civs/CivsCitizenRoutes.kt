@@ -298,7 +298,7 @@ internal class CivsCitizenRoutes(
                 actor.attacker == null && actor.combatDestination == null) routeCosts.weights.roads::corridor else null,
             specialTraversal = specialTraversal,
             traversalAllowed = { point -> territory.allows(point, emptySet(), null, wallCrossing = specialTraversal) && controls.clear(point) },
-            earlyMovement = publicTrip && routeMine == null && shelterEntrance == null)
+            earlyMovement = publicTrip && routeMine == null && shelterEntrance == null, climbable = climbable)
         val pickup = pickupFoodTarget?.let { source ->
             CitizenContainerRouteGoal(source.container) { point -> foodPickupPointAllowed(actor, source, origin, allowed, point) }
         } ?: dropoff?.takeIf { waypoint == null }?.let { building ->

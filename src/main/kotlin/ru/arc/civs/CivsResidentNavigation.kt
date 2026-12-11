@@ -39,7 +39,8 @@ internal class CivsResidentNavigation(
     snapshotCache: CivsNavigationSnapshots? = null,
     snapshotContextFree: ((org.bukkit.block.data.BlockData) -> Boolean)? = null,
 ) {
-    private class Job(val route: CitizenPacketRoute, var search: CitizenNavigationSearch, val startedNanos: Long) {
+    private class Job(val route: CitizenPacketRoute, var search: CitizenNavigationSearch, val startedNanos: Long,
+        var snapshotTerrain: CitizenSnapshotTerrain) {
         var progressTick = Bukkit.getCurrentTick().toLong()
         var nativeProgress = 0L
         val terrain = hashMapOf<CivPosition, CitizenTerrainBlock>()
@@ -47,7 +48,6 @@ internal class CivsResidentNavigation(
         var capturing: CompletableFuture<Unit>? = null
         var pickupAnswer: Boolean? = null
         var capture: CitizenNavigationCapture? = null
-        var snapshotTerrain = CitizenSnapshotTerrain()
         var snapshotCapture: CitizenSnapshotCapture? = null
         var snapshotWorker: CitizenSnapshotSearchBatch? = null
         var snapshotResult: List<CitizenSearchCapture>? = null
@@ -371,7 +371,7 @@ internal class CivsResidentNavigation(
         retireCancelled()
         if (closed || !tasks.isCurrent(epoch)) { route.planningFailed("cancelled"); return route }
         if (jobs.size >= settings.maximumJobs) { route.planningFailed("planner-busy"); return route }
-        val job = Job(route, route.newWorkerSearch(), nanoTime())
+        val job = Job(route, route.newWorkerSearch(), nanoTime(), snapshots.newTerrain())
         jobs[route] = job
         route.attachAsync { job.search.cancel() }
         val key = route.reuseIdentity()
@@ -748,8 +748,7 @@ internal class CivsResidentNavigation(
                 val cached = world?.let { snapshots.cached(it, prepared.requestedSections, Bukkit.getCurrentTick().toLong(),
                     job.route.snapshotPolicy?.cityId) }.orEmpty()
                 if (cached.isEmpty()) captureSnapshotMain(job, batch.cursor, prepared)
-                else captureSnapshot(job, batch.cursor, CitizenSnapshotInput(chunks = cached,
-                    states = snapshots.knownStates(cached.values.flatMap(CitizenSnapshotChunk::payloads))))
+                else captureSnapshot(job, batch.cursor, CitizenSnapshotInput(chunks = cached))
             }
         }
     }
@@ -785,7 +784,7 @@ internal class CivsResidentNavigation(
         job.search.cancel()
         job.retriedStaleNoPath = true
         job.unloadedSeeds = null
-        job.snapshotTerrain = CitizenSnapshotTerrain()
+        job.snapshotTerrain = snapshots.newTerrain()
         job.seededInitial = false
         job.publishedPayloads = emptyList()
         job.snapshotRevisions.clear()

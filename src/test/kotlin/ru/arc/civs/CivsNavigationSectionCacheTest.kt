@@ -78,6 +78,7 @@ class CivsNavigationSectionCacheTest : FunSpec({
                 CitizenSearchProbe(node, node.point())
             }
             val input = route.seedSnapshots(h.cache, probes, false)
+            input.states shouldBe emptyMap()
             input.seeded shouldBe listOf(first, second)
             input.seeded[0] shouldBeSameInstanceAs first
             input.seeded[1] shouldBeSameInstanceAs second

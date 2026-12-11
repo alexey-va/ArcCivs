@@ -401,7 +401,10 @@ internal class CitizenPacketRoute(
         if (point.y !in minimumY until maximumY || !citizenChunkReady(world, point.x shr 4, point.z shr 4))
             return CitizenTerrainBlock.UNAVAILABLE
         val block = world.getBlockAt(point.x, point.y, point.z)
-        val capture = {
+        val capture = capture@{
+            val type = block.type
+            val fixed = citizenFixedTerrain(type)
+            if (fixed != null && !Tag.CLIMBABLE.isTagged(type)) return@capture fixed.shape
             val passage = citizenRouteOpenable(block.blockData)
             val boxes = if (passage?.isOpen == false) emptyList() else {
                 nativeShapeReads++
@@ -410,7 +413,7 @@ internal class CitizenPacketRoute(
                 }
             }
             CitizenTerrainShape(block.isLiquid, passage != null,
-                Tag.CLIMBABLE.isTagged(block.type), citizenCampfireLit(block), boxes)
+                Tag.CLIMBABLE.isTagged(type), citizenCampfireLit(block), boxes)
         }
         val shape = shapes?.read(world.uid, point, org.bukkit.Bukkit.getCurrentTick().toLong(), capture) ?: capture()
         capturedBlocks++
@@ -468,8 +471,7 @@ internal class CitizenPacketRoute(
                                 add(CitizenSnapshotSectionKey(x, sy, z))
                 }
             }, org.bukkit.Bukkit.getCurrentTick().toLong(), city)
-        val payloads = selected.values.flatMap { it.payloads() }
-        return CitizenSnapshotInput(states = snapshots.knownStates(payloads), seeded = payloads)
+        return CitizenSnapshotInput(seeded = selected.values.flatMap { it.payloads() })
     }
 
     private fun initialSnapshotSection(section: CitizenSnapshotSectionKey): Boolean {

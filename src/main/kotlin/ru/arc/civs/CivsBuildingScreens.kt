@@ -322,17 +322,17 @@ internal fun CivsUi.showProduction(player: Player, buildingId: UUID, error: Comp
     val toolOrders = if (building.type == BuildingType.BLACKSMITH) runCatching { host.carpentry(player, buildingId) }
         .getOrNull()?.orders.orEmpty() else emptyList()
     present(player, "civs.production", "production.title", listOfNotNull(
-        body(buildingName(player, building.type, building.level)), if (building.type != BuildingType.BLACKSMITH) body(player,
+        tableNote(buildingName(player, building.type, building.level), if (building.type != BuildingType.BLACKSMITH) tr(player,
             when { building.type == BuildingType.FARM && inputs.isEmpty() -> "production.field-help"
                 building.type == BuildingType.FORESTER -> "production.forest-help"
                 inputs.isEmpty() -> "production.help"
                 building.type == BuildingType.TOWN_HALL -> "production.scribe-help"
                 else -> "production.processor-help" }) else null,
-        if (toolOrders.isNotEmpty()) body(tr(player, "blacksmith.active-orders", "items" to orderOutputs(player, toolOrders))) else null,
-        if (building.type == BuildingType.BLACKSMITH) body(player, "blacksmith.manual-help") else null,
+            if (toolOrders.isNotEmpty()) tr(player, "blacksmith.active-orders", "items" to orderOutputs(player, toolOrders)) else null,
+            if (building.type == BuildingType.BLACKSMITH) tr(player, "blacksmith.manual-help") else null),
         if (inputs.isNotEmpty()) table(inputs.map { (material, needed) -> materialName(player, material) to
             tr(player, "common.required", "have" to if (available?.isSuccess == true)
-                text.literal(available.getOrNull()?.get(material) ?: 0) else tr(player, "workers.stock-unknown"), "need" to needed) }) else null,
+                text.literal(available.getOrNull()?.get(material) ?: 0) else tr(player, "workers.stock-unknown"), "need" to needed) }, weights = listOf(3, 2)) else null,
         if (inputs.isNotEmpty()) body(tr(player, "production.recipe-output", "item" to materialName(player, requireNotNull(selected)),
             "amount" to CivsProduction.amount(building))) else null,
         available?.exceptionOrNull()?.let { body(text.failure(player, it)) },

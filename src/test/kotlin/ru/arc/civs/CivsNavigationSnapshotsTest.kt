@@ -575,6 +575,31 @@ class CivsNavigationSnapshotsTest : FunSpec({
         }
     }
 
+    test("cold simple sections complete on the worker and request only unknown or tagged states") {
+        MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use {
+            val node = CitizenSearchNode(4, 64.0, 4)
+            val floor = CivPosition(4, 63, 4)
+            fun advance(type: Material, climbable: Set<Material> = emptySet()): CitizenSnapshotRequest {
+                val terrain = flatSnapshotTerrain(0, 0, mapOf(floor to Bukkit.createBlockData(type)))
+                terrain.states.clear()
+                val policy = CitizenSnapshotPolicy({ point, _ -> point.x == 4 }, { _, _ -> true },
+                    supportCost = { _, _ -> 1.25 }, climbable = climbable)
+                return CitizenSnapshotCapture(listOf(CitizenSearchProbe(node, node.point())), terrain, policy,
+                    -64, 320, 32768, 1, false).advance(CitizenSnapshotInput())
+            }
+            val ready = advance(Material.DIRT_PATH)
+            ready.states shouldBe emptyMap()
+            ready.dynamics shouldBe emptyMap()
+            ready.costs shouldBe emptySet()
+            val cells = requireNotNull(ready.captures).single().blocks
+            cells.getValue(floor).boxes.single().maxY shouldBe .9375
+            cells.getValue(floor.copy(x = 3)).allowed shouldBe false
+            cells.getValue(floor.copy(y = 64)).boxes shouldBe emptyList()
+            advance(Material.OAK_STAIRS).states.keys.map { it.material } shouldBe listOf(Material.OAK_STAIRS)
+            advance(Material.DIRT, setOf(Material.DIRT)).states.keys.map { it.material } shouldBe listOf(Material.DIRT)
+        }
+    }
+
     test("boundary chunk state and dynamic continuations retain samples revisions and ordered captured cells") {
         MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use {
             val stone = org.bukkit.Bukkit.createBlockData(Material.STONE)
@@ -1437,6 +1462,21 @@ class CivsNavigationSnapshotsTest : FunSpec({
                 snapshots.dynamic(world, data, CivPosition(2, 64, 0)).single().maxY shouldBe .25
                 snapshots.dynamic(world, data, CivPosition(3, 64, 0)).single().maxY shouldBe .75
                 snapshots.debug()["dynamic_shape_reads"] shouldBe 2L
+                val terrain = snapshots.newTerrain()
+                val point = CivPosition(4, 64, 0)
+                val east = Bukkit.createBlockData("minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]")
+                val west = Bukkit.createBlockData("minecraft:oak_stairs[facing=west,half=bottom,shape=straight,waterlogged=false]")
+                world.getBlockAt(4, 64, 0).blockData = east
+                val published = snapshots.state(world, east, point)
+                val samples = mapOf(east.clone() to point, west to point.copy(x = 5), data.clone() to point.copy(x = 6))
+                val missing = CompletableFuture.supplyAsync {
+                    terrain.collectMissingStates(samples, null, emptySet())
+                }.get()
+                missing shouldBe mapOf(west to point.copy(x = 5))
+                terrain.states.getValue(east) shouldBeSameInstanceAs published
+                terrain.states.getValue(data).dynamic shouldBe true
+                terrain.dynamics shouldBe emptyMap()
+                snapshots.debug()["palette_shape_reads"] shouldBe 2L
             } finally { snapshots.clear(); tasks.close() }
         }
     }

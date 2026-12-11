@@ -43,7 +43,7 @@ class CivsNavigationCaptureCostTest : FunSpec({
             route.captureBlock(air, shapes).allowed shouldBe false
             permissionCalls shouldBe 2
             costCalls shouldBe 0
-            route.nativeShapeReads shouldBe 1
+            route.nativeShapeReads shouldBe 0
             nativeBlockLookups shouldBe 4 // One captured block and one bounded above-type lookup per air cell.
             val ground = CivPosition(0, 63, 0)
             route.captureBlock(ground, shapes).cost shouldBe 2.25

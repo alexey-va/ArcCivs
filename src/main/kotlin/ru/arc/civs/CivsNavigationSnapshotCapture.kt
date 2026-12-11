@@ -54,7 +54,7 @@ internal class CitizenSnapshotCells : AbstractMap<CivPosition, CitizenTerrainBlo
 }
 
 /** One route's worker-owned immutable inputs and derived cells; never exposed as mutable Main state. */
-internal class CitizenSnapshotTerrain {
+internal class CitizenSnapshotTerrain(private val sharedStates: Map<BlockData, CitizenSnapshotState> = emptyMap()) {
     val chunks = hashMapOf<CitizenSnapshotKey, CitizenSnapshotChunk>()
     val unavailable = hashSetOf<CitizenSnapshotKey>()
     val states = hashMapOf<BlockData, CitizenSnapshotState>()
@@ -98,13 +98,22 @@ internal class CitizenSnapshotTerrain {
         return publishedPayloads
     }
 
-    fun collectMissingStates(palette: Map<BlockData, CivPosition>, missing: MutableMap<BlockData, CivPosition>?):
+    fun collectMissingStates(palette: Map<BlockData, CivPosition>, missing: MutableMap<BlockData, CivPosition>?,
+        climbable: Set<Material>?):
         MutableMap<BlockData, CivPosition>? {
         if (palette in resolvedPalettes) return missing
         var requested = missing
         var complete = true
         for (data in palette.keys) {
             if (data in states) continue
+            val known = sharedStates[data] ?: climbable?.let { tags ->
+                val type = data.material
+                citizenFixedTerrain(type)?.takeUnless { type in tags }
+            }
+            if (known != null) {
+                states[data] = known
+                continue
+            }
             complete = false
             if (requested?.size == 256) break
             if (requested == null) requested = linkedMapOf()
@@ -325,7 +334,9 @@ internal class CitizenSnapshotCapture @JvmOverloads constructor(
             }
             var missingStates: MutableMap<BlockData, CivPosition>? = null
             for (key in chunkKeys) {
-                terrain.chunks[key]?.states(ys.first, ys.last)?.let { missingStates = terrain.collectMissingStates(it, missingStates) }
+                terrain.chunks[key]?.states(ys.first, ys.last)?.let {
+                    missingStates = terrain.collectMissingStates(it, missingStates, policy.climbable)
+                }
             }
             missingStates?.let { return request(states = it) }
             val count = if (xs.isEmpty() || zs.isEmpty() || ys.isEmpty()) 0 else 9 * (ys.last - ys.first + 1)

@@ -420,11 +420,11 @@ internal fun CivsUi.showAutonomousBuildings(player: Player, cityId: UUID, page: 
     val buildings = ordinary.drop(current * BUILDING_OVERVIEW_PAGE_SIZE).take(BUILDING_OVERVIEW_PAGE_SIZE)
     present(player, "civs.autonomous-buildings", "buildings.title", listOfNotNull(
         body(tint(text.literal(city.name), LAND)), body(player, "autonomy.buildings-help"), infrastructureSummary(player, city),
-        if (buildings.isEmpty()) body(player, "autonomy.buildings-empty") else DialogTables.body(buildings.map { building -> listOf(
+        if (buildings.isEmpty()) body(player, "autonomy.buildings-empty") else presentation.table(buildings.map { building -> listOf(
             tint(text.building(player, building.type), buildingColor(building.type)), tint(text.literal(building.level), PERSONAL),
             buildingSummaryStatus(player, city, building), tint(text.literal(city.workers.count { it.assignment == building.id }), PEOPLE),
         ) }, listOf("building", "level", "state", "workers").map { tr(player, "buildings.column-$it") },
-            DialogTables.Frame.RARE, 400, listOf(5, 1, 5, 3)),
+            listOf(12, 3, 9, 7), DialogTables.PanelSkin.NAVY, 400),
     ), buildList {
         pages(player, current, ordinary.size, BUILDING_OVERVIEW_PAGE_SIZE) { showAutonomousBuildings(player, city.id, it) }
     }, reopen = { showAutonomousBuildings(player, city.id, current) }, cityId = city.id)
@@ -455,12 +455,12 @@ internal fun CivsUi.showAdmin(player: Player, page: Int = 0, error: Component? =
     if (!isAdmin(player)) return showEntry(player)
     val cities = host.settlements().sortedBy { it.name }
     val current = page.coerceIn(0, lastPage(cities.size))
-    present(player, "civs.admin", "admin.title", listOfNotNull(table(listOf(
+    present(player, "civs.admin", "admin.title", listOfNotNull(quantityList(listOf(
         tr(player, "label.state") to tr(player, if (host.ready()) "admin.ready" else "admin.starting"),
         tr(player, "label.cities") to text.literal(cities.size),
         tr(player, "label.active-npcs") to tr(player, "common.fraction", "value" to host.activeNpcCount(),
             "limit" to plugin.config.getInt("maximum-active-npcs", CivsSettings.MAXIMUM_NPCS)),
-    ), frame = DialogTables.Frame.RARE), error?.let(::body)), buildList {
+    ), separator = " · "), error?.let(::body)), buildList {
         add(button(player, "autonomous", "autonomy.open", LAND, appearance = Action.FOUND) { showAutonomous(player) })
         cities.drop(current * PAGE_SIZE).take(PAGE_SIZE).forEachIndexed { index, city ->
             add(valueButton(player, "city_$index", "common.destination", text.literal(city.name)) { showAdminCity(player, city.id) })
@@ -480,7 +480,7 @@ internal fun CivsUi.showAdminCity(player: Player, cityId: UUID, error: Component
             tr(player, "label.owner") to playerName(city, city.owner),
             tr(player, "label.city-id") to text.literal(city.id),
             tr(player, "label.construction") to constructionText(player, city),
-        ), frame = DialogTables.Frame.RARE), city.construction?.failure?.let { body(text.reason(player, it)) }, error?.let(::body),
+        ), weights = listOf(1, 3), width = 400), city.construction?.failure?.let { body(text.reason(player, it)) }, error?.let(::body),
     ), buildList {
         if (city.construction?.phase == ConstructionPhase.PAUSED) add(button(player, "retry", "admin.retry", COMMIT, appearance = Action.START) {
             perform(player, "civs.admin-city", "admin.city-title", { host.retryConstruction(player, cityId) },
