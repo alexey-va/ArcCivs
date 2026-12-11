@@ -1027,9 +1027,12 @@ on permission loss, city removal, reload, world unload and shutdown. Core owns
 reference-counted native ticket leases. Nearby viewers retain NPC admission priority.
 Each resident pulse builds at most eight admission plans and attempts at most
 two spawns across all settlements. Background candidates rotate by town and
-worker. When full, towns with low population coverage can receive one idle
-background slot per pulse. Observed residents and pending deliveries keep
-their slots.
+worker. At capacity, at most one background slot moves per pulse. A town
+can give up a slot if its remaining active share still exceeds the receiving
+town's current share. Towns without a slot also get a turn after a production
+minute. Once shares settle, idle residents rotate within each town at most
+once per minute. Ready local work and visible arrivals can take priority
+immediately. Observed residents and pending deliveries keep their slots.
 
 ## Warehouse logistics
 

@@ -56,6 +56,59 @@ class CivsCitizenCapacityTest : FunSpec({
         }
     }
 
+    test("the five Lab towns at 96 of 126 residents keep their rounded shares even when every donor is old") {
+        val towns = listOf(25 to 33, 25 to 33, 9 to 12, 7 to 9, 30 to 39)
+        for ((active, population) in towns) for ((receiving, total) in towns) {
+            citizenCanShareSlot(active, population, receiving, total, rotationDue = true) shouldBe false
+        }
+        citizenCanShareSlot(10, 12, 29, 39, rotationDue = false) shouldBe true
+    }
+
+    test("nearby fractions rotate residents inside each town once a minute and give a new viewer a slot immediately") {
+        residentRuntime { h ->
+            h.maxActive = 6
+            h.background = true
+            h.world.time = 3_000
+            requireNotNull(h.paper.server.getPlayer("ResidentViewer")).teleport(Location(h.world, 240.5, 64.0, .5))
+            val original = h.city.workers.single()
+            fun residents(count: Int) = List(count) { original.copy(id = UUID.randomUUID()) }
+            for (size in listOf(2, 3)) h.otherCities += h.city.copy(id = UUID.randomUUID(), workers = residents(size))
+            h.recreateResidents()
+            repeat(4) { h.owner.pulse(2_000L + it * 1_000) }
+            fun active() = h.owner.collisionActors().mapTo(hashSetOf()) { it.uniqueId }
+            var previous = active()
+            previous.size shouldBe 6
+
+            val towns = (listOf(h.city) + h.otherCities).zip(listOf(2, 3, 5)).map { (town, total) ->
+                town.copy(workers = town.workers + residents(total - town.workers.size))
+            }
+            h.city = towns.first()
+            h.otherCities.clear()
+            h.otherCities.addAll(towns.drop(1))
+            val rosters = towns.map { town -> town.workers.mapTo(hashSetOf()) { it.id } }
+            val turns = IntArray(towns.size)
+            repeat(70) { second ->
+                h.owner.pulse(90_000L + second * 1_000)
+                val current = active()
+                rosters.map { roster -> current.count(roster::contains) } shouldBe listOf(1, 2, 3)
+                val admitted = current - previous
+                rosters.forEachIndexed { index, roster -> turns[index] += admitted.count(roster::contains) }
+                previous = current
+            }
+            turns.toList() shouldBe listOf(2, 2, 2)
+
+            val neighbour = h.visitNextTown()
+            h.owner.pulse(160_000)
+            // The viewer takes a slot from 2/3. The second spawn can rebalance 3/5 into the resulting 1/3.
+            val afterVisit = active()
+            afterVisit.contains(neighbour) shouldBe true
+            rosters.map { roster -> afterVisit.count(roster::contains) } shouldBe listOf(1, 2, 2)
+            h.owner.activeCount() shouldBe 6
+            h.owner.pulse(161_000)
+            active() shouldBe afterVisit
+        }
+    }
+
     test("a town reaching capacity first gives surplus idle slots to another town, keeping observed actors") {
         residentRuntime { h ->
             h.background = true

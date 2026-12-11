@@ -506,7 +506,7 @@ class CivsCitizens(
             AdmissionPlan(city, worker, plan, origin, origin != null && citizenHasViewer(city.worldId, origin.point(), viewers, viewerRange))
         }.sortedWith(compareByDescending<AdmissionPlan> { it.visible }
             .thenBy { (activeCounts[it.city.id] ?: 0).toDouble() / it.city.workers.size }
-            .thenBy { admission.cityLastServed(it.city.id) }.thenBy { admission.admittedSince(it.worker.id) })
+            .thenBy { admission.lastCityTurn(it.city.id) }.thenBy { admission.lastWorkerTurn(it.worker.id) })
         for ((city, worker, plan, origin, visible) in candidates) {
             val workerId = worker.id
             val world = plugin.server.getWorld(city.worldId)
@@ -569,6 +569,7 @@ class CivsCitizens(
                 equipment.setEquipment(actor, plan)
                 if (idleSlot != null) {
                     remove(idleSlot, "capacity")
+                    admission.recordTurn(idleSlot.cityId, idleSlot.workerId, nowMillis)
                     activeCounts[idleSlot.cityId] = activeCounts.getValue(idleSlot.cityId) - 1
                     if (!visible) replacedBackground = true
                 }
@@ -613,28 +614,30 @@ class CivsCitizens(
     /** Keep observed actors and accepted episodes. A fair turn retires only an unseen idle resident, after a safe spawn was found. */
     private fun replacement(city: Settlement, visible: Boolean, usefulWork: Boolean, workers: Map<UUID, Pair<Settlement, CivWorker>>,
         activeCounts: Map<UUID, Int>, viewers: List<CitizenViewer>, now: Long): CitizenActor? {
-        val destinationShare = (activeCounts[city.id] ?: 0).toDouble() / city.workers.size
+        val destinationCount = activeCounts[city.id] ?: 0
+        val rotationCutoff = now - CivsRules.PRODUCTION_INTERVAL
+        val cityTurnDue = admission.lastCityTurn(city.id) <= rotationCutoff
         var best: CitizenActor? = null
         var bestShare = -1.0
         var oldest = Long.MAX_VALUE
         for (actor in actors.values) {
             val (town, worker) = workers[actor.workerId] ?: continue
-            // An unobserved tavernkeeper waiting at the counter has no idle reason and can yield to a viewer.
-            if (!visible && actor.plan.idleReason == null) continue
+            val count = activeCounts.getValue(town.id)
+            val since = admission.lastWorkerTurn(actor.workerId)
+            if (!visible) {
+                // A tavernkeeper waiting at the counter can yield to a viewer even without an idle reason.
+                if (actor.plan.idleReason == null) continue
+                val rotationDue = cityTurnDue && since <= rotationCutoff
+                if (town.id == city.id) {
+                    if (!usefulWork && !rotationDue) continue
+                } else if (!citizenCanShareSlot(count, town.workers.size, destinationCount, city.workers.size, rotationDue)) continue
+            }
             if (worker.cargo != null || worker.hasCollectedItems == true || worker.pendingStock != null ||
                 actor.workDetour != null || actor.outputReturn != null || actor.tavernService != null || actor.mineVisit != null ||
                 actor.traversal != null || actor.pendingChunkTarget != null || actor.route?.let { it.wanderWalk == null } == true ||
                 !observations.canReassign(actor.cityId, actor.workerId) ||
                 citizenHasViewer(actor.worldId, actor.npc.location.point(), viewers, viewerRange)) continue
-            val count = activeCounts.getValue(town.id)
             val share = count.toDouble() / town.workers.size
-            val since = admission.admittedSince(actor.workerId)
-            if (!visible) {
-                if (share < destinationShare) continue
-                // Move genuine surplus now. At equal coverage, give each background actor one production minute before rotating.
-                val surplus = town.id != city.id && (count - 1).toDouble() / town.workers.size > destinationShare
-                if (!surplus && !usefulWork && now - since < CivsRules.PRODUCTION_INTERVAL) continue
-            }
             if (share > bestShare || share == bestShare && since < oldest) {
                 best = actor
                 bestShare = share

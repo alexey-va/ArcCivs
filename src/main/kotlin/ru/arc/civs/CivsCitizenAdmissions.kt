@@ -18,13 +18,13 @@ internal class CivsCitizenAdmissions(
     private val workerCursor = mutableMapOf<UUID, Int>()
     private var nearbyCursor = 0
     private var backgroundCursor = 0
-    private val admittedAt = mutableMapOf<UUID, Long>()
+    private val workerTurn = mutableMapOf<UUID, Long>()
     private val cityTurn = mutableMapOf<UUID, Long>()
     private var plannedLastPulse = 0
 
     fun retain(workers: Set<UUID>, actors: Set<UUID>, cities: Set<UUID>) {
         workerCursor.keys.retainAll(cities)
-        admittedAt.keys.retainAll(workers)
+        workerTurn.keys.retainAll(workers)
         cityTurn.keys.retainAll(cities)
         spawnRetries.keys.retainAll(workers)
         admissions.keys.removeIf { it !in workers || it in actors }
@@ -66,8 +66,8 @@ internal class CivsCitizenAdmissions(
         return selected
     }
 
-    fun admittedSince(workerId: UUID): Long = admittedAt[workerId] ?: Long.MIN_VALUE
-    fun cityLastServed(cityId: UUID): Long = cityTurn[cityId] ?: Long.MIN_VALUE
+    fun lastWorkerTurn(workerId: UUID): Long = workerTurn[workerId] ?: Long.MIN_VALUE
+    fun lastCityTurn(cityId: UUID): Long = cityTurn[cityId] ?: Long.MIN_VALUE
 
     fun origin(city: Settlement, workerId: UUID, plan: CitizenPlan): CivPosition =
         admissionOrigins[workerId]?.takeIf { it.first == city.id }?.second ?: plan.spawnOrigin
@@ -88,9 +88,13 @@ internal class CivsCitizenAdmissions(
         spawnRetries[workerId] = requireNotNull(plan) to retry
     }
 
-    fun accepted(cityId: UUID, workerId: UUID, now: Long) {
-        admittedAt[workerId] = now
+    fun recordTurn(cityId: UUID, workerId: UUID, now: Long) {
+        workerTurn[workerId] = now
         cityTurn[cityId] = now
+    }
+
+    fun accepted(cityId: UUID, workerId: UUID, now: Long) {
+        recordTurn(cityId, workerId, now)
         spawnRetries.remove(workerId)
         admissions.remove(workerId)
         admissionOrigins.remove(workerId)
@@ -98,7 +102,7 @@ internal class CivsCitizenAdmissions(
 
     fun clear() {
         workerCursor.clear()
-        admittedAt.clear()
+        workerTurn.clear()
         cityTurn.clear()
         nearbyCursor = 0
         backgroundCursor = 0
@@ -208,6 +212,11 @@ internal fun citizenHasViewer(worldId: UUID, point: CitizenPoint, viewers: List<
     viewers.any { it.worldId == worldId && it.point.distanceSquared(point) <= range.toDouble() * range }
 internal fun citizenSpawnBudget(active: Int, maximum: Int): Int =
     (maximum.coerceIn(0, CivsSettings.MAXIMUM_NPCS) - active).coerceIn(0, 2)
+
+/** A donor must still have greater coverage after yielding. A lone slot takes turns between unrepresented towns. */
+internal fun citizenCanShareSlot(active: Int, population: Int, receivingActive: Int, receivingPopulation: Int,
+    rotationDue: Boolean): Boolean =
+    (active - 1L) * receivingPopulation > receivingActive.toLong() * population || receivingActive == 0 && rotationDue
 
 internal const val CITIZEN_SPAWN_CANDIDATE_LIMIT = 13 * 9
 
