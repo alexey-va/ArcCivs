@@ -215,6 +215,9 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
     val heading = directions.first()
     val exit = walk.departureBuilding?.takeIf { walk.onDeparturePlot(floor(start.x).toInt(), floor(start.z).toInt()) }?.entrance?.point()
     var attempted = 0
+    // Occasionally favour a nearby park entrance among already checked steps. Never route into its plot.
+    val park = if (shortHandoff || exit != null) null else
+        walk.territory.parkForWalk(start)?.takeIf { wander.targetVariation() < 5 }
     while (queue.isNotEmpty() && reached.size < WANDER_CELLS && attempted < edgeLimit) {
         val node = queue.removeFirst()
         if (node.depth >= maxSteps) continue
@@ -249,8 +252,9 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
             val exited = walk.departureBuilding != null && !walk.onDeparturePlot(floor(feet.x).toInt(), floor(feet.z).toInt())
             val forward = ((feet.x - start.x) * heading.first + (feet.z - start.z) * heading.second).toInt()
             val towardsExit = exit?.let { (start.distanceSquared(it) - feet.distanceSquared(it)).coerceIn(-32.0, 32.0).toInt() } ?: 0
+            val towardsPark = park?.let { (start.distanceSquared(it) - feet.distanceSquared(it)).coerceIn(-36.0, 36.0).toInt() } ?: 0
             // Prefer the outside and real paths, then spread short trips among new, forward cells.
-            val score = (if (exited) 512 else 0) + (if (floor.street && !leavingDeadEnd) 256 else 0) + towardsExit +
+            val score = (if (exited) 512 else 0) + (if (floor.street && !leavingDeadEnd) 256 else 0) + towardsExit + towardsPark +
                 candidate.depth * 12 + forward * 5 + wander.separation(feet) * 3 + wander.targetVariation()
             // A short handoff keeps the checked continuation of its selected lane.
             if (score > bestScore || shortHandoff && node === best) { best = candidate; bestScore = score }

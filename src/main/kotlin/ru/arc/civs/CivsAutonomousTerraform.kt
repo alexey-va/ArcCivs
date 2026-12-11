@@ -161,6 +161,7 @@ internal object CivsAutonomousTerraform {
     private const val MAX_PLATFORM_SHOULDER_COLUMNS = 96
     private const val MAX_PLATFORM_SHOULDER_RISE = 2
     private const val PARALLEL_ROAD_COST = 40
+    private const val ROAD_TURN_COST = 6
     private const val ROAD_LEVEL_CHANGE_COST = 40
     private const val ROAD_FLIGHT_START_COST = 48
 
@@ -262,7 +263,9 @@ internal object CivsAutonomousTerraform {
             (if (preferLowerFill && fillAt(capped) > heights.size) capped - 1 else capped).takeIf { it != median }
         } else null
         val nearbyCut = (median - 1).takeIf { preferLowerFill && tryNearbyCut }
-        val retainedFeet = if (fixed || standing.isEmpty()) null else CivsAutonomousGeometry.approach(b)
+        val apron = if (!fixed && (standing.isNotEmpty() || limitFill && candidates.size > 1))
+            CivsAutonomousGeometry.approach(b) else emptyList()
+        val retainedFeet = if (standing.isEmpty()) null else apron
             .mapNotNull { standing[civsTerrainKey(it.x, it.z)]?.y }.distinct().singleOrNull()
         val levels = if (fixed) listOf(b.anchor.y) else (listOf(median, median - 4, median + 4) +
             listOfNotNull(fillLimitedGrade, nearbyCut, retainedFeet?.let { it - (b.entrance.y - b.anchor.y) })).distinct()
@@ -290,8 +293,19 @@ internal object CivsAutonomousTerraform {
                     abs(source.y - building.entrance.y) * 3
             } ?: return@mapNotNull null
             val earthwork = heights.sumOf { abs(it - y).toLong() } + fill
-            CivTerraformOption(building, earthwork + nearest * 4L, candidate.streetFrontage, candidate.spatialPriority,
-                gradeCost = if (preferLowerFill) earthwork else 0)
+            // The flat entrance apron is mandatory too. This is a ranking estimate only:
+            // a paid shoulder or a graded step may still prove usable during the real draft.
+            val apronCost = if (!limitFill || candidates.size == 1) 0L else apron.sumOf { p ->
+                val key = civsTerrainKey(p.x, p.z)
+                val column = surface.columns[key]
+                when {
+                    key in standing || CivsAutonomousGeometry.horizontalContains(b.bounds, p) -> 0L
+                    column == null || !column.loaded || !column.natural -> MAXIMUM_CHANGE + 1L
+                    else -> abs(column.groundY.toLong() - (building.entrance.y - 1))
+                }
+            }
+            CivTerraformOption(building, earthwork + nearest * 4L + candidate.locationCost + apronCost,
+                candidate.streetFrontage, candidate.spatialPriority, gradeCost = if (preferLowerFill) earthwork else 0)
         }
     }.sortedWith(compareBy<CivTerraformOption> { it.spatialPriority }
         .thenBy { it.gradeCost }.thenByDescending { it.streetFrontage }
@@ -578,7 +592,8 @@ internal object CivsAutonomousTerraform {
         val candidate = sources(city, building).asSequence().mapNotNull {
             route(city, building, surface, obstacles, standing, it, preferredRoads = preferred, inspect = inspectRoute,
                 destination = frontage ?: building.entrance, arrival = arrival, streets = streets, prepared = prepared,
-                preferSharedTrunk = unpaidTerrace(city, building))
+                // Reconnected unpaid plots already appear as buildings in the projected city.
+                preferSharedTrunk = streets.isNotEmpty() || unpaidTerrace(city, building))
         }.firstOrNull() ?: throw CivsRejection("autonomy-no-path")
         return freshEntranceRoute(city, building, candidate, surface, access, obstacles, standing)
     }
@@ -958,14 +973,22 @@ internal object CivsAutonomousTerraform {
         val turnStreets = streets.filter { street ->
             listOf(from, building.entrance).none { abs(it.x - street.center.x) <= 3 && abs(it.z - street.center.z) <= 3 }
         }.toTypedArray()
-        fun offStreetCost(x: Int, z: Int): Int =
-            if (streets.isEmpty() || streets.any { if (it.alongX) z == it.center.z else x == it.center.x }) 0 else 4
-
         fun onSharedRoad(key: Long): Boolean = preferred.contains(key) && retained.containsKey(key)
+
+        // The gate axis guides new ground. Charging the same penalty on a real parallel street
+        // cancels its reuse discount, so the search paves a second lane across every doorstep.
+        fun offStreetCost(x: Int, z: Int): Int =
+            if (streets.isEmpty() || onSharedRoad(civsTerrainKey(x, z)) ||
+                streets.any { if (it.alongX) z == it.center.z else x == it.center.x }) 0 else 4
 
         // A new road parallel to a nearby shared run can usually branch later. Keep this
         // a cost preference so an obstacle or unsuitable grade can still require the other lane.
         fun parallelRoadCost(from: Node, to: Node, dx: Int, dz: Int): Int {
+            // The straight portal approach and its one-cell apron must coexist with the last house spur.
+            if (streets.any { (center, alongX) ->
+                    if (alongX) to.z == center.z && abs(to.x - center.x) <= 7
+                    else to.x == center.x && abs(to.z - center.z) <= 7
+                }) return 0
             for (offset in PARALLEL_OFFSETS) {
                 val x = dz * offset
                 val z = -dx * offset
@@ -1113,15 +1136,28 @@ internal object CivsAutonomousTerraform {
                 // A brief hummock or hollow should be cut/filled instead of adding two gratuitous climbs.
                 val column = civsTerrainKey(candidate.x, candidate.z)
                 val shared = onSharedRoad(column)
-                val parallel = if (offSharedTrunk && !shared) parallelRoadCost(n, candidate, dx, dz) else 0
+                // Adjacent strips of paving must meet within one step. Avoid a cliff alongside
+                // a retained route before it strands the whole infrastructure forecast.
+                val steepJoin = preferSharedTrunk && !shared && discountedBounds != null && DIRECTIONS.any { (xStep, zStep) ->
+                    val neighbour = civsTerrainKey(x + xStep, z + zStep)
+                    preferred.contains(neighbour) && retained.get(neighbour)?.let { abs(it.y - (y + 1)) > 1 } == true
+                }
+                val parallel = when {
+                    steepJoin -> ROAD_LEVEL_CHANGE_COST * 2
+                    offSharedTrunk && !shared -> parallelRoadCost(n, candidate, dx, dz)
+                    else -> 0
+                }
                 val offStreet = offStreetCost(candidate.x, candidate.z)
-                val forecourtTurn = if (n.direction < 0 || n.direction == direction) 0 else
+                val turning = n.direction >= 0 && n.direction != direction
+                // Between terraces let the contour and stair landings determine the bends.
+                val bend = if (preferSharedTrunk && start.y == target.y && turning && !shared) ROAD_TURN_COST else 0
+                val forecourtTurn = if (!turning) 0 else
                     (turnStreets.maxOfOrNull { (12 - abs(n.x - it.center.x) - abs(n.z - it.center.z)).coerceAtLeast(0) } ?: 0) * 12
                 // Positive preferences keep the existing distance field a lower bound. Native
                 // obstacles and grades still decide whether a shared axial street can exist.
                 val flightStart = if (rise > 0 && !n.climbed || rise < 0 && !n.descended) ROAD_FLIGHT_START_COST else 0
                 val cost = current.cost + (if (shared) 6 else 10) + abs(rise) * ROAD_LEVEL_CHANGE_COST + flightStart +
-                    (if (shared) 0 else abs(native.groundY - candidate.y) * 2) + offStreet + forecourtTurn + parallel
+                    (if (shared) 0 else abs(native.groundY - candidate.y) * 2) + offStreet + forecourtTurn + parallel + bend
                 if (cost >= previousCost) continue
                 // A column has exactly one finished ground height. A cheap 3-D route can otherwise
                 // climb by zigzagging through the same two columns at successively higher levels.

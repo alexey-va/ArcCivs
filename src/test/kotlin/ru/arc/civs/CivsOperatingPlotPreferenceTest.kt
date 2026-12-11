@@ -7,6 +7,25 @@ import io.kotest.matchers.shouldBe
 import java.util.UUID
 
 class CivsOperatingPlotPreferenceTest : FunSpec({
+    test("a workshop favours its neighbours but a blocked forecourt outweighs that shorter local trip") {
+        val base = settlementPlanCity()
+        val templates = settlementPlanTemplates()
+        val forge = CivsSettlementPlans.at(templates.getValue(BuildingType.BLACKSMITH).second,
+            CivPosition(30, 64, 20), 0).copy(phase = BuildingPhase.ACTIVE)
+        val city = base.copy(buildings = base.buildings + forge)
+        val (current, future) = templates.getValue(BuildingType.SMELTERY)
+        val choices = CivsSettlementLayout.infill(city, current, future) {
+            it.rotation == 0 && it.entrance.z == 20 && kotlin.math.abs(it.entrance.x) == 16
+        }
+        choices.size shouldBe 2
+        val flat = settlementPlanSurface(city)
+        fun select(surface: CivTerrainSurface) = CivsAutonomousTerraform.options(city, choices, surface).first().building.entrance
+        select(flat) shouldBe CivPosition(16, 65, 20)
+        val blocked = (21..23).associate { civsTerrainKey(16, it) to CivTerrainSurfaceColumn(64, false) }
+        select(flat.copy(columns = flat.columns + blocked)) shouldBe CivPosition(-16, 65, 20)
+        city.buildings shouldBe base.buildings + forge
+    }
+
     for (halfWidth in listOf(72, 74))
     test("frame $halfWidth samples bounded depot aligned offsets while a legacy frame keeps its smaller span") {
         val base = settlementPlanCity().copy(radius = 128, autonomy = CivAutonomy(layoutHalfWidth = halfWidth))

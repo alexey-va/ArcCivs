@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import com.google.gson.JsonObject
 import java.util.concurrent.ConcurrentHashMap
 
 /** Native scenery belongs to the paid Auto worksite; economic sessions retain their own receipt. */
@@ -32,7 +33,7 @@ internal object CivsAutonomousWorksites {
     }
 
     /** Pure receipt boundary. Live access, native before states and occupancy remain the existing owners' checks. */
-    fun validate(city: Settlement, work: CivWorldWork) {
+    fun validate(city: Settlement, work: CivWorldWork, sealedReceipt: Boolean = false) {
         val building = city.building(work.buildingId) ?: throw CivsRejection("building-not-found")
         val worker = city.workers.firstOrNull { it.id == work.workerId } ?: throw CivsRejection("worker-not-found")
         requireWork(supports(city, building) && city.autonomy?.paused == false && city.pendingDeletion == null &&
@@ -42,16 +43,19 @@ internal object CivsAutonomousWorksites {
         requireWork(work.autonomousVisual && work.inputs.isEmpty() && work.outputs.isEmpty() && work.equipmentAfter == null &&
             work.forestry == null && work.upkeep == null && work.changes.size in 1..128 && work.durationMillis > 0)
         requireWork(work.changes.map { it.position }.distinct().size == work.changes.size)
-        val domain = domain(building, work.miningPlanVersion ?: CivsMinePlan.VERSION)
         requireWork(work.changes.all { cell ->
-            city.contains(cell.position.x, cell.position.z) && local(building, cell.position) in domain.cells &&
-                cell.before != cell.after
+            city.contains(cell.position.x, cell.position.z) && cell.before != cell.after
         })
         if (building.type == BuildingType.FARM) {
             requireWork(work.miningStep == null && work.miningPlanVersion == null && !work.miningGenerator)
             requireWork(work.status in setOf("working-field", "watering", "fertilizing"))
-            requireWork(work.changes.all { fieldChangeAllowed(building, work.status, it) })
+            // A sealed pre-correction receipt must fit one complete field, never a mixture of both.
+            fun matches(farm: JsonObject) = work.changes.all { fieldChangeAllowed(building, farm, work.status, it) }
+            requireWork(matches(requireNotNull(CivsWorksiteLayouts.site(building)?.getAsJsonObject("farm"))) ||
+                sealedReceipt && CivsWorksiteLayouts.previousFarm(building)?.let(::matches) == true)
         } else {
+            val domain = domain(building, work.miningPlanVersion ?: CivsMinePlan.VERSION)
+            requireWork(work.changes.all { local(building, it.position) in domain.cells })
             val plan = CivsMinePlan.forBuilding(building, work.miningPlanVersion ?: CivsMinePlan.VERSION)
                 ?: throw CivsRejection("worksite-layout")
             requireWork(work.status in setOf("digging-mine", "securing-mine") && work.miningPlanVersion == plan.version &&
@@ -65,12 +69,12 @@ internal object CivsAutonomousWorksites {
         }
     }
 
-    private fun fieldChangeAllowed(building: CivBuilding, status: String, cell: CivPlanBlock): Boolean {
+    private fun fieldChangeAllowed(building: CivBuilding, farm: JsonObject, status: String, cell: CivPlanBlock): Boolean {
         val point = local(building, cell.position)
-        val farm = requireNotNull(CivsWorksiteLayouts.site(building)?.getAsJsonObject("farm"))
         fun contains(key: String, target: CivPosition) = farm.getAsJsonArray(key).any { CivsWorksiteLayouts.vector(it) == target }
         val before = material(cell.before)
-        if (contains("irrigationCells", point)) return status == "working-field" && before in SOILS && cell.after == "minecraft:water[level=0]"
+        if (contains("irrigationCells", point)) return farm["coveredIrrigation"]?.asBoolean != true &&
+            status == "working-field" && before in SOILS && cell.after == "minecraft:water[level=0]"
         if (contains("soilCells", point)) return before in SOILS && cell.after == "minecraft:farmland[moisture=7]"
         if (!contains("soilCells", point.copy(y = point.y - 1))) return false
         val crop = when (CivsProduction.material(building)) { "CARROT" -> "carrots"; "POTATO" -> "potatoes"; else -> "wheat" }
@@ -82,26 +86,16 @@ internal object CivsAutonomousWorksites {
     }
 
     /** Exact column runs include the existing mine safety shell, without protecting the empty gaps between branches. */
-    fun protectionBounds(building: CivBuilding): List<CivBox> = domain(building).boxes.map { box ->
-        val a = CivsWorksiteLayouts.point(building, box.min)
-        val b = CivsWorksiteLayouts.point(building, box.max)
-        CivBox(CivPosition(minOf(a.x, b.x), minOf(a.y, b.y), minOf(a.z, b.z)),
-            CivPosition(maxOf(a.x, b.x), maxOf(a.y, b.y), maxOf(a.z, b.z)))
-    }
+    fun protectionBounds(building: CivBuilding): List<CivBox> =
+        if (building.type == BuildingType.FARM) CivsWorksiteLayouts.farmProtectionBounds(building)
+        else domain(building).boxes.map { box -> CivsWorksiteLayouts.worldBounds(building, box.min, box.max) }
 
     private data class Domain(val cells: Set<CivPosition>, val boxes: List<CivBox>)
     private val domains = ConcurrentHashMap<Pair<String, Int>, Domain>()
 
     private fun domain(building: CivBuilding, version: Int = CivsMinePlan.VERSION): Domain = domains.computeIfAbsent(building.schematicId to version) {
         val cells = linkedSetOf<CivPosition>()
-        if (building.type == BuildingType.FARM) {
-            val farm = CivsWorksiteLayouts.site(building)?.getAsJsonObject("farm")
-            for (key in listOf("soilCells", "irrigationCells")) farm?.getAsJsonArray(key)?.forEach { value ->
-                val soil = CivsWorksiteLayouts.vector(value)
-                cells += soil
-                cells += soil.copy(y = soil.y + 1)
-            }
-        } else if (building.type == BuildingType.QUARRY) {
+        if (building.type == BuildingType.QUARRY) {
             val plan = CivsMinePlan.forBuilding(building, version) ?: throw CivsRejection("worksite-layout")
             cells += plan.steps.map { it.point }
             val sides = listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)

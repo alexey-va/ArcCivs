@@ -3,6 +3,7 @@ package ru.arc.civs
 /** Frozen retained-field geometry for the exact authored fields that support a wider two-bed layout. */
 internal object CivsFarmFields {
     const val VERSION = 1
+    const val BEDS_VERSION = 2
 
     private class Profile(family: String, revisions: Set<String>, val dx: Int, val dz: Int) {
         private fun point(x: Int, z: Int) = CivPosition(x + dx, 0, z + dz)
@@ -65,8 +66,13 @@ internal object CivsFarmFields {
     }
     fun rim(building: CivBuilding): List<CivPosition> = world(building, requireNotNull(profile(building)).rim)
 
-    fun validReference(city: Settlement, building: CivBuilding): Boolean = building.farmFieldVersion == null ||
-        building.farmFieldVersion == VERSION && supported(building) && building.phase != BuildingPhase.SITE &&
+    fun validReference(city: Settlement, building: CivBuilding): Boolean = when (building.farmFieldVersion) {
+        null -> true
+        BEDS_VERSION -> building.type == BuildingType.FARM && building.schematicId.endsWith("/level${building.level}") &&
+            CivsWorksiteLayouts.surveyed(building.schematicId)
+        VERSION -> supported(building) && building.phase != BuildingPhase.SITE &&
             city.autonomy != null && city.inventory?.mode == CivStorageMode.PHYSICAL &&
             corners(building).all { city.contains(it.x, it.z) }
+        else -> false
+    }
 }

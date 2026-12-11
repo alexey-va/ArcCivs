@@ -106,6 +106,7 @@ class CivsBlueprints(
 
     fun choices(type: BuildingType, style: String): List<CivBlueprintChoice> =
         if (catalog.present) catalog.choices(type, style) else emptyList()
+    fun parks(): List<CivBlueprintChoice> = catalog.parks
     fun smallDecorations(style: String): List<CivBlueprintChoice> = catalog.smallDecorations(style)
     fun autonomousSource(style: String, type: BuildingType): String? =
         if (type == BuildingType.PLAN_BOARD || !catalog.present) null
@@ -158,12 +159,13 @@ class CivsBlueprints(
         if (isPlanBoard(id)) planBoard(id).thenCompose {
             captured.loadVerified("builtin/plan_board/${id.substringAfterLast('/')}", it.sha256, ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES)
         }
-        else catalog.entry(id)?.let { source.loadVerified(id, it.hash, ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES) }
-            ?: source.load(id, ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES)
+        else catalog.entry(id)?.let { source.loadVerified(it.libraryId, it.hash, ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES) }
+            ?: if (id.startsWith("civs/v2/") && "/workshop/" in id) CompletableFuture.failedFuture(CivsRejection("blueprint-unavailable"))
+            else source.load(id, ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES)
 
     private fun sourceBytes(id: String, snapshot: ArcSchematicSnapshot): CompletableFuture<ByteArray> =
         if (isPlanBoard(id)) planBoard(id).thenApply { it.bytes.copyOf() }
-        else source.captureSource(id, snapshot.fileSha256)
+        else source.captureSource(catalog.entry(id)?.libraryId ?: id, snapshot.fileSha256)
 
     /** A marker lookup needs no material bill, transformed block palette or preview surface. */
     fun controlPosition(building: CivBuilding): CompletableFuture<CivPosition> =
@@ -343,29 +345,58 @@ class CivsBlueprints(
         placement: CivPosition, facing: Int, exactRotation: Int?, fixedEntrance: CivPosition?): CompletableFuture<CivBlueprint> {
         return sourceSnapshot(id).thenComposeAsync({ original ->
             requireVolume(original)
+            val entry = catalog.entry(id)
+            if (entry != null && (entry.type != type || entry.level != level)) throw CivsRejection("blueprint-unavailable")
             val (anchor, turns, entrance, worldControl) = CivsBlueprintGeometry.alignment(original, placement, facing, exactRotation, fixedEntrance)
+            if (entry?.workshop != null) {
+                val min = original.minimum
+                val origin = original.origin
+                val marker = entry.control
+                if (listOf(original.sizeX, original.sizeY, original.sizeZ) != entry.size ||
+                    listOf(origin.x - min.x, origin.y - min.y, origin.z - min.z) != entry.origin ||
+                    original.blockAt(min.x + marker[0], min.y + marker[1], min.z + marker[2]).blockData != "minecraft:structure_void")
+                    throw CivsRejection("control-location-changed")
+            }
             sourceBytes(id, original).thenComposeAsync({ bytes ->
                 val library = if (isPlanBoard(id)) captured else source
-                library.transform(original, ArcSchematicTransform(turns, false)).thenApplyAsync({ transformed ->
+                library.transform(original, ArcSchematicTransform(turns, false)).thenComposeAsync({ transformed ->
                     val bounds = CivBox(
                         CivPosition(anchor.x + transformed.minimum.x, anchor.y + transformed.minimum.y, anchor.z + transformed.minimum.z),
                         CivPosition(anchor.x + transformed.maximum.x, anchor.y + transformed.maximum.y, anchor.z + transformed.maximum.z),
                     )
                     val building = CivBuilding(buildingId, type, level, anchor, turns * 90, id, bounds, entrance,
-                        BuildingPhase.CONSTRUCTING, control = worldControl.takeUnless { type == BuildingType.DECORATION })
-                    val cells = worldCells(transformed, anchor).map { cell ->
-                        if (type == BuildingType.DECORATION && cell.blockData.substringBefore('[') == "minecraft:structure_void")
-                            cell.copy(blockData = "minecraft:air") else cell
+                        BuildingPhase.CONSTRUCTING, control = worldControl.takeUnless { type == BuildingType.DECORATION },
+                        production = entry?.workshop?.output,
+                        farmFieldVersion = if (type == BuildingType.FARM) CivsWorksiteLayouts.newFarmVersion(id) else null)
+                    val revised = if (entry != null)
+                        CivsBlueprintInteriors.schematic(building, original, dataVersion) else null
+                    if (revised == null) CompletableFuture.completedFuture(preview(building, worldId, transformed, bytes))
+                    else {
+                        // Preview, payment, build and restart replay must all see the same verified derivative.
+                        val hash = CivsGateRefit.sha256(revised)
+                        val path = "builtin/interiors/$hash"
+                        AtomicFileStore(capturedRoot, Path.of("$path.schem"), CivsStore.MAX_SCHEMATIC_BYTES.toLong(),
+                            { value: ByteArray -> value }, { it }).write(revised)
+                        captured.loadVerified(path, hash, ArcSchematicContentPolicy.REQUIRE_BLOCKS_ONLY)
+                            .thenCompose { captured.transform(it, ArcSchematicTransform(turns, false)) }
+                            .thenApplyAsync({ preview(building, worldId, it, revised) }, executor)
                     }
-                    rejectHazards(cells)
-                    val surface = exposedCells(cells)
-                    if (surface.size > 6_000) throw CivsRejection("preview-too-large")
-                    val estimate = CivsMaterials.required(CivPlacementPlan(buildingId, buildingId, worldId, building,
-                        cells.map { CivPlanBlock(CivPosition(it.position.x, it.position.y, it.position.z), "minecraft:air", it.blockData) }))
-                    CivBlueprint(building, worldId, transformed, cells, surface, bytes, estimate)
                 }, executor)
             }, executor)
         }, executor)
+    }
+
+    private fun preview(building: CivBuilding, worldId: UUID, snapshot: ArcSchematicSnapshot, bytes: ByteArray): CivBlueprint {
+        val cells = worldCells(snapshot, building.anchor).map { cell ->
+            if (building.type == BuildingType.DECORATION && cell.blockData.substringBefore('[') == "minecraft:structure_void")
+                cell.copy(blockData = "minecraft:air") else cell
+        }
+        rejectHazards(cells)
+        val surface = exposedCells(cells)
+        if (surface.size > 6_000) throw CivsRejection("preview-too-large")
+        val estimate = CivsMaterials.required(CivPlacementPlan(building.id, building.id, worldId, building,
+            cells.map { CivPlanBlock(CivPosition(it.position.x, it.position.y, it.position.z), "minecraft:air", it.blockData) }))
+        return CivBlueprint(building, worldId, snapshot, cells, surface, bytes, estimate)
     }
 
     /** Generated infrastructure uses the same verified, owned capture as authored buildings. */

@@ -116,7 +116,7 @@ internal class CivsSupplyPlanning(
                 val processor = building.type in CivsCarpentry.processors
                 craftWorkers += CivCraftWorker(worker.id, building.id, worker.completedCycles, building.level,
                     CivsEquipment.available(worker, emptyMap()).toMap(), CivsEquipment.hasAxe(worker), building.type,
-                    if (processor) CivsProduction.options(city, building).toSet() else null,
+                    if (building.type == BuildingType.SAWMILL) null else CivsProduction.options(city, building).toSet(),
                     if (!processor) null else building.production ?: CivsProduction.material(building).takeIf { city.autonomy == null })
             }
             if (worker.cargo == null && !unavailable(worker.id) && !CivsResidents.isChild(worker) && building?.type == BuildingType.WAREHOUSE &&

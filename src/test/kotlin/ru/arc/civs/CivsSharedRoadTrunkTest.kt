@@ -5,6 +5,45 @@ import io.kotest.matchers.shouldBe
 import java.util.UUID
 
 class CivsSharedRoadTrunkTest : FunSpec({
+    test("Auto071 can share the warehouse hill instead of doubling back on the tavern steps") {
+        val board = planBoardAutoFixture()
+        val tavern = board.buildings.single { it.type == BuildingType.TAVERN }
+        val depot = board.buildings.single { it.type == BuildingType.WAREHOUSE }
+        val city = settlementPlanCity().copy(center = board.center, radius = board.radius, style = "caledonia",
+            buildings = board.buildings.filter { !it.type.isInfrastructure && it.id != tavern.id })
+        val original = board.routes.getValue(tavern.id)
+        val trunk = board.routes.getValue(depot.id)
+        val access = CivAutonomousAccess(board.routes.filterKeys { city.building(it) != null })
+        val standing = access.standing(city, tavern.id)
+        val preferred = access.routes.values.flatten().mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }
+        val old = CivsAutonomousTerraform.roadProfile(original)
+        val street = CivsAutonomousTerraform.roadProfile(trunk)
+        original.count { it.x == -419 && it.z in -472..-461 } shouldBe 12
+        for (blocked in listOf(false, true)) {
+            // The board captured the two actual grades, not their surroundings. Supply a controlled
+            // strip between them, then close it, keeping the other building and road heights intact.
+            val surface = CivTerrainSurface(-64, 320, buildMap {
+                for (x in -436..-391) for (z in -510..-440) {
+                    val key = civsTerrainKey(x, z)
+                    val grade = standing[key]?.y?.minus(1) ?: old[key]?.y ?: street[key]?.y ?: 77
+                    val open = key in old || key in street || x in -417..-405 && z in -493..-478 ||
+                        !blocked && x in -421..-413 && z in -478..-472
+                    put(key, CivTerrainSurfaceColumn(grade, open && !(blocked && x == -420 && z in -483..-461)))
+                }
+            })
+            val draft = CivsAutonomousTerraform.draft(city, CivTerraformOption(tavern.copy(phase = BuildingPhase.CONSTRUCTING), 0),
+                surface, access, preferredRoads = preferred)
+            draft.route.first() shouldBe depot.entrance
+            draft.route.last() shouldBe tavern.entrance
+            draft.route.none { blocked && it.x == -420 && it.z in -483..-461 } shouldBe true
+            if (!blocked) {
+                val rise = trunk.filter { it.x == -421 && it.z in -472..-462 }
+                draft.route.containsAll(rise) shouldBe true
+                draft.route.count { it.x == -419 && it.z in -472..-461 } shouldBe 1
+            }
+        }
+    }
+
     test("a paid fork joins only the level median before the upper street climbs") {
         val shared = (-2..0).map { CivPosition(it, 70, 0) }
         val main = shared + (1..5).map { CivPosition(it, 70, 0) } +

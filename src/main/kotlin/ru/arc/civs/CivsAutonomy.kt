@@ -195,7 +195,7 @@ object CivsAutonomy {
     private fun plannedGrowthAlternative(city: Settlement, types: List<BuildingType>): BuildingType? {
         if (city.inventory?.mode != CivStorageMode.PHYSICAL || types.size < 2) return null
         val plan = city.autonomy?.plan ?: return null
-        val plot = plan.plots.singleOrNull { city.building(it.building.id) == null } ?: return null
+        val plot = plan.plots.singleOrNull { !it.isGarden() && city.building(it.building.id) == null } ?: return null
         val type = plot.building.type
         if (type == types.first() || type !in types || plot.building.level != 1) return null
         return type.takeIf { CivsSettlementPlans.next(city, type) == plot }

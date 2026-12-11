@@ -70,6 +70,11 @@ internal object CivsSettlementLayout {
     private const val GATE_HALF_WIDTH = 2
     private const val MAXIMUM_PIECE_LENGTH = 24
     private const val MAXIMUM_ROAD_COLUMNS = 96
+    private val neighbourhoods = listOf(
+        setOf(BuildingType.HOUSE, BuildingType.TAVERN, BuildingType.BAKERY),
+        setOf(BuildingType.SMELTERY, BuildingType.CRUSHER, BuildingType.BLACKSMITH, BuildingType.STONEMASON),
+        setOf(BuildingType.UNIVERSITY, BuildingType.LIBRARY),
+    )
     val exteriorTypes = setOf(BuildingType.FORESTER, BuildingType.QUARRY, BuildingType.FARM)
 
     /** Before the first infrastructure receipt, prefer the largest clear bounded ring. */
@@ -144,11 +149,43 @@ internal object CivsSettlementLayout {
         return (half - 1 downTo 24).asSequence().map { frame(city, it) }.firstOrNull(::clear) ?: result
     }
 
+    /** A recessed portal still opens onto the outside edge of its quarter. Rank and place from the same edge. */
+    private fun frontageOrigin(frame: CivSettlementFrame, gate: CivSettlementGate): CivPosition =
+        when (Math.floorMod(gate.side + frame.rotation / 90, 4)) {
+            0 -> gate.center.copy(z = minOf(gate.center.z, frame.core.min.z))
+            1 -> gate.center.copy(x = maxOf(gate.center.x, frame.core.max.x))
+            2 -> gate.center.copy(z = maxOf(gate.center.z, frame.core.max.z))
+            else -> gate.center.copy(x = minOf(gate.center.x, frame.core.min.x))
+        }
+
+    /** The town square is eight steps in front of the hall. Both the entrance and the garden must be nearby. */
+    internal fun centralPark(city: Settlement, candidate: CivBuilding): Boolean {
+        val hall = city.buildings.firstOrNull { it.type == BuildingType.TOWN_HALL } ?: return false
+        val front = rotate(CivPosition(0, 0, 8), hall.rotation / 90)
+        val square = hall.entrance.copy(x = hall.entrance.x + front.x, z = hall.entrance.z + front.z)
+        val plot = center(candidate.bounds)
+        return manhattan(candidate.entrance, square) <= 16 && manhattan(plot, square) <= 23 &&
+            (plot.x - hall.entrance.x) * front.x + (plot.z - hall.entrance.z) * front.z > 0
+    }
+
     fun candidates(city: Settlement, current: CivBuilding, future: CivBuilding,
         access: CivAutonomousAccess = CivAutonomousAccess(), frame: CivSettlementFrame = frame(city),
         eligible: (CivBuilding) -> Boolean = { true }): List<CivsAutonomousCandidate> {
         val exterior = current.type in exteriorTypes
         val choices = mutableListOf<Pair<CivPosition, Int>>()
+        // On terraces, preserve the normal four-block apron and leave stair landings to the grade solver.
+        val levelStreets = (current.type == BuildingType.HOUSE || exterior) &&
+            access.routes.values.none { route -> route.any { it.y != route.first().y } }
+        val park = current.type == BuildingType.DECORATION && CivsParks.isPark(current.schematicId)
+        if (park) {
+            // Face the hall from either side of the main avenue, just beyond its open court.
+            val plaza = frame.streets[1].from
+            for (side in listOf(-1, 1)) for (offset in 4..12) {
+                val delta = rotate(CivPosition(side * offset, 0, 5), frame.rotation / 90)
+                choices += plaza.copy(x = plaza.x + delta.x, z = plaza.z + delta.z) to
+                    Math.floorMod(frame.rotation / 90 + 2, 4)
+            }
+        }
         if (exterior) {
             val offsets = if (frame.halfWidth > 56) listOf(0) + (1..5).flatMap { step ->
                 val span = (frame.halfWidth - 12) * step / 5
@@ -163,13 +200,7 @@ internal object CivsSettlementLayout {
             val preferred = when (current.type) { BuildingType.FORESTER -> 3; BuildingType.QUARRY -> 1; else -> 2 }
             for (gate in frame.gates.sortedBy { if (it.side == preferred) 0 else 1 }) {
                 val facing = Math.floorMod(gate.side + frame.rotation / 90, 4)
-                // An inset accepted gate still serves frontage outside the unchanged rectangular core.
-                val origin = when (facing) {
-                    0 -> gate.center.copy(z = minOf(gate.center.z, frame.core.min.z))
-                    1 -> gate.center.copy(x = maxOf(gate.center.x, frame.core.max.x))
-                    2 -> gate.center.copy(z = maxOf(gate.center.z, frame.core.max.z))
-                    else -> gate.center.copy(x = minOf(gate.center.x, frame.core.min.x))
-                }
+                val origin = frontageOrigin(frame, gate)
                 val outward = rotate(CivPosition(0, 0, -1), gate.side)
                 val sideways = CivPosition(-outward.z, 0, outward.x)
                 val worldSideways = rotate(sideways, frame.rotation / 90)
@@ -184,10 +215,15 @@ internal object CivsSettlementLayout {
                 }
             }
         } else {
+            // Vary the porch depth, never the street axis or its protected shoulders.
+            val setback = if (levelStreets && current.type == BuildingType.HOUSE) {
+                val homes = city.buildings.count { it.type == BuildingType.HOUSE }
+                when (homes % 5) { 1 -> 3; 2 -> 5; else -> 4 }
+            } else 4
             // The accepted street owns frontage; the ideal sketch is only a fallback for a new quarter.
             streetFrontages(city, access, frame).forEach { (p, turns) ->
                 val front = rotate(CivPosition(0, 0, 1), turns)
-                choices += p.copy(x = p.x - front.x * 4, z = p.z - front.z * 4) to turns
+                choices += p.copy(x = p.x - front.x * setback, z = p.z - front.z * setback) to turns
             }
             for (street in frame.streets) {
                 val points = streetPoints(street)
@@ -198,11 +234,11 @@ internal object CivsSettlementLayout {
                     val frontX = -dz * side
                     val frontZ = dx * side
                     val turns = when { frontX == -1 -> 1; frontX == 1 -> 3; frontZ == -1 -> 2; else -> 0 }
-                    choices += p.copy(x = p.x - frontX * 4, z = p.z - frontZ * 4) to turns
+                    choices += p.copy(x = p.x - frontX * setback, z = p.z - frontZ * setback) to turns
                 }
             }
         }
-        return selectCandidates(city, current, future, access, frame, choices, reserveUnbuiltStreets = true, eligible)
+        return selectCandidates(city, current, future, access, frame, choices, reserveUnbuiltStreets = true, eligible, levelStreets)
     }
 
     /** Interior straight street segments only; exterior resource approaches never become housing frontage. */
@@ -243,7 +279,8 @@ internal object CivsSettlementLayout {
 
     private fun selectCandidates(city: Settlement, current: CivBuilding, future: CivBuilding,
         access: CivAutonomousAccess, frame: CivSettlementFrame, choices: List<Pair<CivPosition, Int>>,
-        reserveUnbuiltStreets: Boolean, eligible: (CivBuilding) -> Boolean): List<CivsAutonomousCandidate> {
+        reserveUnbuiltStreets: Boolean, eligible: (CivBuilding) -> Boolean,
+        levelStreets: Boolean = false): List<CivsAutonomousCandidate> {
         val envelope = (listOf(current.bounds.min, current.bounds.max, future.bounds.min, future.bounds.max) +
             CivsWorksiteLayouts.field(current) + CivsWorksiteLayouts.irrigation(current) +
             CivsWorksiteLayouts.field(future) + CivsWorksiteLayouts.irrigation(future)).let(::box)
@@ -272,8 +309,22 @@ internal object CivsSettlementLayout {
         val preserveWideBay = current.type in setOf(BuildingType.FORESTER, BuildingType.QUARRY) && frame.halfWidth > 56 &&
             CivsSettlementPlans.current(city) == null && city.buildings.count { it.type == BuildingType.FARM } <
             CivsAutonomy.completeProfile.count { it == BuildingType.FARM }
+        // When two depots serve different flanks, repeat worksites can branch off a nearby
+        // exterior approach instead of opening a second gate on the far side of the district.
+        val warehouses = if (exterior && levelStreets && frame.halfWidth > 56 && !frame.fortified &&
+            city.buildings.any { it.type == current.type })
+            city.buildings.filter { it.type == BuildingType.WAREHOUSE && CivsRules.isDepot(it) } else emptyList()
+        val spread = warehouses.any { a -> warehouses.any { b ->
+            val dx = a.entrance.x - b.entrance.x
+            val dz = a.entrance.z - b.entrance.z
+            dx * dx + dz * dz >= frame.halfWidth * frame.halfWidth
+        } }
+        val yards = if (spread) city.buildings.filter { it.type in exteriorTypes && it.id in access.routes } else emptyList()
+        fun sharesYard(b: CivBuilding) = yards.any {
+            it.rotation == b.rotation && manhattan(b.entrance, it.entrance) <= 18
+        }
         fun wideBayPenalty(b: CivBuilding): Int {
-            if (!preserveWideBay) return 0
+            if (!preserveWideBay || sharesYard(b)) return 0
             val gate = frame.gates.minBy { manhattan(it.center, b.entrance) }
             val outward = rotate(CivPosition(0, 0, -1), gate.side + frame.rotation / 90)
             val center = city.buildings.filter(CivsRules::isDepot).minByOrNull { manhattan(it.entrance, gate.center) }
@@ -302,19 +353,53 @@ internal object CivsSettlementLayout {
             val bounds = box(corners(operating).map { CivsWorksiteLayouts.point(b, it) })
             return operatingPeers.count { CivsAutonomousGeometry.overlaps(bounds, it, 2) }
         }
+        val preferredOrigin = if (!exterior) null else {
+            val side = when (current.type) { BuildingType.FORESTER -> 3; BuildingType.QUARRY -> 1; else -> 2 }
+            frame.gates.firstOrNull { it.side == side }?.let { frontageOrigin(frame, it) }
+        }
         fun score(b: CivBuilding): Int = when {
-            exterior -> {
-                val side = when (current.type) { BuildingType.FORESTER -> 3; BuildingType.QUARRY -> 1; else -> 2 }
-                frame.gates.firstOrNull { it.side == side }?.let { manhattan(it.center, b.entrance) } ?: nearGate(b)
-            }
+            exterior -> preferredOrigin?.let { manhattan(it, b.entrance) } ?: nearGate(b)
             current.type == BuildingType.GUARD_TOWER -> nearGate(b) * 4
             current.type == BuildingType.WAREHOUSE -> remoteResource?.let { manhattan(it.entrance, b.entrance) }
                 ?: (nearGate(b) + manhattan(city.buildings.first().entrance, b.entrance))
             else -> manhattan(center(frame.court), b.entrance)
         }
+        val park = current.type == BuildingType.DECORATION && CivsParks.isPark(current.schematicId)
+        val farms = if (levelStreets && current.type == BuildingType.FARM) city.buildings.filter { it.type == current.type } else emptyList()
+        // Preserve the preferred gate through terrain sorting. Inside, keep related destinations
+        // close together. Neither preference outweighs more than 24 steps to the nearest depot.
+        val neighbours = neighbourhoods.firstOrNull { current.type in it }?.let { types ->
+            city.buildings.filter { it.id != current.id && it.type in types }
+        }.orEmpty()
+        // Seed the first homes around the square. A long row should turn a corner where another frontage exists.
+        val homes = if (levelStreets && current.type == BuildingType.HOUSE) neighbours.filter { it.type == BuildingType.HOUSE } else emptyList()
+        val hub = if (levelStreets && current.type == BuildingType.HOUSE && homes.size < 4 &&
+            city.buildings.any { it.schematicId == CivsParks.SMALL_PARK }) center(frame.court) else null
+        fun outerBlock(b: CivBuilding) = if (hub != null && manhattan(b.entrance, hub) > 20) 1 else 0
+        fun longRow(b: CivBuilding): Int {
+            if (homes.size < 2) return 0
+            val matched = homes.count { h ->
+                val x = abs(h.entrance.x - b.entrance.x)
+                val z = abs(h.entrance.z - b.entrance.z)
+                h.rotation == b.rotation && if (b.rotation % 180 == 0) x <= 38 && z <= 3 else x <= 3 && z <= 38
+            }
+            return if (matched >= 2) 1 else 0
+        }
+        fun locationCost(b: CivBuilding): Int {
+            if (park) return manhattan(b.entrance, frame.streets[1].from) * 4
+            val distance = when {
+                yards.isNotEmpty() -> if (sharesYard(b)) 0 else 96
+                exterior -> score(b)
+                else -> (neighbours.minOfOrNull { manhattan(it.entrance, b.entrance) } ?: 0) * 2
+            }
+            val row = farms.count { farm -> farm.rotation == b.rotation &&
+                if (b.rotation % 180 == 0) farm.entrance.z == b.entrance.z else farm.entrance.x == b.entrance.x }
+            return (distance + row * 16).coerceAtMost(96)
+        }
         return choices.map { (entry, turns) -> placed(entry, turns) }.distinctBy { it.anchor to it.rotation }.filter { b ->
             val bounds = b.bounds
-            city.contains(bounds.min.x, bounds.min.z) && city.contains(bounds.max.x, bounds.max.z) &&
+            (!park || centralPark(city, b)) &&
+                city.contains(bounds.min.x, bounds.min.z) && city.contains(bounds.max.x, bounds.max.z) &&
                 CivsAutonomousGeometry.approach(b).all { city.contains(it.x, it.z) } &&
                 occupied.none { CivsAutonomousGeometry.overlaps(bounds, it, 2) } &&
                 (bounds.min.x..bounds.max.x).none { x -> (bounds.min.z..bounds.max.z).any { z -> key(x, z) in protected } } &&
@@ -329,11 +414,14 @@ internal object CivsSettlementLayout {
                 // Frontage is preferred by ranking. Infill may extend a short
                 // connected lane when every existing street plot is unavailable.
                 CivsRules.workRouteWithinReach(city, b.entrance)
-        }.sortedWith(compareBy<CivBuilding> { if (exterior || frontages.isEmpty()) 0 else streetDistance(it) ?: 100 }
+        }.sortedWith(compareBy<CivBuilding>(::outerBlock)
+            .thenBy { if (exterior || frontages.isEmpty()) 0 else streetDistance(it) ?: 100 }
             .thenBy(::operatingConflicts).thenBy(::wideBayPenalty).thenBy(::score)
             .thenBy { it.entrance.x }.thenBy { it.entrance.z }.thenBy { it.rotation })
             .asSequence().filter(eligible).take(64).map { CivsAutonomousCandidate(it,
-                !exterior && streetDistance(it) != null, operatingConflicts(it) * 2 + wideBayPenalty(it)) }.toList()
+                !exterior && streetDistance(it) != null, operatingConflicts(it) * 2 + wideBayPenalty(it) +
+                    maxOf(outerBlock(it), longRow(it)),
+                locationCost(it)) }.toList()
     }
 
     /** A generated route may enter the reserved wall only through one of its explicit gates. */

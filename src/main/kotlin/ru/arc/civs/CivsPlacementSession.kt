@@ -8,6 +8,13 @@ import ru.arc.core.whenCompleteSync
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 
+/** Only a new site may adopt its blueprint's suggestion. A saved null also means keep the existing choice. */
+internal fun CivBuilding.placementProduction(city: Settlement?): String? {
+    if (city == null) return null
+    city.building(id)?.let { return it.production }
+    return production?.takeIf { it in CivsProduction.options(city, this) }
+}
+
 internal class CivsPlacementSession(
     private val authority: CivsService,
     private val records: CivsCityRecords,
@@ -238,7 +245,7 @@ internal class CivsPlacementSession(
                     val source = requireNotNull(blueprint)
                     val city = cityId?.let { managedPlacement(player, it, source.building.type) }
                     if (city != null) rejectIf((city.autonomy != null) != autonomous, "stale-city")
-                    val prepared = source.copy(building = source.building.copy(production = city?.building(buildingId)?.production))
+                    val prepared = source.copy(building = source.building.copy(production = source.building.placementProduction(city)))
                     if (city != null) rejectIf(!city.contains(prepared.building.bounds.min.x, prepared.building.bounds.min.z) ||
                         !city.contains(prepared.building.bounds.max.x, prepared.building.bounds.max.z), "outside-city")
                     if (!upgrading) renderer.show(player, prepared.building, prepared.surface)

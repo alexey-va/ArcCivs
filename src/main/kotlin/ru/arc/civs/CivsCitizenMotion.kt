@@ -56,6 +56,18 @@ internal class CivsCitizenMotion(
 
     private fun advanceActors(viewers: List<CitizenViewer>, now: Long, chunks: CitizenRouteChunkReadiness) {
         var separationBudget = 4 // Shared by overlap exits, separation and fresh dynamic-body detours.
+        val pedestrians = if (runtime.entityCollisions || viewers.isEmpty() || runtime.actors.size < 2) null else
+            CitizenPedestrians(runtime.navigationTick).also { frame ->
+                for (actor in runtime.actors.values) {
+                    val npc = actor.npc
+                    if (!npc.isValid || actor.sleeping || npc.isSeated || actor.traversal != null) continue
+                    val at = npc.location
+                    val feet = at.point()
+                    if (citizenHasViewer(actor.worldId, feet, viewers, npc.viewRange.toInt()))
+                        frame.add(actor.workerId, actor.worldId, feet, npc.scale, npc.height,
+                            at.yaw.takeIf { actor.route?.motion?.navigating == true })
+                }
+            }
         val wanderExtensions = ArrayList<() -> Unit>(runtime.wanderHandoffs)
         for (actor in runtime.actors.values.toList().sortedBy {
             when { it.residentYield != null -> 0; it.route?.bodyBlockedSince != null -> 1; else -> 2 }
@@ -157,7 +169,7 @@ internal class CivsCitizenMotion(
             val city = runtime.cityById(actor.cityId) ?: continue
             val walk = route.wanderWalk
             if (walk != null) {
-                if (advanceWander(actor, city, route, walk, now, viewers, runtime.wanderHandoffs > 0)) runtime.wanderHandoffs--
+                if (advanceWander(actor, city, route, walk, now, viewers, pedestrians, runtime.wanderHandoffs > 0)) runtime.wanderHandoffs--
                 else if (wanderExtensions.size < runtime.wanderHandoffs && actor.route === route && walk.continuous && walk.canExtend &&
                     route.motion.failure == null && !route.motion.finished && route.motion.remainingNodes <= 5 && walk.remaining.isEmpty()) {
                     wanderExtensions += {
@@ -295,7 +307,8 @@ internal class CivsCitizenMotion(
             val speed = if (traversal != null) 1.0 else if (actor.attacker != null) 1.1 else if (working)
                 .8 * surfaceSpeed(citizenMotionSurface(before, motion)) else .55
             actor.collisionResident = null
-            val next = motion.move(before, speed, { from, to -> collisions.routeMoveAllowed(actor, from, to) }) { destination ->
+            val walkingSpeed = motion.passingSpeed(pedestrians, actor.workerId, before, speed)
+            val next = motion.move(before, walkingSpeed, { from, to -> collisions.routeMoveAllowed(actor, from, to) }) { destination ->
                 citizenOpenRouteDoors(city, route.allowedBuildings, before, destination, doorBlocked,
                     { worldId, points -> points.forEach { navigation.changed(worldId, it) } }).also { opened ->
                     if (!opened) route.blockedWaypoint = destination.point()
@@ -473,7 +486,7 @@ internal class CivsCitizenMotion(
             audience.canContinueWatchedWalk(actor, route, viewers)
 
     private fun advanceWander(actor: CitizenActor, city: Settlement, route: CitizenRoute, walk: CitizenWanderWalk,
-                              now: Long, viewers: List<CitizenViewer>, canContinue: Boolean): Boolean {
+                              now: Long, viewers: List<CitizenViewer>, pedestrians: CitizenPedestrians?, canContinue: Boolean): Boolean {
         val npc = actor.npc
         val motion = route.motion
         if (actor.plan.token != walk.token || npc.world.uid != city.worldId || city.pendingDeletion != null ||
@@ -501,7 +514,8 @@ internal class CivsCitizenMotion(
         if (!waited) {
             val before = npc.location
             actor.collisionResident = null
-            val next = motion.move(before, .55, { from, to -> collisions.routeMoveAllowed(actor, from, to) }) { true }
+            val speed = motion.passingSpeed(pedestrians, actor.workerId, before, .55)
+            val next = motion.move(before, speed, { from, to -> collisions.routeMoveAllowed(actor, from, to) }) { true }
             val from = before.point()
             val actual = next?.let { applyMove(npc, motion, before, it) } ?: from
             val moved = actual.distanceSquared(from)
@@ -546,7 +560,7 @@ internal class CivsCitizenMotion(
         } else if (waited) {
             // The new edge can touch different chunks from the completed route.
             val nextRoute = requireNotNull(actor.route)
-            if (canAdvance(actor, nextRoute, viewers)) advanceWander(actor, city, nextRoute, walk, now, viewers, canContinue = false)
+            if (canAdvance(actor, nextRoute, viewers)) advanceWander(actor, city, nextRoute, walk, now, viewers, pedestrians, canContinue = false)
         }
         return true
     }

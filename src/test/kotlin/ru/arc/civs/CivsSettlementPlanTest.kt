@@ -115,6 +115,25 @@ class CivsSettlementPlanTest : FunSpec({
         plan.plots.count { it.building.type == BuildingType.QUARRY } shouldBe 2
         plan.plots.count { it.building.type == BuildingType.FARM } shouldBe 3
         plan.plots.count { it.building.type == BuildingType.WAREHOUSE } shouldBe 2
+        // Equal-distance exterior sites used to collapse onto the far west after terrain ranking.
+        fun firstEntry(type: BuildingType) = plan.plots.first { it.building.type == type }.building.entrance
+        (firstEntry(BuildingType.FORESTER).x < -plan.halfWidth) shouldBe true
+        (firstEntry(BuildingType.QUARRY).x > plan.halfWidth) shouldBe true
+        (firstEntry(BuildingType.FARM).z > plan.halfWidth) shouldBe true
+        // A gate four columns off the residential street used to add a parallel 55-step lane.
+        // Leave room for the last house spur beside the mandatory straight gate approach.
+        val streets = plan.routes.values.flatten().toSet()
+        fun eastEdge(x: Int, z: Int) = CivPosition(x, 65, z) in streets && CivPosition(x + 1, 65, z) in streets
+        val parallelSteps = (0 until 65).count { eastEdge(it, 37) && eastEdge(it, 33) }
+        (parallelSteps <= 10) shouldBe true
+        val quarry = plan.plots.first { it.building.type == BuildingType.QUARRY }.building
+        val approach = plan.routes.getValue(quarry.id.toString())
+        approach.last() shouldBe quarry.entrance
+        (approach.count { it.z == 37 && it.x in 1..57 } >= 50) shouldBe true
+        System.getenv("CIVS_LAYOUT_PREVIEW_OUT")?.let { directory ->
+            val output = Files.createDirectories(Path.of(directory))
+            Files.writeString(output.resolve("full.json"), Gson().toJson(mapOf("plan" to plan)))
+        }
         plan.plots.takeLast(16).all { it.building.type == BuildingType.HOUSE } shouldBe true
         plan.halfWidth shouldBe 74
         plan.plots.map { it.building.type }.toSet() shouldBe CivsAutonomy.profile.toSet()

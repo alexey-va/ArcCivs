@@ -11,12 +11,12 @@ The builder constructs the board normally. The map appears after its building re
 - Filled footprints are existing ACTIVE buildings.
 - Amber contours show marked sites, construction and queued upgrades. An upgrade retains its existing body underneath the outline.
 - Purple outlines show unbuilt plots, roads, gates and walls from the persisted autonomous settlement plan.
-- Roads combine validated retained approaches and adopted future routes without filling gaps between separate paths.
-- The village name, north marker and two compact left-aligned legend columns provide orientation.
+- Streets follow retained public approaches and adopted routes. The map uses their centre lines. Short parallel returns at an entrance can share a street symbol. The stored route, its grade and the physical blocks stay intact.
+- Numbers on the map refer to the index on the right. A north arrow shows orientation. The left notices summarise residents, jobs and construction, including a requested material when available.
 
-`CivAutonomy.plan` is the same spatial source used by runtime construction. It reserves the complete 16-building profile with stable IDs, maximum upgrade/work-field envelopes and exact graded routes. Canonical placement and Terraform rules check the captured terrain; a dry adaptive perimeter follows the available land and places gates on preserved exterior-road crossings. Existing paid buildings, approaches and infrastructure remain pinned. Only a successful complete plan is adopted and drawn. A failed attempt backs off while ordinary development continues; no partial candidate is presented as a full future village.
+`CivAutonomy.plan` is the same spatial source used by runtime construction. It reserves stable IDs, maximum upgrade and field envelopes and exact graded routes as the town grows to 34 ordinary buildings. A new plan may also reserve a garden near the hall if it leaves room for required sites and gates. Canonical placement and terrain rules check the captured surface. The perimeter follows the available land and places gates on preserved road crossings. Paid buildings, approaches and infrastructure remain pinned. The map shows only adopted plans.
 
-Planning creates no SITE, payment, stock, capacity or native block. Research, resources and normal construction priority determine when a reserved plot becomes an order. SITE activation retains its adopted envelope/route and refreshes native before-images. Native protection and support checks still own each physical order. Personal settlements show their existing sites and accepted construction. Residents, stock and counters do not themselves rebuild the map.
+Planning creates no SITE, payment, stock, capacity or native block. Research, resources and normal construction priority determine when a reserved plot becomes an order. SITE activation retains its adopted envelope and route and refreshes native before-images. Native protection and support checks still own each physical order. Personal settlements show their existing sites and accepted construction. Changes to notices reuse the captured map without loading construction plans again.
 
 New roads start as narrow paved footpaths along their exact graded centreline. Ordinary approach earthworks retain the wider walkable corridor, while existing accepted roads and gates keep their complete geometry. No later widening job is added by this change.
 
@@ -24,7 +24,7 @@ All map layout and packet preparation use detached data. Rendering uses the exis
 
 ## Price and storage
 
-The board uses one of the existing 16 ordinary building slots and adds no job, housing, production or abstract warehouse capacity. New autonomous construction remains 12 WOOD plus 8 STONE. Physical construction pays exact authored materials: v3 has 30 spruce logs, 6 stone bricks, 36 sandstone blocks, 22 stairs and 11 slabs. V1/V2 bodies had 60 solid blocks; v3 has 105. Existing autonomous appearance maintenance uses the agreed zero-stock refit contract, with no item drops, credits or bonus inventory. The centred V1 refit writes 97 new solid states and retains 8 sandstone cells; V2 refit writes 85 and retains 20 solid cells. The 27-slot control barrel and its contents remain in place. The [.94 balance assessment](workflow-094-assessment.json) records the distinct resource and inventory units.
+The board occupies one ordinary building slot and adds no job, housing, production or abstract warehouse capacity. New autonomous construction remains 12 WOOD plus 8 STONE. Physical construction pays exact authored materials. V3 has 30 spruce logs, 6 stone bricks, 36 sandstone blocks, 22 stairs and 11 slabs. V1/V2 bodies had 60 solid blocks and v3 has 105. Existing autonomous appearance maintenance uses the agreed zero-stock refit contract, with no item drops, credits or bonus inventory. The centred V1 refit writes 97 new solid states and retains 8 sandstone cells. V2 refit writes 85 and retains 20 solid cells. The 27-slot control barrel and its contents remain in place. The [.94 balance assessment](workflow-094-assessment.json) records the distinct resource and inventory units.
 
 ## Operations and recovery
 

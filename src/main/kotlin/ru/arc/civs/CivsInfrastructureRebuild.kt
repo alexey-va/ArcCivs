@@ -172,6 +172,14 @@ internal object CivsInfrastructureRebuild {
         }
     }
 
+    private fun stairs(material: String, facing: String, half: String = "bottom") =
+        "minecraft:${material}_stairs[facing=$facing,half=$half,shape=straight,waterlogged=false]"
+
+    private fun facing(alongX: Boolean, positive: Boolean) = when {
+        alongX -> if (positive) "east" else "west"
+        else -> if (positive) "south" else "north"
+    }
+
     fun wallColumn(style: String, stage: Int, x: Int, ground: Int, z: Int, alongX: Boolean,
         middle: Int, top: Int, outerEdge: Boolean = if (alongX) z != middle else x != middle,
         join: Boolean = false): List<CivSettlementBlock> {
@@ -179,9 +187,11 @@ internal object CivsInfrastructureRebuild {
         val across = if (alongX) z else x
         val barrier = across == middle || join
         val axis = if (alongX) x else z
-        val post = Math.floorMod(axis, 4) == 0
+        val bay = Math.floorMod(axis, 4)
+        val post = bay == 0
         val stone = if (style == "nordic") "minecraft:cobblestone" else "minecraft:stone_bricks"
         val walk = if (top >= 9) 7 else 3
+        val shoulder = outerEdge && !barrier && top < 9
         return (0..top).map { dy ->
             val block = when {
                 // A missing seam in an already-paid legacy wall keeps that wall's authored profile.
@@ -193,14 +203,26 @@ internal object CivsInfrastructureRebuild {
                 stage == 0 -> "minecraft:air"
                 dy == 0 -> "minecraft:cobblestone"
                 stage == 1 && barrier && dy <= 2 -> "minecraft:${wood}_${if (post) "log[axis=y]" else "planks"}"
-                stage == 1 && barrier && dy == 3 ->
-                    if (post) "minecraft:${wood}_log[axis=y]" else "minecraft:${wood}_slab[type=bottom,waterlogged=false]"
+                stage == 1 && barrier && dy == 3 -> when (bay) {
+                    0 -> "minecraft:${wood}_log[axis=y]"
+                    2 -> "minecraft:${wood}_slab[type=bottom,waterlogged=false]"
+                    else -> stairs(wood, facing(alongX, bay == 3))
+                }
+                // Reuse the buttress feet and posts when the low wall gains its battlements.
+                shoulder && (stage == 3 || stage == 2 && post) && dy == 1 -> "minecraft:cobblestone"
+                stage >= 2 && shoulder && post && dy == 2 -> "minecraft:${wood}_log[axis=y]"
                 stage == 2 && dy <= 2 && (barrier || post) -> stone
                 stage == 2 && barrier && dy == 3 -> "minecraft:${wood}_log[axis=${if (alongX) "x" else "z"}]"
+                stage == 2 && shoulder && post && dy == 3 -> stairs(wood, facing(!alongX, across < middle))
                 stage == 2 && barrier && dy == 4 -> "minecraft:${wood}_slab[type=bottom,waterlogged=false]"
+                // Keep both barrier cubes and the high wall walk solid. The relief lives on the two faces.
+                stage == 3 && shoulder && post && dy == walk -> "minecraft:${wood}_log[axis=${if (alongX) "z" else "x"}]"
+                stage == 3 && shoulder && dy == walk ->
+                    stairs(if (style == "nordic") "cobblestone" else "stone_brick", facing(!alongX, across < middle), "top")
                 stage == 3 && dy <= walk -> stone
-                stage == 3 && dy == walk + 1 && outerEdge && Math.floorMod(axis, 3) != 1 -> stone
-                stage == 3 && dy == walk + 1 && across == middle && top < 9 && Math.floorMod(axis, 3) == 0 -> stone
+                stage == 3 && dy == walk + 1 && outerEdge && top >= 9 && Math.floorMod(axis, 3) != 1 ->
+                    if (Math.floorMod(axis, 6) < 3) stone else "minecraft:cobblestone"
+                stage == 3 && dy == walk + 1 && outerEdge && top < 9 && bay < 2 -> stone
                 else -> "minecraft:air"
             }
             CivSettlementBlock(CivPosition(x, ground + dy, z), block)
@@ -244,17 +266,40 @@ internal object CivsInfrastructureRebuild {
         val fortified = stage == 3 && box.max.y >= ground + 9
         requireGate(depth <= 5 || fortified)
         val roofDepth = if (fortified || depth == 3) 0 until depth else 1 until depth - 1
+        val beamLog = "minecraft:${wood}_log[axis=${if (alongX) "x" else "z"}]"
         for (across in 0 until width) for (d in roofDepth) {
-            cells[at(across, beam, d)] = if (stage == 3) stone else "minecraft:${wood}_log[axis=${if (alongX) "x" else "z"}]"
+            cells[at(across, beam, d)] = if (stage == 3) stone else beamLog
             if (fortified) {
                 for (y in beam + 1..ground + 7) cells[at(across, y, d)] = stone
                 cells[at(across, ground + 8, d)] = if (d in setOf(roofDepth.first, roofDepth.last) &&
                     Math.floorMod(across, 3) != 1) stone else "minecraft:air"
             } else {
-                val facing = if (alongX) { if (d == roofDepth.first) "south" else "north" }
-                    else { if (d == roofDepth.first) "east" else "west" }
-                cells[at(across, beam + 1, d)] = if (d == depth / 2) "minecraft:${wood}_slab[type=top,waterlogged=false]"
-                    else "minecraft:${wood}_stairs[facing=$facing,half=bottom,shape=straight,waterlogged=false]"
+                cells[at(across, beam + 1, d)] = when {
+                    d != depth / 2 -> stairs(wood, facing(!alongX, d == roofDepth.first))
+                    depth >= 5 -> "minecraft:${wood}_planks"
+                    else -> "minecraft:${wood}_slab[type=top,waterlogged=false]"
+                }
+            }
+        }
+        // The arch is entirely above the three clear blocks, including the uphill end of a ramp.
+        // Only the two public faces receive eaves. Compact legacy gates keep their original depth.
+        if (width >= 5 && depth >= 5) for (d in listOf(0, depth - 1)) {
+            val low = (width - 3) / 2
+            val high = low + 2
+            val inner = if (d == 0) 1 else depth - 2
+            for (a in low - 1..high + 1) {
+                val jamb = a < low || a > high
+                if (!fortified && stage >= 2) {
+                    cells[at(a, beam + 1, d)] = stairs(wood, facing(!alongX, d == 0))
+                    cells[at(a, beam + 1, inner)] = beamLog
+                }
+                cells[at(a, beam, d)] = when {
+                    jamb && stage == 3 -> "minecraft:lantern[hanging=true,waterlogged=false]"
+                    jamb -> "minecraft:${wood}_log[axis=${if (alongX) "z" else "x"}]"
+                    a == low || a == high -> stairs(wood, facing(alongX, a == high), "top")
+                    else -> "minecraft:${wood}_slab[type=top,waterlogged=false]"
+                }
+                if (stage == 3 && jamb) cells[at(a, beam - 1, inner)] = "minecraft:${wood}_log[axis=y]"
             }
         }
         val transit = full.filterNot { (it.x to it.z) in posts }

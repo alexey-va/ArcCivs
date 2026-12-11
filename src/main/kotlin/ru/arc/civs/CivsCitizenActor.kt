@@ -135,6 +135,8 @@ internal class CitizenActor(val cityId: UUID, val workerId: UUID, val worldId: U
     val shelterHomeSearch = mutableMapOf<UUID, Int>()
     val nightHomeProgress = CitizenNightHomeProgress()
     var nextPlayAt = 0L
+    var streetScene: CitizenStreetScene? = null
+    var nextStreetTick: Int? = null
     var supplyPickup: CitizenSupplyPickup? = null
     var outputReturn: UUID? = null
     var outputFullPause: CitizenOutputFullPause? = null

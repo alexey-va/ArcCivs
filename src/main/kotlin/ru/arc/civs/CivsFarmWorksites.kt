@@ -97,7 +97,7 @@ internal class CivsFarmWorksites(context: CivsWorksiteContext, approaches: CivsW
                     context.read(city, building, world, it)?.type == Material.WATER }, "stale-worksite")
             } else irrigation.forEach { point ->
                 val water = context.read(city, building, world, point) ?: throw CivsRejection("protected-area")
-                requireCivs(water.type == Material.WATER, "stale-worksite")
+                requireCivs(CivsFarmWorksite.irrigated(building, water), "stale-worksite")
             }
         }
     }

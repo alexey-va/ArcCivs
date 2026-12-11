@@ -105,6 +105,20 @@ class CivsInfrastructureTest : FunSpec({
         }
     }
 
+    test("generated Sponge captures encode palettes beyond index 127 as VarInts and preserve the entrance offset") {
+        val cells = (0 until 130).associate { CivPosition(it, 0, 0) to "minecraft:block_${it.toString().padStart(3, '0')}" }
+        val bytes = civsGeneratedSchematic(CivBox(CivPosition(0, 0, 0), CivPosition(129, 0, 0)), CivPosition(65, 0, 1), cells, 4671)
+        val root = DataInputStream(GZIPInputStream(ByteArrayInputStream(bytes))).use { input ->
+            input.readUnsignedByte() shouldBe 10
+            input.readUTF() shouldBe ""
+            readInfrastructureNbt(input, 10) as Map<*, *>
+        }
+        val schematic = root["Schematic"] as Map<*, *>
+        (schematic["Offset"] as IntArray).toList() shouldBe listOf(-65, 0, -1)
+        val data = (schematic["Blocks"] as Map<*, *>)["Data"] as ByteArray
+        data.takeLast(7).map { it.toInt() and 255 } shouldBe listOf(127, 128, 1, 129, 1, 130, 1)
+    }
+
     test("generated Sponge capture preserves negative coordinates stepped floors and barrier gaps") {
         val low = CivPosition(-17, 63, -9)
         val high = CivPosition(-16, 66, -9)

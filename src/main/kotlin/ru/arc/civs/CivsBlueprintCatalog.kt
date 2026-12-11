@@ -6,18 +6,26 @@ import com.google.gson.JsonElement
 import java.nio.file.Files
 import java.nio.file.Path
 
+/** A manual workshop uses the ordinary profession, unlocks and material costs of its building type. */
+enum class CivWorkshopVariant(val type: BuildingType, val output: String, val research: CivResearchId?) {
+    GLASSBLOWER(BuildingType.STONEMASON, "GLASS_PANE", CivResearchId.GLASSWORK),
+    MECHANIC(BuildingType.BLACKSMITH, "LANTERN", CivResearchId.METALLURGY),
+    STONESMELTERY(BuildingType.SMELTERY, "STONE", null),
+}
+
 /** Small, immutable placement choices. Private source voxels never enter the public plugin. */
 data class CivBlueprintChoice(val id: String, val style: String, val type: BuildingType,
-    val label: String, val maxLevel: Int, val size: List<Int> = emptyList(), val category: String = "buildings")
+    val label: String, val maxLevel: Int, val size: List<Int> = emptyList(), val category: String = "buildings",
+    val workshop: CivWorkshopVariant? = null)
 
 internal data class CivBlueprintCatalogEntry(
     val id: String, val sourceId: String, val style: String, val family: String, val revision: String,
     val type: BuildingType, val level: Int, val maxLevel: Int, val hash: String,
     val size: List<Int>, val origin: List<Int>, val control: List<Int>, val worksite: JsonObject?,
-    val dining: List<CivPosition>,
+    val dining: List<CivPosition>, val libraryId: String = id, val workshop: CivWorkshopVariant? = null,
 ) {
     val familyKey get() = Triple(style, family, revision)
-    fun choice() = CivBlueprintChoice(id, style, type, family.substringAfterLast('/'), maxLevel, size, decorationCategory(family))
+    fun choice() = CivBlueprintChoice(id, style, type, family.substringAfterLast('/'), maxLevel, size, decorationCategory(family), workshop)
 
     private fun decorationCategory(path: String): String = when {
         listOf("fountain", "well", "pond", "waterfall").any(path::contains) -> "water"
@@ -39,7 +47,8 @@ internal class CivBlueprintCatalog private constructor(
     private val current: List<CivBlueprintCatalogEntry>,
     private val retained: List<CivBlueprintCatalogEntry>,
 ) {
-    private val byId = (retained + current).associateBy { it.id }
+    private val manual = current + current.mapNotNull(::workshop)
+    private val byId = (retained + retained.mapNotNull(::workshop) + manual).associateBy { it.id }
     private val levels = byId.values.groupBy { it.familyKey }
     // Built with this immutable catalog on its existing loader, before publication to gameplay.
     // Accepted revisions stay in byId/levels; only current level-one families enter new-site choices.
@@ -60,20 +69,35 @@ internal class CivBlueprintCatalog private constructor(
     val worksiteLayouts = byId.values.mapNotNull { entry -> entry.worksite?.let { entry.id to it.deepCopy() } }.toMap()
 
     fun entry(id: String): CivBlueprintCatalogEntry? = byId[id]
-    fun choices(type: BuildingType, style: String? = null): List<CivBlueprintChoice> = current.asSequence()
+    private fun variants(entries: List<CivBlueprintCatalogEntry>, type: BuildingType, style: String?) = entries.asSequence()
         .filter { it.type == type && it.level == 1 && (style == null || it.style == style) }
-        .sortedWith(compareBy<CivBlueprintCatalogEntry> { it.family }.thenBy { it.id }).map { it.choice() }.toList()
+        .sortedWith(compareBy<CivBlueprintCatalogEntry> { it.workshop != null }.thenBy { it.family }.thenBy { it.id })
 
-    fun styles(type: BuildingType? = null): List<String> = current.asSequence()
+    fun choices(type: BuildingType, style: String? = null): List<CivBlueprintChoice> =
+        variants(manual, type, style).map { it.choice() }.toList()
+
+    fun styles(type: BuildingType? = null): List<String> = manual.asSequence()
         .filter { it.level == 1 && (type == null || it.type == type) }.map { it.style }.distinct().sorted().toList()
 
-    fun smallDecorations(style: String): List<CivBlueprintChoice> = current.asSequence()
-        .filter { it.type == BuildingType.DECORATION && it.style == style && it.family.startsWith("decorations/") &&
+    val parks = current.filter { it.type == BuildingType.DECORATION && it.level == 1 && CivsParks.isPark(it.id) }
+        .sortedBy { it.id }.map { it.choice() }
+
+    // Computed with the catalogue, never by scanning thousands of entries on a development pulse.
+    private val scenery = current.asSequence()
+        .filter { it.type == BuildingType.DECORATION && it.level == 1 && it.family.startsWith("decorations/") &&
             it.size[0] <= 15 && it.size[2] <= 15 && it.size[1] <= 12 }
-        .sortedBy { it.id }.take(32).map { it.choice() }.toList()
+        .map { it.choice() }.sortedBy { it.id }.toList().let { all ->
+            val compact = all.filter { it.id == CivsParks.SMALL_PARK || it.id == CivsParks.BENCH }
+                .sortedBy { it.id == CivsParks.BENCH }
+            val local = all.groupBy { it.style }
+            current.mapTo(mutableSetOf()) { it.style }.associateWith { style ->
+                CivsParks.choices(local[style].orEmpty(), compact)
+            }
+        }
+    fun smallDecorations(style: String): List<CivBlueprintChoice> = scenery[style].orEmpty()
 
     fun default(style: String, type: BuildingType, level: Int): CivBlueprintCatalogEntry? {
-        val first = choices(type, style).firstOrNull { it.maxLevel >= level } ?: return null
+        val first = variants(current, type, style).firstOrNull { it.maxLevel >= level } ?: return null
         return upgrade(first.id, level)
     }
 
@@ -103,6 +127,55 @@ internal class CivBlueprintCatalog private constructor(
             "one-control", "storage-provenance", "fluid-boundary", "full-cell-readback")
         private val warehouseRackAnnexes = setOf("craftsmanship/masonry/leftwarehouse", "craftsmanship/masonry/rightwarehouse")
 
+        // Only reviewed level-one cuts with a payable bill, reachable workstation and control-barrel route.
+        // A new conversion needs its own review. The manifest still pins the full file digest for each load.
+        private val workshopRevisions = mapOf(
+            CivWorkshopVariant.GLASSBLOWER to setOf(
+                "407cb8c5fd185b98b0fb", "6666cb77acef34b1e23c", "048dec06e8c710daaf66", "405a8a380330e52badcc",
+                "a42d673d202e60756589", "2ced60348879a8eda7ee", "533e350e04f3eb95eaae", "c92c4972ba2195caf0a8",
+                "9b7cd67f5c687a2bc48a", "b1981f80c63bfbf2e5f9", "7fec283303ec0d5fc21f", "ab49d63f7b76d97d0fb2",
+                "925242ce433ac697480c", "03b0ffaec9d151e6e29b", "bb1498d71b5d2e9d7bbd", "653ff39e08bf6dc67a28",
+                "7940de332a54d640f768", "5c5ab75c8521a7589c99", "c6165d563e7c70770b20", "aa759a1d7fa868fc9794",
+                "1665e77c702629029d41", "5be504198d2bf8e1dab1", "4bdddb9dfda076b8565d", "bea668792f3a187439da",
+                "f8a607003ea8801e2824", "ba0a8051c024d7dc9b57", "ed14d9aa2f1354f11ace", "e7497002b43afbc640e9",
+                "26cbdfd78a4317adebc8", "b25d74c9eb36a6e982b1", "939dc286754767efc629", "9fe20a1f12dc36245205",
+            ),
+            CivWorkshopVariant.MECHANIC to setOf(
+                "147609e77b37ced72599", "e310b3bf088e40916338", "f7d7bd41ac0bce61e96d", "e375fc3a24c803168acf",
+                "cf9aaffec69afe933e4f", "4de9e7d524cdf9c757ad", "bf2f31eb93cc87e9b8b9", "484e0ef8693485af8c2b",
+                "f2aa07d884001501b130", "82d90c8b543d5708b2be", "cb45b26d2a0c91564244", "b5667c6252548d64d3ac",
+                "deb6832823ab25bd8859", "dca3ce1d0937818c96e9", "11ca067fbd9eb4160e83", "9dc64711cad423b4c231",
+                "970fbd06cdd59edd2340", "2cbabf3830d556a021f3", "48d81e6b3adfc8728183", "4a1b3f5d1fd2eef2aa16",
+                "9f1b9419943b2becf230", "107f3865c489c9a8edfc", "698025a68549632b8ec3",
+            ),
+            CivWorkshopVariant.STONESMELTERY to setOf(
+                "20f100b137d137dce7a9", "1cac40870e5a1bd8020f", "a3ae7934b403c4ffcb07", "937c2dfb80fb68898008",
+                "4514d93bbf37e12f9c64", "de2b81681b2716d67722", "5ff34dbcc7af188a92ff", "f231727d710ced9896e0",
+                "57d6cd901c4f10a4429c", "d4e7f31c195fd20aed41", "9867ed5376903e0898fd", "d8dc754929d51eb483fb",
+                "544210a16a4504a67297", "5b5a87c92893ebdf261d", "17a1fd501064397a7291", "81f4dcf9295cd69b53ba",
+                "ee14009168648e8faedd", "e26de6c1bc1d0b3ab0e1", "d52fe9cc316a69ba21fb", "d96fa1cde86f7b3c662a",
+                "19eef401a17ffc64c33f", "53dc30964232f9a02e81", "9a5e8feb5c7e47fc78a0", "9d59452224183b239b21",
+                "d5a424262cdd51093221", "7c8dba18542466fad018", "e3515facbe9cea503330", "7d70d02c5d2a54171d20",
+                "a82dc2099e0b694c71a8",
+            ),
+        )
+
+        private fun workshop(source: CivBlueprintCatalogEntry): CivBlueprintCatalogEntry? {
+            if (source.type != BuildingType.DECORATION || source.level != 1 || source.maxLevel != 1) return null
+            val variant = workshopRevisions.entries.firstOrNull { source.revision in it.value }?.key ?: return null
+            if (!source.family.endsWith("/${variant.name.lowercase()}1") || !source.sourceId.endsWith("/${source.family}")) return null
+            val site = source.worksite?.deepCopy() ?: return null
+            if (site["family"]?.asString != source.family || site["maxSupportedLevel"]?.asInt != 1 ||
+                site.getAsJsonObject("upgradeSchematics")?.get("1")?.asString != source.id) return null
+            // The extra segment cannot be a physical v2 ID. Preserve the original decoration and source bytes.
+            val prefix = "civs/v2/${source.style}/"
+            val alias = prefix + "workshop/" + source.id.removePrefix(prefix)
+            site.addProperty("schematicId", alias)
+            site.addProperty("type", variant.type.name)
+            site.getAsJsonObject("upgradeSchematics").addProperty("1", alias)
+            return source.copy(id = alias, type = variant.type, worksite = site, workshop = variant)
+        }
+
         fun load(root: Path): CivBlueprintCatalog {
             val file = root.resolve("civs/v2/catalog.json")
             if (!Files.exists(file)) return EMPTY
@@ -110,7 +183,7 @@ internal class CivBlueprintCatalog private constructor(
             val document = Files.newBufferedReader(file).use { JsonParser.parseReader(it).asJsonObject }
             return parse(document).also { catalog ->
                 catalog.byId.values.forEach { entry ->
-                    val path = root.resolve(entry.id + ".schem").normalize()
+                    val path = root.resolve(entry.libraryId + ".schem").normalize()
                     require(path.startsWith(root.normalize()) && Files.isRegularFile(path)) { "Missing curated blueprint: ${entry.id}" }
                 }
             }

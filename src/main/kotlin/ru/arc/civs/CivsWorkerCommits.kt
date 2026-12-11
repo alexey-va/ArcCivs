@@ -154,8 +154,7 @@ internal class CivsWorkerCommits(
                 rejectIf(constructionId != null, "stale-delivery")
                 // Automatic carpentry must carry its immutable accepted batch through the actor callback.
                 rejectIf(building.type == BuildingType.SAWMILL || authority.craftPlan(city, city.workers.first { it.id == workerId }) != null, "stale-delivery")
-                if (building.type in setOf(BuildingType.SMELTERY, BuildingType.CRUSHER) ||
-                    building.type == BuildingType.BLACKSMITH && CivsProduction.material(building) in setOf("BUCKET", "SHEARS")) {
+                if (CivsIndustry.selectedRecipe(building) != null) {
                     val worker = city.workers.firstOrNull { it.id == workerId } ?: throw CivsRejection("worker-not-found")
                     val plan = citizenPlan(city, worker) ?: throw CivsRejection("stale-delivery")
                     rejectIf(plan.token.completedCycles != cycle || plan.token.nextDeliveryAt != nextAt, "stale-delivery")

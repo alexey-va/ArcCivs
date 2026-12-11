@@ -60,9 +60,19 @@ internal fun citizenDiningSeat(world: World, building: CivBuilding, point: CivPo
         val candidate = if (world.getBlockAt(tableX, point.y, tableZ).collisionShape.boundingBoxes.any { it.maxY >= .9 })
             CivPosition(tableX, point.y, tableZ) else CivPosition(tableX, point.y + 1, tableZ)
         val native = world.getBlockAt(candidate.x, candidate.y, candidate.z)
-        if (native.collisionShape.boundingBoxes.isEmpty() || authoredTable != null &&
-            (CivsWorksiteLayouts.point(building, authoredTable.local) != candidate ||
-                CivsTavernFurniture.state(building, authoredTable) != native.blockData.asString)) return@none false
+        if (native.collisionShape.boundingBoxes.isEmpty()) return@none false
+        if (authoredTable != null) {
+            val base = CivsWorksiteLayouts.point(building, authoredTable.local)
+            val wool = CivsTavernFurniture.raisedWool(authoredTable.state)
+            if (wool == null) {
+                if (base != candidate || CivsTavernFurniture.state(building, authoredTable) != native.blockData.asString) return@none false
+            } else {
+                // Older captures keep the wool above the registered cell. Accept only the two exact arrangements.
+                if (base != CivPosition(tableX, point.y, tableZ) || native.blockData.asString != wool ||
+                    world.getBlockAt(tableX, if (candidate == base) point.y + 1 else point.y, tableZ).blockData.asString != authoredTable.state)
+                    return@none false
+            }
+        }
         table = candidate
         true
     }) return null
@@ -112,6 +122,7 @@ internal fun citizenDiningSeat(world: World, building: CivBuilding, point: CivPo
         .filter { it != stair.facing }.sortedBy { if (it == front) 1 else 0 }
     for (side in sides) for (dy in listOf(0, 1, -1)) {
         val approach = CivPosition(point.x + side.modX, point.y + dy, point.z + side.modZ)
+        if (approach.x == tablePoint.x && approach.z == tablePoint.z) continue
         val at = Location(world, approach.x + .5, approach.y.toDouble(), approach.z + .5)
         if (!building.bounds.contains(approach.x, approach.y, approach.z) || !citizenStandable(world, approach)) continue
         // The integer route target may carry a thin carpet. Arrival records the actual

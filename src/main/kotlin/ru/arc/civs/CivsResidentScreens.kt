@@ -62,6 +62,7 @@ internal fun CivsUi.showWorker(player: Player, workerId: UUID, error: Component?
     val toolKind = requestTool(request)
     present(player, "civs.worker", "workers.detail-title", listOfNotNull(
         body(tint(text.literal(worker.name), PEOPLE)),
+        if (personal) host.residentGreeting(city.id, workerId, player.uniqueId)?.let { tableNote(tint(tr(player, it), PEOPLE)) } else null,
         PaperDialogBody(text.residentVitals(player, CivsResidents.health(worker), CivsResidents.maxHealth(worker),
             CivsResidents.hunger(worker)), 320),
         presentation.facts(listOfNotNull(
@@ -81,7 +82,7 @@ internal fun CivsUi.showWorker(player: Player, workerId: UUID, error: Component?
         ), DialogTables.PanelSkin.PLUM),
         residentNeeds(player, needs),
         request?.let { body(tint(if (toolKind != null) tr(player, "workers.tool-request-$toolKind")
-            else tr(player, "buildings.request", "item" to materialName(player, it.material.name), "amount" to it.amount), STOCK)) },
+            else tr(player, "workers.village.request", "item" to materialName(player, it.material.name), "amount" to it.amount), STOCK)) },
         worker.cargo?.let { cargo -> body(tr(player, "logistics.cargo", "item" to
             (cargo.stockResource?.let { text.resource(player, it) } ?: materialName(player, cargo.material)),
             "amount" to cargo.amount, "target" to (CivsLogistics.destination(city, cargo)?.let {

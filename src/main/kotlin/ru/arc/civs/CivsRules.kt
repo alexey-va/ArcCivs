@@ -691,8 +691,8 @@ object CivsRules {
             mineProgress = progress, minePlans = plans, stock = stock, forestryJobs = forestryJobs, forestrySeeded = forestrySeeded))
     }
 
-    internal fun finishAutonomousVisual(city: Settlement, work: CivWorldWork): Settlement {
-        CivsAutonomousWorksites.validate(city, work)
+    internal fun finishAutonomousVisual(city: Settlement, work: CivWorldWork, sealedReceipt: Boolean = false): Settlement {
+        CivsAutonomousWorksites.validate(city, work, sealedReceipt)
         val building = city.building(work.buildingId) ?: reject("building-not-found")
         val (progress, plans) = miningProgressAfter(city, building, work)
         return validate(city.copy(mineProgress = progress, minePlans = plans, revision = add(city.revision, 1)))

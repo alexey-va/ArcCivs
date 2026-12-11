@@ -163,6 +163,14 @@ internal class CivsAutonomousPlacement(
                     ?: blueprints.autonomousSource(city.style, type)
                 planTemplate(city, type, entry)
             }
+            // Optional public space uses the same verified template as manual placement. A missing
+            // park must never prevent a new settlement or change a previously adopted layout.
+            val park = if (seed == null &&
+                surveyCity.buildings.none { CivsParks.isPark(it.schematicId) } &&
+                surveyCity.autonomy?.plan?.plots.orEmpty().none { CivsParks.isPark(it.building.schematicId) } &&
+                blueprints.parks().any { it.id == CivsParks.SMALL_PARK })
+                planTemplate(city, BuildingType.DECORATION, CivsParks.SMALL_PARK).exceptionally { null }
+            else CompletableFuture.completedFuture(null)
             val frame = CivsSettlementLayout.frame(surveyCity)
             val fortification: CompletableFuture<CivFortificationTemplate?> = if (frame.halfWidth > 56 && surveyCity.autonomy?.plan == null &&
                 surveyCity.buildings.none { it.type.isInfrastructure }) blueprints.fortification(city.style)
@@ -170,9 +178,10 @@ internal class CivsAutonomousPlacement(
             val waterColumns = civsAutonomousWaterColumns(frame, oldPlan?.gates.orEmpty())
             val inputs = loadAccess(city).thenCombine(world.autonomousHeightField(city, hall, hall, waterColumns)) { access, surface -> access to surface }
                 .thenCombine(fortification) { input, template -> Triple(input.first, input.second, template) }
-            CompletableFuture.allOf(*templates.values.toTypedArray()).thenCombineAsync(inputs, { _, input ->
+            CompletableFuture.allOf(*templates.values.toTypedArray(), park).thenCombineAsync(inputs, { _, input ->
                 if (result.isDone || closed) throw CivsRejection("world-closed")
-                val loaded = templates.mapValues { it.value.join() }
+                val loaded = templates.mapValuesTo(linkedMapOf()) { it.value.join() }
+                park.join()?.let { loaded[BuildingType.DECORATION] = it }
                 val retained = input.first.withSurveyedHallApron(city, input.second)
                 val envelope = seed?.let { candidate ->
                     CivsAutonomousGeometry.union(CivsAutonomousGeometry.futureBounds(city, candidate),
@@ -699,7 +708,7 @@ internal class CivsAutonomousPlacement(
 
         private fun grade(choices: List<CivsAutonomousCandidate>): List<CivTerraformOption> =
             CivsAutonomousTerraform.options(city, choices, surface, fixed = pinned != null || reservation != null,
-                tryNearbyCut = preferredTerrace) { reason, at ->
+                standing = access.standing(city, buildingId), tryNearbyCut = preferredTerrace) { reason, at ->
                 rejections.merge(reason, 1, Int::plus)
                 if (gradingSamples.size < 4) gradingSamples = gradingSamples +
                     mapOf("source" to candidateSource, "reason" to reason, "at" to at)
@@ -981,7 +990,7 @@ internal class CivsAutonomousPlacement(
 }
 
 internal data class CivsAutonomousCandidate(val building: CivBuilding, val streetFrontage: Boolean = false,
-    val spatialPriority: Int = 0)
+    val spatialPriority: Int = 0, val locationCost: Int = 0)
 
 /** Authored entrances face the centre; footprints grow outward around an open central approach. */
 internal object CivsAutonomousGeometry {

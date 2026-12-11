@@ -271,26 +271,28 @@ internal object CivsMaterials {
 }
 
 internal object CivsProduction {
+    val forgeOrders = listOf("IRON_SHOVEL", "IRON_AXE", "IRON_PICKAXE", "IRON_HOE", "IRON_NUGGET", "LANTERN")
+
     fun options(type: BuildingType): List<String> = when (type) {
         BuildingType.TOWN_HALL -> listOf("BOOK")
         BuildingType.FORESTER -> listOf("OAK_LOG", "SPRUCE_LOG", "BIRCH_LOG", "JUNGLE_LOG", "ACACIA_LOG", "DARK_OAK_LOG")
         BuildingType.QUARRY -> listOf("COBBLESTONE", "STONE", "COBBLED_DEEPSLATE")
         BuildingType.FARM -> listOf("WHEAT", "CARROT", "POTATO")
         BuildingType.SAWMILL -> listOf("OAK_PLANKS", "SPRUCE_PLANKS", "BIRCH_PLANKS", "JUNGLE_PLANKS", "ACACIA_PLANKS", "DARK_OAK_PLANKS")
-        BuildingType.BLACKSMITH -> listOf("IRON_SHOVEL", "IRON_AXE", "IRON_PICKAXE", "IRON_HOE", "BUCKET", "SHEARS")
+        BuildingType.BLACKSMITH -> forgeOrders + listOf("BUCKET", "SHEARS")
         BuildingType.SMELTERY -> listOf("CHARCOAL", "STONE", "IRON_INGOT", "GLASS")
         BuildingType.CRUSHER -> listOf("GRAVEL", "SAND")
-        BuildingType.STONEMASON -> listOf("STONE_BRICKS")
+        BuildingType.STONEMASON -> listOf("STONE_BRICKS", "STONE_BRICK_SLAB", "STONE_BRICK_STAIRS", "GLASS_PANE")
         BuildingType.LIBRARY -> listOf("WRITABLE_BOOK")
         BuildingType.BAKERY -> listOf("BREAD")
         else -> emptyList()
     }
 
-    fun options(city: Settlement, building: CivBuilding): List<String> = options(building.type).filter { material -> when {
-        building.type == BuildingType.SMELTERY && material == "IRON_INGOT" -> CivsResearch.has(city, CivResearchId.METALLURGY)
-        building.type == BuildingType.SMELTERY && material == "GLASS" -> CivsResearch.has(city, CivResearchId.GLASSWORK)
-        building.type == BuildingType.CRUSHER && material == "SAND" -> building.level >= 2 && CivsResearch.has(city, CivResearchId.MATERIALS)
-        building.type == BuildingType.BLACKSMITH && material in setOf("BUCKET", "SHEARS") -> CivsResearch.has(city, CivResearchId.ENGINEERING)
+    fun options(city: Settlement, building: CivBuilding): List<String> = options(building.type).filter { material -> when (material) {
+        "IRON_INGOT", "IRON_NUGGET", "LANTERN" -> CivsResearch.has(city, CivResearchId.METALLURGY)
+        "GLASS", "GLASS_PANE" -> CivsResearch.has(city, CivResearchId.GLASSWORK)
+        "SAND" -> building.level >= 2 && CivsResearch.has(city, CivResearchId.MATERIALS)
+        "BUCKET", "SHEARS" -> CivsResearch.has(city, CivResearchId.ENGINEERING)
         else -> true
     } }
 
@@ -298,8 +300,12 @@ internal object CivsProduction {
 
     fun amount(type: BuildingType, material: String?): Long? = if (type == BuildingType.SMELTERY) 8
         else if (type == BuildingType.CRUSHER) 1 else when (material) {
-        "BOOK", "WRITABLE_BOOK", "IRON_SHOVEL", "IRON_AXE", "IRON_PICKAXE", "IRON_HOE", "BREAD", "BUCKET", "SHEARS" -> 1L
-        "OAK_PLANKS", "SPRUCE_PLANKS", "BIRCH_PLANKS", "JUNGLE_PLANKS", "ACACIA_PLANKS", "DARK_OAK_PLANKS", "STONE_BRICKS" -> 4L
+        "BOOK", "WRITABLE_BOOK", "IRON_SHOVEL", "IRON_AXE", "IRON_PICKAXE", "IRON_HOE", "BREAD", "BUCKET", "SHEARS", "LANTERN" -> 1L
+        "OAK_PLANKS", "SPRUCE_PLANKS", "BIRCH_PLANKS", "JUNGLE_PLANKS", "ACACIA_PLANKS", "DARK_OAK_PLANKS",
+        "STONE_BRICKS", "STONE_BRICK_STAIRS" -> 4L
+        "STONE_BRICK_SLAB" -> 6L
+        "IRON_NUGGET" -> 9L
+        "GLASS_PANE" -> 16L
         else -> null
     }
 
@@ -325,6 +331,11 @@ internal object CivsProduction {
         "OAK_PLANKS", "SPRUCE_PLANKS", "BIRCH_PLANKS", "JUNGLE_PLANKS", "ACACIA_PLANKS", "DARK_OAK_PLANKS" ->
             mapOf(material.removeSuffix("_PLANKS") + "_LOG" to 1L)
         "STONE_BRICKS" -> mapOf("STONE" to 4L)
+        "STONE_BRICK_SLAB" -> mapOf("STONE_BRICKS" to 3L)
+        "STONE_BRICK_STAIRS" -> mapOf("STONE_BRICKS" to 6L)
+        "GLASS_PANE" -> mapOf("GLASS" to 6L)
+        "IRON_NUGGET" -> mapOf("IRON_INGOT" to 1L)
+        "LANTERN" -> mapOf("IRON_NUGGET" to 8L, "TORCH" to 1L)
         "IRON_SHOVEL" -> mapOf("IRON_INGOT" to 1L, "STICK" to 2L)
         "IRON_AXE", "IRON_PICKAXE" -> mapOf("IRON_INGOT" to 3L, "STICK" to 2L)
         "IRON_HOE" -> mapOf("IRON_INGOT" to 2L, "STICK" to 2L)

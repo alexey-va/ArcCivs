@@ -770,6 +770,18 @@ each participant. Work, hunger, danger or nightfall can end the meeting early.
 Idle adults with a nearby viewer can also speak a short line to themselves.
 Each has its own delay, skips the previous line, and yields the display to a
 conversation or a remark about an item transfer.
+The existing viewer pulse also hosts short daytime gestures. Idle remarks use
+three UUID-stable pools. Birth and completion stories come from published city
+transitions. A shortage is checked again when a conversation starts. Both
+the news and the private thank-you cache are transient and capped at 128 entries
+each. Only a committed delivery to a named resident can produce a greeting.
+
+Packet residents share a frame-local spatial index. A walker checks at most
+nine buckets of six bodies, with four avoidance attempts per frame across all
+walkers and a 20-tick retry delay per walker. A sidestep needs safe ground
+through the full arc. A narrow passage permits a short wait before normal
+travel resumes. This is best-effort separation with no new path search.
+Park visits score nearby destinations during ordinary leisure selection.
 The same overhead display shows short remarks when a resident arrives with
 goods and cannot unload them, or finds their bag full during pickup. A producer
 with goods still in their bag can comment on the full barrel once per episode.

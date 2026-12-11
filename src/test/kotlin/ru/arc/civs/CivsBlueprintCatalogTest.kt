@@ -128,14 +128,14 @@ class CivsBlueprintCatalogTest : FunSpec({
     }
 })
 
-private fun parseCatalog(rows: List<JsonObject>, retained: List<JsonObject> = emptyList()): CivBlueprintCatalog {
+internal fun parseCatalog(rows: List<JsonObject>, retained: List<JsonObject> = emptyList()): CivBlueprintCatalog {
     val document = Gson().toJsonTree(mapOf("schemaVersion" to 2, "completeInventory" to true, "privateAssetsOnly" to true,
         "recipeSha256" to "a".repeat(64), "sourceInventorySha256" to "b".repeat(64), "totalSources" to rows.size,
         "entries" to rows, "retainedEntries" to retained)).asJsonObject
     return CivBlueprintCatalog.parse(document, rows.size)
 }
 
-private fun catalogFamily(style: String, type: BuildingType, family: String, maximum: Int = 3,
+internal fun catalogFamily(style: String, type: BuildingType, family: String, maximum: Int = 3,
     revision: String = "a".repeat(20)): List<JsonObject> = (1..maximum).map { level ->
     Gson().toJsonTree(mapOf("sourceId" to "source/$style/$family$level", "sourceSha256" to "1".repeat(64),
         "convertedSha256" to "2".repeat(64), "schematicId" to "civs/v2/$style/${family.replace('/', '-')}/$revision/level$level",

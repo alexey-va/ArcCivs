@@ -73,6 +73,7 @@ internal class CivsCitizenWork(
     }
 
     fun update(actor: CitizenActor, city: Settlement, world: World, now: Long) {
+        val streetScene = actor.releaseStreetScene()
         val worker = city.workers.firstOrNull { it.id == actor.workerId } ?: return
         if (actor.traversal != null && (actor.route?.motion?.navigating == true || actor.traversal == CitizenRouteAction.GRAPPLE)) {
             actor.cycle.deferWork(now)
@@ -174,10 +175,11 @@ internal class CivsCitizenWork(
         if (CivsResidents.isChild(worker)) {
             if (life.mentor(actor, city, worker, world, now)) return
             leisure.stopCamp(actor, "child-playing")
-            leisure.wander(actor, city, world, now)
             runtime.statuses[actor.workerId] = "playing"
-            if (actor.route == null && now >= actor.nextPlayAt) {
-                actor.npc.swingMainHand()
+            val playing = leisure.streetScene(actor, worker, world, streetScene)
+            if (!playing) leisure.wander(actor, city, world, now)
+            if (playing || actor.route == null && now >= actor.nextPlayAt) {
+                if (!playing) actor.npc.swingMainHand()
                 val delay = 6_000L + Math.floorMod(actor.workerId.hashCode(), 4_001)
                 actor.nextPlayAt = if (now > Long.MAX_VALUE - delay) Long.MAX_VALUE else now + delay
             }
@@ -205,8 +207,9 @@ internal class CivsCitizenWork(
                         logistics.travelForSupplies(actor, city, world, actor.plan.storage, now)
                     return
                 }
-                if (it !in setOf("waiting-materials", "construction-paused")) leisure.wander(actor, city, world, now)
                 runtime.statuses[actor.workerId] = it
+                if (leisure.streetScene(actor, worker, world, streetScene)) return
+                if (it !in setOf("waiting-materials", "construction-paused")) leisure.wander(actor, city, world, now)
                 animateWork(actor, city, world, now)
                 leisure.speak(actor, CitizenVoiceEvent.IDLE)
                 leisure.remarkWhileIdle(actor, worker)

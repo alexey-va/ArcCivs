@@ -55,7 +55,8 @@ def glyph_connectivity(core,stack,out):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ('scene','client','font-core','baker','out'):parser.add_argument('--'+name,type=Path,required=True)
-    parser.add_argument('--only');parser.add_argument('--views',default='player,overview,front,side,top')
+    parser.add_argument('--only',help='Comma-separated state IDs')
+    parser.add_argument('--views',default='player,overview,front,side,top',help='Append -night to a camera for a dark fixture')
     args=parser.parse_args();args.out.mkdir(parents=True,exist_ok=True)
     sys.path.insert(0,str(args.font_core.parent));import minecraft_surface_core as core
     glyphs,advances=core.load_font_glyphs(args.client,faithful32=None,raster_scale=1)
@@ -94,7 +95,7 @@ def main():
         view.quad(rotate_y(local,label.get('rotationY',0))+at,np.asarray(bitmap))
     reports=[]
     for state in data['states']:
-        if args.only and state['id']!=args.only:continue
+        if args.only and state['id'] not in args.only.split(','):continue
         cameras={'player':(state['eye'],state['target'],(0,1,0),65),
                  'overview':((11,8,13),(3.5,2.5,1.5),(0,1,0),48),
                  'front':((3.5,3,15),(3.5,3,1.5),(0,1,0),30),
@@ -103,11 +104,17 @@ def main():
         cameras.update({name:(value['eye'],value['target'],value['up'],value['fov'])
                         for name,value in state.get('cameras',{}).items()})
         for name in args.views.split(','):
-            eye,target,up,fov=cameras[name];view=projection.View(eye,target,width=1600,height=1000,fov=fov,up=up)
+            eye,target,up,fov=cameras[name.removesuffix('-night')];view=projection.View(eye,target,width=1600,height=1000,fov=fov,up=up)
+            night=name.endswith('-night')
             for x in range(-8,15):
                 for z in range(-8,16):
                     model(view,dict(x=x+.5,y=.5,z=z+.5,width=1,height=1,depth=1,material='minecraft:grass_block[snowy=false]'))
-            for piece in state['pieces']:model(view,piece)
+            # World blocks dim in the night fixture. Packet displays have fixed 15/15 brightness.
+            for piece in state['pieces']:
+                if piece['key'].startswith('body-'):model(view,piece)
+            if night:view.color*=np.array([.18,.22,.33])
+            for piece in state['pieces']:
+                if not piece['key'].startswith('body-'):model(view,piece)
             for text in state['labels']:label(view,text)
             result=Image.new('RGB',(1600,1060),(24,29,29));result.paste(view.image(),(0,60))
             draw=ImageDraw.Draw(result);font=ImageFont.truetype('/System/Library/Fonts/Supplemental/Arial.ttf',22)
@@ -117,10 +124,10 @@ def main():
             print(filename,flush=True)
     report={'evidence':data['evidence'],'sourceSha256':data['sourceSha256'],'sceneSha256':sha256(args.scene.read_bytes()).hexdigest(),
             'rendererSha256':sha256(Path(__file__).read_bytes()).hexdigest(),'clientSha256':sha256(args.client.read_bytes()).hexdigest(),
-            'glyphConnectivity':proof,'views':reports,'limitations':['Fixture ground; native lighting and client packet acceptance unobserved',
+            'glyphConnectivity':proof,'views':reports,'limitations':['Fixture ground and simulated night exposure; native lighting and client packet acceptance unobserved',
             'TextDisplay glyph baseline follows the source font metrics; native perspective and raster filtering remain unobserved']}
     (args.out/'render-report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
-    html='<!doctype html><meta charset="utf-8"><title>ArcCivs · Settlement plan board</title><style>body{background:#181d1d;color:#eee8d4;font:16px system-ui;margin:24px}img{width:100%;max-width:1600px}figure{margin:24px 0}a{color:#e2bd72}</style><h1>ArcCivs · План поселения</h1><p>Compiled geometry and vanilla assets. Native client not observed.</p>'
+    html='<!doctype html><meta charset="utf-8"><title>ArcCivs · Settlement board</title><style>body{background:#181d1d;color:#eee8d4;font:16px system-ui;margin:24px}img{width:100%;max-width:1600px}figure{margin:24px 0}a{color:#e2bd72}</style><h1>ArcCivs · Доска поселения</h1><p>Compiled geometry and vanilla assets. Native client not observed.</p>'
     html+=''.join(f'<figure><figcaption>{r["state"]} · {r["view"]}</figcaption><a href="{r["image"]}"><img src="{r["image"]}"></a></figure>' for r in reports)
     (args.out/'index.html').write_text(html)
 

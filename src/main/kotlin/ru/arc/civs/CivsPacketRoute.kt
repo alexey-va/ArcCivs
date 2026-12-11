@@ -5,6 +5,7 @@ import org.bukkit.Tag
 import org.bukkit.World
 import org.bukkit.util.BoundingBox
 import java.util.ArrayDeque
+import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.ceil
@@ -40,7 +41,8 @@ internal class CitizenPacketRoute(
                            val action: CitizenRouteAction = CitizenRouteAction.WALK,
                            val support: CitizenPoint = point,
                            val profileTerrain: Map<CivPosition, CitizenCollisionSnapshot>? = null,
-                           val straightCorridor: Boolean = false) {
+                           val straightCorridor: Boolean = false,
+                           val progressFactor: Double = 1.0) {
         private val length = sqrt(start.distanceSquared(point))
         private var highWater = 0.0
         var profileChecked = false
@@ -61,7 +63,7 @@ internal class CitizenPacketRoute(
             val projected = projection(to)
             val earned = (projected - highWater).coerceAtLeast(0.0)
             highWater = max(highWater, projected)
-            return min(earned, sqrt(from.distanceSquared(to)))
+            return min(earned, sqrt(from.distanceSquared(to))) * progressFactor
         }
     }
     internal val worldId get() = world.uid
@@ -79,6 +81,8 @@ internal class CitizenPacketRoute(
     private var directPickupAnswer: Boolean? = null
     private val directTerrain = hashMapOf<CivPosition, CitizenTerrainBlock>()
     private var fallingSpeed = 0.0
+    private var nextPassingAttempt = 0L
+    private var yieldUntil = 0L
     internal var grapple: CitizenWallGrapple? = null
         private set
     internal val nextTraversal: CitizenRouteAction? get() = path.peekFirst()?.action?.takeIf { it.isSpecialTraversal }
@@ -205,7 +209,10 @@ internal class CitizenPacketRoute(
     }
 
     /** Bounded replay validation uses current caller permissions, support, costs and native body sweeps. */
-    internal fun validatedCachedStepCost(from: CitizenPoint, step: CitizenPlannedStep): Double {
+    internal fun validatedCachedStepCost(from: CitizenPoint, step: CitizenPlannedStep): Double =
+        checkedStepCost(from, step, passing = false)
+
+    private fun checkedStepCost(from: CitizenPoint, step: CitizenPlannedStep, passing: Boolean): Double {
         if (!step.action.isGroundStep) return Double.POSITIVE_INFINITY
         val to = step.point
         val point = CivPosition(floor(to.x).toInt(), floor(to.y + .001).toInt(), floor(to.z).toInt())
@@ -214,13 +221,21 @@ internal class CitizenPacketRoute(
         // A different offset in the same source cell must not cut a protected neighbour's corner.
         // Conservative bounds may fall back to A*, but never reuse another caller's permission result.
         for (x in floor(min(from.x, to.x) - .299).toInt()..floor(max(from.x, to.x) + .299).toInt())
-            for (z in floor(min(from.z, to.z) - .299).toInt()..floor(max(from.z, to.z) + .299).toInt())
+            for (z in floor(min(from.z, to.z) - .299).toInt()..floor(max(from.z, to.z) + .299).toInt()) {
+                if (passing) {
+                    // A flat bend can cross a hot floor between its ends. Match the damage probe beneath the feet.
+                    if (!citizenChunkReady(world, x shr 4, z shr 4)) return Double.POSITIVE_INFINITY
+                    for (y in floor(from.y - .1).toInt()..floor(from.y + 1.799).toInt())
+                        if (y !in minimumY until maximumY || world.getBlockAt(x, y, z).type in CITIZEN_LEISURE_HAZARDS)
+                            return Double.POSITIVE_INFINITY
+                }
                 for (y in floor(min(from.y, to.y) + .001).toInt()..floor(max(from.y, to.y) + .001).toInt())
                     if (!allowed(CivPosition(x, y, z))) return Double.POSITIVE_INFINITY
+            }
         val weight = travelCost(world.getBlockAt(point.x, citizenSupportY(to.y), point.z))
         if (!weight.isFinite() || from.y == to.y &&
             !flatSupportClear(from, to) ||
-            !citizenPacketStepClear(world, from, to, true)) return Double.POSITIVE_INFINITY
+            !citizenPacketStepClear(world, from, to, allowDoors = !passing)) return Double.POSITIVE_INFINITY
         return sqrt(from.distanceSquared(to)) * weight.coerceIn(1.0, CivsPaths.ORDINARY_COST)
     }
 
@@ -276,6 +291,63 @@ internal class CitizenPacketRoute(
     private fun permits(from: CitizenPoint, to: CitizenPoint, height: Double = 1.8): Boolean = stepAllowed(from, to) &&
         (bodyContactAllowed || citizenSlideBody(org.bukkit.util.Vector(from.x, from.y, from.z), org.bukkit.util.Vector(to.x, to.y, to.z),
             .299, height - .002, .299, avoiding) == null)
+
+    /** A local bend on an already straight walk. Never block a waypoint or submit a search for a neighbour. */
+    internal fun passingSpeed(frame: CitizenPedestrians?, id: UUID, at: Location, speed: Double): Double {
+        if (frame == null || searching || finished || failure != null) return speed
+        val first = path.peekFirst() ?: return speed
+        if (first.action != CitizenRouteAction.WALK || first.point.y != at.y) return speed
+        if (frame.tick < yieldUntil) return speed * .5
+        if (frame.tick < nextPassingAttempt) return speed
+        val from = at.point()
+        val length = sqrt(from.distanceSquared(first.point))
+        if (length < .0001) return speed
+        val dx = (first.point.x - from.x) / length
+        val dz = (first.point.z - from.z) / length
+        val neighbour = frame.encounter(id, at, dx, dz) ?: return speed
+        nextPassingAttempt = frame.tick + 20
+        if (!bendWalk(from, dx, dz, neighbour) && neighbour.oncoming && neighbour.yields) {
+            // A doorway has no passing lane. One walker eases off briefly, then both keep going.
+            yieldUntil = frame.tick + 4
+            return speed * .5
+        }
+        return speed
+    }
+
+    private fun bendWalk(from: CitizenPoint, dx: Double, dz: Double, neighbour: CitizenPedestrians.Encounter): Boolean {
+        val end = if (neighbour.oncoming) neighbour.distance * .75 + .45 else neighbour.distance + .72
+        val rejoin = end + .65
+        // Only replace the collinear prefix. Keep every corner, level change and authored endpoint.
+        var skipped = 0
+        var distance = 0.0
+        for (entry in path) {
+            if (skipped == 5 || entry.action != CitizenRouteAction.WALK || entry.start.y != from.y || entry.point.y != from.y) return false
+            val x = entry.point.x - from.x
+            val z = entry.point.z - from.z
+            if (abs(x * dz - z * dx) > .000001 || x * dx + z * dz <= distance) return false
+            distance = x * dx + z * dz
+            if (distance >= rejoin) break
+            skipped++
+        }
+        if (skipped == path.size) return false
+        fun point(forward: Double, side: Double) =
+            CitizenPoint(from.x + dx * forward - dz * side, from.y, from.z + dz * forward + dx * side)
+        val enter = if (neighbour.oncoming) min(.6, end * .5) else max(.6, end - 1.99)
+        val steps = listOf(point(enter, neighbour.side), point(end, neighbour.side), point(rejoin, 0.0))
+        var previous = from
+        val bend = steps.map { to ->
+            if (!checkedStepCost(previous, CitizenPlannedStep(to, CitizenRouteAction.WALK), passing = true).isFinite() ||
+                admitLocalStep?.invoke(previous, to) == false) return false
+            val forward = (to.x - previous.x) * dx + (to.z - previous.z) * dz
+            val step = Waypoint(previous, to, corner = false, progressFactor = forward / sqrt(previous.distanceSquared(to)))
+            step.corridorChecked = true
+            previous = to
+            step
+        }
+        repeat(skipped) { path.removeFirst() }
+        for (step in bend.asReversed()) path.addFirst(step)
+        return true
+    }
 
     /** One already inspected native walking edge. No request, capture or detached search. */
     internal fun readyWanderStep() {

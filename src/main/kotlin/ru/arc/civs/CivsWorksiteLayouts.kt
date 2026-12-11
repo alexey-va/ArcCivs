@@ -6,21 +6,64 @@ import com.google.gson.JsonParser
 /** Authored, pinned work areas; live terrain is still checked before every action. */
 internal object CivsWorksiteLayouts {
     private data class Field(val columns: Set<Pair<Int, Int>>, val bounds: CivBox?)
-    private data class Catalog(val sites: Map<String, JsonObject>, val fields: Map<String, Field>)
+    private data class PreviousFarm(val farm: JsonObject, val bounds: CivBox)
+    private data class Catalog(val sites: Map<String, JsonObject>, val fields: Map<String, Field>,
+        val previousFarms: Map<String, PreviousFarm> = emptyMap())
 
     @Volatile private var catalog = Catalog(emptyMap(), emptyMap())
 
     /** Called once by the async catalog owner before resident/city recovery starts. */
     fun installCatalog(values: Map<String, JsonObject>, furniture: Map<String, JsonObject> = emptyMap()) {
         val detached = values.mapValues { it.value.deepCopy() }.toMutableMap()
+        val previous = mutableMapOf<String, PreviousFarm>()
+        // Only replace the generated exterior square on surveyed payloads. Keep hand-authored layouts intact.
+        for (profile in farmBeds) {
+            for ((id, hash) in profile.getAsJsonObject("sources").entrySet()) {
+                val site = detached[id] ?: continue
+                if (site["schematicId"]?.asString != id || site["schematicSha256"] != hash || site["farm"] != profile["before"]) continue
+                val old = field(site)
+                val bounds = requireNotNull(old.bounds)
+                // Each previous field was a filled 9x9 square, including the irrigation column.
+                check(bounds.min.y == bounds.max.y && bounds.max.x - bounds.min.x == 8 &&
+                    bounds.max.z - bounds.min.z == 8 && old.columns.size == 81)
+                previous[id] = PreviousFarm(site.getAsJsonObject("farm"), bounds)
+                site.add("farm", profile["farm"].deepCopy())
+            }
+        }
         furniture.forEach { (id, tavern) ->
             val site = (detached[id] ?: sites[id] ?: JsonObject()).deepCopy()
             site.add("tavern", tavern.deepCopy())
             detached[id] = site
         }
         detached.values.forEach { site -> site.getAsJsonObject("tavern")?.getAsJsonArray("furniture")?.let(CivsTavernFurniture::validate) }
-        catalog = Catalog(detached, detached.mapValues { (_, site) -> field(site) })
+        catalog = Catalog(detached, detached.mapValues { (_, site) -> field(site) }, previous)
     }
+    private val farmBeds by lazy {
+        checkNotNull(javaClass.getResourceAsStream("/farm-beds.json")).bufferedReader().use {
+            JsonParser.parseReader(it).asJsonArray.map { profile -> profile.asJsonObject }
+        }
+    }
+
+    // Persisted versions must remain readable even when an operator changes the live catalog.
+    private val surveyedIds by lazy { farmBeds.flatMapTo(hashSetOf()) { it.getAsJsonObject("sources").keySet() } }
+    fun surveyed(id: String): Boolean = id in surveyedIds
+    fun newFarmVersion(id: String): Int? = if (id in catalog.previousFarms) CivsFarmFields.BEDS_VERSION else null
+
+    private fun previous(building: CivBuilding): PreviousFarm? =
+        if (building.type == BuildingType.FARM && building.farmFieldVersion == null)
+            catalog.previousFarms[building.schematicId] else null
+
+    fun previousFarm(building: CivBuilding): JsonObject? = previous(building)?.farm
+
+    /** Preserve pre-survey soil and crops as one exact box, never as new work targets. */
+    fun farmProtectionBounds(building: CivBuilding): List<CivBox> = buildList {
+        for (soil in field(building) + irrigation(building)) add(CivBox(soil, soil.copy(y = soil.y + 1)))
+        previous(building)?.bounds?.let { add(worldBounds(building, it.min, it.max.copy(y = it.max.y + 1))) }
+    }
+
+    fun coveredIrrigation(building: CivBuilding): Boolean =
+        site(building)?.getAsJsonObject("farm")?.get("coveredIrrigation")?.asBoolean == true
+
     private val sites: Map<String, JsonObject> by lazy {
         val input = checkNotNull(javaClass.getResourceAsStream("/worksites.json")) { "Missing worksite layouts" }
         val root = input.bufferedReader().use { JsonParser.parseReader(it).asJsonObject }
@@ -135,7 +178,9 @@ internal object CivsWorksiteLayouts {
         val (localX, localZ) = when (Math.floorMod(building.rotation / 90, 4)) {
             0 -> dx to dz; 1 -> dz to -dx; 2 -> -dx to -dz; else -> -dz to dx
         }
-        return (localX to localZ) in cells
+        return (localX to localZ) in cells || previous(building)?.bounds?.let {
+            localX in it.min.x..it.max.x && localZ in it.min.z..it.max.z
+        } == true
     }
 
     fun field(building: CivBuilding): List<CivPosition> = if (building.farmFieldVersion == CivsFarmFields.VERSION &&

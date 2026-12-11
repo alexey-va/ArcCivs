@@ -156,7 +156,7 @@ internal fun CivsUi.showIndustry(player: Player, cityId: UUID, page: Int = 0, er
     val current = page.coerceIn(0, lastPage(view.buildings.size))
     present(player, "civs.industry", "industry.title", listOfNotNull(
         body(tint(text.literal(viewedCity.name), LAND)),
-        presentation.paragraph(tr(player, if (view.autonomous) "industry.auto-help" else "industry.native-help")),
+        tableNote(tr(player, industryHelp(viewedCity))),
         if (view.buildings.isEmpty()) body(player, "industry.empty") else null,
         error?.let(::body),
     ), buildList {
@@ -164,7 +164,7 @@ internal fun CivsUi.showIndustry(player: Player, cityId: UUID, page: Int = 0, er
             val level = viewedCity.building(building.buildingId)?.level ?: 1
             val recipe = building.recipes.firstOrNull { it.id == building.activeRecipe }
             add(valueButton(player, "industry_$index", "common.destination", buildingName(player, building.type, level),
-                buildingColor(building.type), recipe?.let { industryRecipe(player, view.autonomous, it) } ?: tr(player, "industry.no-recipe")) {
+                buildingColor(building.type), recipe?.let { industryRecipe(player, CivsAutonomy.legacyStock(viewedCity), it) } ?: tr(player, "industry.no-recipe")) {
                 showIndustryBuilding(player, cityId, building.buildingId)
             })
         }
@@ -173,6 +173,12 @@ internal fun CivsUi.showIndustry(player: Player, cityId: UUID, page: Int = 0, er
     }, reopen = { showIndustry(player, cityId, current) }, cityId = cityId)
 }
 
+
+private fun industryHelp(city: Settlement) = when {
+    CivsAutonomy.legacyStock(city) -> "industry.auto-help"
+    city.autonomy != null -> "industry.physical-help"
+    else -> "industry.native-help"
+}
 
 internal fun CivsUi.showIndustryBuilding(player: Player, cityId: UUID, buildingId: UUID, error: Component? = null) {
     val view = try { host.industry(player, cityId) } catch (failure: Exception) {
@@ -183,24 +189,26 @@ internal fun CivsUi.showIndustryBuilding(player: Player, cityId: UUID, buildingI
     val nativeBuilding = viewedCity.building(buildingId) ?: return showIndustry(player, cityId)
     val canChoose = !view.autonomous && canManageSelected(player, viewedCity) && !host.cityBusy(player) &&
         viewedCity.construction?.buildingId != buildingId && nativeBuilding.phase == BuildingPhase.ACTIVE
+    val legacy = CivsAutonomy.legacyStock(viewedCity)
+    // Fit a full smelting line, including its quantity, within the two-button row.
+    val panelWidth = 432
     present(player, "civs.industry-building", "industry.building-title", listOfNotNull(
-        body(tint(text.literal(viewedCity.name), LAND).append(Component.newline())
-            .append(buildingName(player, building.type, nativeBuilding.level))),
-        presentation.paragraph(tr(player, if (view.autonomous) "industry.auto-help" else "industry.native-help")),
-        building.waitingReason?.let { body(text.reason(player, it)) },
-        if (building.recipes.isEmpty()) body(player, "industry.no-recipe") else null,
-        if (building.recipes.isNotEmpty()) presentation.paragraph(civsJoinText(Component.newline(), buildList {
+        tableNote(tint(text.literal(viewedCity.name), LAND).append(text.literal(" · "))
+            .append(buildingName(player, building.type, nativeBuilding.level)),
+            tr(player, industryHelp(viewedCity)),
+            building.waitingReason?.let { text.reason(player, it) },
+            if (building.recipes.isEmpty()) tr(player, "industry.no-recipe") else null, error, width = panelWidth),
+        if (building.recipes.isNotEmpty()) card(buildList {
             building.recipes.firstOrNull { it.id == building.activeRecipe }?.let { recipe ->
-                add(tint(tr(player, "industry.active-recipe", "item" to industryOutput(player, view.autonomous, recipe.output)), COMMIT))
+                add(tint(tr(player, "industry.active-recipe", "item" to industryOutput(player, legacy, recipe.output)), COMMIT))
             }
-            building.recipes.forEach { recipe -> add(tint(industryRecipe(player, view.autonomous, recipe),
+            building.recipes.forEach { recipe -> add(tint(industryRecipe(player, legacy, recipe),
                 if (recipe.id == building.activeRecipe) COMMIT else STOCK)) }
-        })) else null,
-        if (building.type in setOf(BuildingType.SMELTERY, BuildingType.CRUSHER)) presentation.paragraph(
+        }, width = panelWidth) else null,
+        if (building.type in setOf(BuildingType.SMELTERY, BuildingType.CRUSHER)) tableNote(
             tr(player, if (building.type == BuildingType.CRUSHER) "industry.crusher-gates"
-                else if (view.autonomous) "industry.auto-smeltery-gates" else "industry.smeltery-gates")
-                .append(Component.newline()).append(tr(player, "industry.level-gates"))) else null,
-        error?.let(::body),
+                else if (legacy) "industry.auto-smeltery-gates" else "industry.smeltery-gates"),
+            tr(player, "industry.level-gates"), width = panelWidth) else null,
     ), buildList {
         if (canChoose) building.choices.forEachIndexed { index, choice ->
             val recipe = building.recipes.firstOrNull { it.id == choice || it.output == choice }

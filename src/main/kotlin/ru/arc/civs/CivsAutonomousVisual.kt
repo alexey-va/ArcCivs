@@ -25,7 +25,7 @@ data class CivAutonomousVisualReceipt(
         require(acceptedAt >= 0 && work.workerId == workerBefore.id && work.autonomousVisual)
         require(cityId != null && worldId != null && ownerId != null && buildingBefore != null &&
             after.building(work.buildingId) == buildingBefore)
-        require(CivsRules.finishAutonomousVisual(before(after), work) == after)
+        require(CivsRules.finishAutonomousVisual(before(after), work, sealedReceipt = true) == after)
     }
 }
 

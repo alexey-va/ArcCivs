@@ -161,6 +161,7 @@ private class WallAdmissionScenario(dataVersion: Int) : AutoCloseable {
             CompletableFuture.completedFuture(CivBlueprint(CivsInfrastructure.building(piece), f.city.worldId, snapshot,
                 cells, cells, bytes, CivsMaterials.required(f.plan(piece))))
         }
+        every { blueprints.parks() } returns emptyList()
         every { blueprints.autonomousSource(any(), any()) } returns null
         every { blueprints.prepare(any(), any(), any(), any(), any(), any(), any(), any(), any()) } answers { CompletableFuture() }
     }

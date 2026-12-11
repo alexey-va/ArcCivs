@@ -106,6 +106,19 @@ class CivsTavernMealsTest : FunSpec({
                     observations++
                 }
                 observations shouldBe 8
+                rows[0].asJsonObject.addProperty("currentVanillaBlockState", "minecraft:cyan_carpet")
+                CivsWorksiteLayouts.installCatalog(mapOf(tavern.schematicId to com.google.gson.JsonObject().apply {
+                    add("tavern", com.google.gson.JsonObject().apply { add("furniture", rows) })
+                }))
+                fun diningTable() = citizenDiningSeat(h.world, tavern, chairs.first().second, 1.0) { true }?.table
+                h.world.getBlockAt(6, 64, 1).type = Material.CYAN_CARPET
+                h.world.getBlockAt(6, 65, 1).type = Material.GREEN_WOOL
+                diningTable() shouldBe CivPosition(6, 65, 1)
+                h.world.getBlockAt(6, 64, 1).type = Material.GREEN_WOOL
+                h.world.getBlockAt(6, 65, 1).type = Material.CYAN_CARPET
+                diningTable() shouldBe CivPosition(6, 64, 1)
+                h.world.getBlockAt(6, 65, 1).type = Material.STONE
+                diningTable() shouldBe null
             } finally { CivsWorksiteLayouts.installCatalog(emptyMap()) }
         }
     }

@@ -564,7 +564,7 @@ class CivsSettlementLayoutTest : FunSpec({
                     val roofFacing = if (horizontal) { if (depth == 1) "south" else "north" }
                         else { if (depth == 1) "east" else "west" }
                     cells[point(across, piece.bounds.max.y, depth)] shouldBe if (depth == 2)
-                        "minecraft:${wood}_slab[type=top,waterlogged=false]" else
+                        "minecraft:${wood}_planks" else
                         "minecraft:${wood}_stairs[facing=$roofFacing,half=bottom,shape=straight,waterlogged=false]"
                 }
             }

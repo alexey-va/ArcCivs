@@ -11,6 +11,47 @@ import java.nio.file.Path
 import java.util.UUID
 
 class CivsInfrastructureRebuildTest : FunSpec({
+    test("both faces of a sloped arch have supported lamps above the original passage in either direction") {
+        for (alongX in listOf(true, false)) for (width in listOf(5, 7)) {
+            val (_, capture) = legacyInfrastructureGate(width, alongX)
+            val gate = capture.building
+            val source = CivSettlementPiece(gate.id, gate.type, gate.bounds, gate.entrance,
+                capture.blocks.map { CivSettlementBlock(it.position, it.after) }, requireNotNull(gate.transit))
+            val open = CivsInfrastructureRebuild.openColumns(gate.bounds, alongX)
+            val footpath = source.transit.filter { (it.x to it.z) in open }
+            for (stage in 1..3) {
+                val arch = CivsInfrastructureRebuild.gate(source, "medievaloak", stage, alongX, footpath)
+                val cells = arch.blocks.associate { it.position to it.after }
+                arch.transit.toSet() shouldBe footpath.toSet()
+                for (p in footpath) for (dy in 0..2) cells[p.copy(y = p.y + dy)] shouldBe "minecraft:air"
+                val lamps = cells.filterValues { it == "minecraft:lantern[hanging=true,waterlogged=false]" }.keys
+                lamps.size shouldBe if (stage == 3) 4 else 0
+                for (lamp in lamps) {
+                    lamp.y shouldBe 69
+                    ((if (alongX) lamp.z else lamp.x) in setOf(20, 24)) shouldBe true
+                    cells.getValue(lamp.copy(y = lamp.y + 1)).contains("half=bottom") shouldBe true
+                }
+                cells.count { (_, state) -> state.startsWith("minecraft:oak_stairs[") && "half=top" in state } shouldBe 4
+            }
+        }
+    }
+
+    test("the low wall keeps its stone footings and timber buttresses through the last upgrade") {
+        for (alongX in listOf(true, false)) for (side in listOf(-1, 1)) {
+            fun column(stage: Int, axis: Int) = CivsInfrastructureRebuild.wallColumn("medievaloak", stage,
+                if (alongX) axis else side, 64, if (alongX) side else axis, alongX, 0, 4).map { it.after }
+            val previous = column(2, -4)
+            val post = column(3, -4)
+            post.take(3) shouldBe previous.take(3)
+            post[2] shouldBe "minecraft:oak_log[axis=y]"
+            val face = column(3, -3)
+            face[3].startsWith("minecraft:stone_brick_stairs[") shouldBe true
+            face[3].contains("half=top") shouldBe true
+            face[4] shouldBe "minecraft:stone_bricks"
+            column(3, -2)[4] shouldBe "minecraft:air"
+        }
+    }
+
     test("medievaloak five and seven wide sloped gates preserve paid floors and every proven route") {
         MockBukkitTestRuntime.open().use {
             val exports = mutableListOf<Any>()

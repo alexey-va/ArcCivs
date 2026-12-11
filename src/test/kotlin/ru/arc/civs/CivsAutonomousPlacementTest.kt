@@ -1145,6 +1145,7 @@ private class InfrastructurePlacementScenario(halfWidth: Int = 24) : AutoCloseab
     val planner = CivsAutonomousPlacement(blueprints, world, Executor(Runnable::run),
         loadAccess = { accessLoads++; CompletableFuture.completedFuture(access) })
     init {
+        every { blueprints.parks() } returns emptyList()
         every { blueprints.autonomousSource(any(), any()) } returns null
         // The same dry fixture answers both ordinary scans and explicit infrastructure water-survey columns.
         every { world.autonomousHeightField(any(), any(), any(), any(), markWaterTop = any()) } answers {
@@ -1220,6 +1221,7 @@ private class AutonomousSpatialScenario(val paper: MockBukkitTestRuntime) : Auto
     var access = CompletableFuture.completedFuture(CivAutonomousAccess())
     val planner = CivsAutonomousPlacement(blueprints, worldAccess, Executor(Runnable::run), loadAccess = { access })
     init {
+        every { blueprints.parks() } returns emptyList()
         every { blueprints.autonomousSource(any(), any()) } returns null
         for (x in -3..3) for (z in -3..3) world.loadChunk(x, z)
         for (x in -40..40) for (z in -40..40) {

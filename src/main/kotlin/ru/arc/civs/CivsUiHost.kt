@@ -105,6 +105,7 @@ interface CivsUiHost {
     fun cityBusy(player: Player): Boolean
     fun styles(): List<String>
     fun styles(type: BuildingType): List<String> = styles()
+    fun parks(): List<CivBlueprintChoice> = emptyList()
     fun blueprintChoices(type: BuildingType, style: String): List<CivBlueprintChoice> = emptyList()
     fun maximumBuildingLevel(building: CivBuilding): Int = building.type.maxLevel
     fun settlements(): List<Settlement>
@@ -116,6 +117,7 @@ interface CivsUiHost {
     fun visitVillage(player: Player, cityId: UUID): CompletableFuture<Unit> =
         CompletableFuture.failedFuture(CivsRejection("not-authorized"))
     fun workerStatus(workerId: UUID): String
+    fun residentGreeting(cityId: UUID, workerId: UUID, playerId: UUID): String? = null
     fun workerStatusInputs(workerId: UUID): List<String> = emptyList()
     fun workerActivity(cityId: UUID, workerId: UUID): CivsWorkerActivity {
         val status = workerStatus(workerId)

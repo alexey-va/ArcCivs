@@ -127,7 +127,7 @@ internal class CivsResidentManagement(
             val worker = city.workers.first { it.id == workerId }
             if (CivsEquipment.requestedTool(city, worker)?.name == material) giveRequestedTool(player, workerId)
             else giveRequestedSupply(player, city, requireNotNull(worker.assignment), material,
-                workerId.takeUnless { city.building(requireNotNull(worker.assignment))?.type == BuildingType.UNIVERSITY })
+                requestedBy = workerId)
         }
 
     fun buildingRequest(player: Player, buildingId: UUID): CivsBuildingRequest? {
@@ -183,7 +183,9 @@ internal class CivsResidentManagement(
 
     /** Both request screens fulfil the current deficit through the same durable supply operation. */
     private fun giveRequestedSupply(player: Player, city: Settlement, buildingId: UUID, material: String,
-        workerId: UUID? = null): CompletableFuture<Unit> {
+        requestedBy: UUID? = null): CompletableFuture<Unit> {
+        // Researchers request supplies in person but collect them in the university barrel.
+        val workerId = requestedBy?.takeUnless { city.building(buildingId)?.type == BuildingType.UNIVERSITY }
         val creative = player.gameMode == org.bukkit.GameMode.CREATIVE
         var updated: CivWorker? = null
         var moved = 0L
@@ -217,6 +219,7 @@ internal class CivsResidentManagement(
                     if (it.id == workerId) requireNotNull(updated) else it
                 })
         }.thenApply { saved ->
+            if (requestedBy != null && moved > 0) citizens.news.helped(saved.id, requestedBy, player.uniqueId, tool = false)
             CivsDiagnostics.event(if (workerId == null) "building_supply_committed" else "resident_supply_committed",
                 "city" to saved.id, "building" to buildingId, "worker" to workerId, "player" to player.uniqueId,
                 "material" to material, "amount" to moved, "grant" to creative, "revision" to saved.revision)
@@ -252,7 +255,10 @@ internal class CivsResidentManagement(
             }, sourcePlayer = if (creativeGrant) null else player, keepViewersOpen = true) { before, inventory ->
                 before.copy(workers = before.workers.map { if (it.id == workerId) requireNotNull(updated) else it },
                     inventory = inventory, revision = before.revision + 1)
-            }.thenApply { Unit }
+            }.thenApply { saved ->
+                if (requested) citizens.news.helped(saved.id, workerId, player.uniqueId, tool = true)
+                Unit
+            }
         }
     private fun rejectIf(condition: Boolean, reason: String) { if (condition) throw CivsRejection(reason) }
 }

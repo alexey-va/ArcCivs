@@ -43,14 +43,14 @@ class CivsPlanBoardRenderer(
     private val executor: Executor,
     private val snapshot: (UUID) -> CompletableFuture<CivPlanBoardSnapshot>,
 ) : AutoCloseable {
-    private class City(var key: String, var boards: List<CivBuilding>, val worldId: UUID) {
+    private class City(var key: String, var boards: List<CivBuilding>, val worldId: UUID, var news: CivPlanBoardNews) {
         var pending = false
         var ready: Pair<CivPlanBoardSnapshot, CivPlanBoardLayout>? = null
         var retryAfter = 0L
         var failureSignature: String? = null
         var failedAttempts = 0L
     }
-    private data class Drawn(val scene: PacketDisplayScene<String>, var key: String)
+    private class Drawn(val scene: PacketDisplayScene<String>, var key: String, var news: CivPlanBoardNews?)
     private val cities = mutableMapOf<UUID, City>()
     private val scenes = mutableMapOf<UUID, Drawn>()
     private val pending = mutableSetOf<CompletableFuture<*>>()
@@ -82,14 +82,16 @@ class CivsPlanBoardRenderer(
             // A pending callback still needs the current layout key before it can publish.
             if (observed.isEmpty() && cities[city.id]?.pending != true) continue
             val key = civsPlanBoardLayoutKey(city)
-            val state = cities.getOrPut(city.id) { City(key, boards, city.worldId) }
+            val news = civsPlanBoardNews(city)
+            val state = cities.getOrPut(city.id) { City(key, boards, city.worldId, news) }
+            state.news = news
             state.boards = boards
             if (state.key != key) {
                 state.key = key; state.retryAfter = 0
             }
             if (observed.isEmpty()) continue
             state.ready?.let { (data, layout) ->
-                observed.forEach { draw(it, data, layout, data.layoutKey != key) }
+                observed.forEach { draw(it, data, layout, news, data.layoutKey != key) }
             }
             if (state.ready?.first?.layoutKey != key && !state.pending && System.currentTimeMillis() >= state.retryAfter)
                 request(city.id, state)
@@ -134,7 +136,7 @@ class CivsPlanBoardRenderer(
                     "city" to cityId, "layout_key" to key, "failed_attempts" to state.failedAttempts)
                 state.failureSignature = null; state.failedAttempts = 0
                 state.ready = data
-                state.boards.filter { observed(state.worldId, it) }.forEach { draw(it, data.first, data.second) }
+                state.boards.filter { observed(state.worldId, it) }.forEach { draw(it, data.first, data.second, state.news) }
             }
         }
     }
@@ -156,20 +158,22 @@ class CivsPlanBoardRenderer(
             "failed_attempts" to state.failedAttempts, "retry_ms" to 30_000), plugin.logger, failure)
     }
 
-    private fun draw(board: CivBuilding, snapshot: CivPlanBoardSnapshot, layout: CivPlanBoardLayout, updating: Boolean = false) {
+    private fun draw(board: CivBuilding, snapshot: CivPlanBoardSnapshot, layout: CivPlanBoardLayout,
+        news: CivPlanBoardNews, updating: Boolean = false) {
         val world = plugin.server.getWorld(snapshot.worldId) ?: return
         val drawKey = "${snapshot.layoutKey}:${board.anchor}:${board.rotation}:$updating"
-        if (scenes[board.id]?.let { it.key == drawKey && it.scene.isValid() } == true) return
+        if (scenes[board.id]?.let { it.key == drawKey && it.news == news && it.scene.isValid() } == true) return
         val owner = displays ?: (nativeWork?.let { PaperPacketDisplays(plugin, "civs-plan-board", it) }
             ?: PaperPacketDisplays(plugin, "civs-plan-board")).also { displays = it }
         val catalog = text ?: CivsText.load(plugin).also { text = it }
-        val scene = scenes.getOrPut(board.id) { Drawn(PacketDisplayScene(owner), "") }
-        scene.scene.apply(frame(world, board, snapshot, layout, catalog, updating))
+        val scene = scenes.getOrPut(board.id) { Drawn(PacketDisplayScene(owner), "", null) }
+        scene.scene.apply(frame(world, board, snapshot, layout, catalog, news, updating))
+        scene.news = news
         scene.key = drawKey
     }
 
     internal fun frame(world: World, board: CivBuilding, snapshot: CivPlanBoardSnapshot,
-        layout: CivPlanBoardLayout, catalog: CivsText, updating: Boolean = false): SceneFrame<String> {
+        layout: CivPlanBoardLayout, catalog: CivsText, news: CivPlanBoardNews, updating: Boolean = false): SceneFrame<String> {
         val parts = mutableListOf<ScenePart<String>>()
         val large = CivsPlanBoardBlueprint.large(board)
         val legacy = board.schematicId == CivsPlanBoardBlueprint.LEGACY_SCHEMATIC_ID
@@ -203,13 +207,13 @@ class CivsPlanBoardRenderer(
                     shadowed = true, alignment = TextDisplay.TextAlignment.LEFT))
         }
         fun label(key: String, content: Component, x: Double, y: Double, z: Double, scale: Double, color: Int,
-            width: Double, lines: Int = 1, heightLimit: Double = 2.1, left: Boolean = false, surface: Boolean = true) {
+            width: Double, heightLimit: Double = 2.1, left: Boolean = false, surface: Boolean = true) {
             val plain = PlainTextComponentSerializer.plainText().serialize(content)
+            val lines = plain.count { it == '\n' } + 1
             val pixels = plain.lineSequence().maxOfOrNull {
                 DialogTextLayout.naturalWidth(Component.text(it)) ?: it.codePointCount(0, it.length) * 9
             } ?: 1
-            val fitted = min(min(scale, width / (pixels.coerceAtLeast(1) * .025)),
-                if (lines > 1) heightLimit / (lines * 9 * .025) else scale)
+            val fitted = min(min(scale, width / (pixels.coerceAtLeast(1) * .025)), heightLimit / (lines * 9 * .025))
             val height = lines * 9 * .025 * fitted
             fun tint(value: Component): Component = value.color(TextColor.color(color)).children(value.children().map(::tint))
             val textX = if (left) x + pixels * .025 * fitted / 2 else x
@@ -217,34 +221,106 @@ class CivsPlanBoardRenderer(
                 tint(content).font(Key.key("minecraft:default")).decoration(TextDecoration.ITALIC, false),
                 textStyle.copy(alignment = if (left) TextDisplay.TextAlignment.LEFT else TextDisplay.TextAlignment.CENTER))
         }
-        label("title", catalog.render(null, if (updating) "plan-board.updating-title" else "plan-board.title", "name" to snapshot.name),
-            3.5, 6.25, 3.018, 1.15, 0xFFF4D3, 10.4)
-        label("north", catalog.render(null, if (layout.northLeft) "plan-board.north-left" else "plan-board.north-up"),
-            -.58, 5.93, 2.055, .50, 0x44352B, .45)
-        parts += ScenePart.Block("legend-panel", pose(4.89, 2.12, 2.045, 2.97, 3.76, .006), style,
-            materials.getOrPut("GRAY_CONCRETE") { Material.GRAY_CONCRETE.createBlockData() })
-        label("legend-built", catalog.render(null, "plan-board.built"), 5.07, 5.64, 2.065, .65, 0x8DDFE6, 2.60, left = true)
-        label("legend-planned", catalog.render(null, "plan-board.planned"), 5.07, 5.39, 2.065, .65, 0xFFD071, 2.60, left = true)
-        label("legend-future", catalog.render(null, "plan-board.future"), 5.07, 5.14, 2.065, .65, 0xD7B4FF, 2.60, left = true)
-        label("legend-infrastructure", catalog.render(null, "plan-board.infrastructure"), 5.07, 2.42, 2.065,
-            .46, 0xE6CBB1, 2.60, left = true)
-        val rows = (layout.entries.size + 1) / 2
-        for (column in 0..1) {
-            val entries = layout.entries.drop(column * rows).take(rows)
-            val listing = Component.text()
-            if (layout.showNumbers) entries.forEachIndexed { index, entry ->
-                if (index != 0) listing.append(Component.newline())
-                listing.append(Component.text("${entry.number}. ")).append(catalog.render(null,
-                    if (entry.type in CivsAutonomy.profile) "plan-board.key.${entry.type.name.lowercase()}"
-                    else "building.${entry.type.name.lowercase()}"))
-            } else if (column == 0) listing.append(catalog.render(null, "plan-board.compact-key"))
-            label("building-key-$column", listing.build(), 5.07 + column * 1.40, 3.98, 2.065, .66,
-                0xFFF4DF, 1.22, if (layout.showNumbers) entries.size.coerceAtLeast(1) else 3, 2.0, left = true)
+        fun tr(key: String, vararg args: Pair<String, Any?>) = catalog.render(null, "plan-board.$key", *args)
+        fun count(key: String, n: Int) = tr(key, "count" to n)
+        fun rows(lines: List<Component>) = civsJoinText(Component.newline(), lines)
+        fun tile(key: String, x: Double, y: Double, z: Double, w: Double, h: Double, material: String) {
+            parts += ScenePart.Block(key, pose(x, y, z, w, h, .012), style,
+                materials.getOrPut(material) { Material.valueOf(material).createBlockData() })
+        }
+        val full = layout.detailed
+        fun sheet(key: String, x: Double, bottom: Double, top: Double, material: String, trim: String) {
+            tile("$key-panel", x, bottom, 2.012, 2.34, top - bottom, material)
+            if (full) {
+                tile("$key-trim", x, top - .065, 2.026, 2.34, .065, trim)
+                tile("$key-pin", x + 1.115, top - .105, 2.040, .11, .11, "GOLD_BLOCK")
+            }
+        }
+        label("title", tr(if (updating) "updating-title" else "title", "name" to snapshot.name),
+            3.5, 6.25, 3.018, 1.32, 0xFFF4D3, 9.0)
+        label("north", tr(if (layout.northLeft) "north-left" else "north-up"), 1.84, 5.73, 2.055, .74, 0x44352B, .51)
+        sheet("residents", -.90, 4.06, 5.86, "CYAN_TERRACOTTA", "CYAN_CONCRETE")
+        sheet("works", -.90, 2.12, 3.94, "BONE_BLOCK", "RED_TERRACOTTA")
+        sheet("legend", 5.56, 2.12, 5.86, "GRAY_CONCRETE", "CYAN_CONCRETE")
+        val residents = count("residents", news.population)
+        val employed = if (news.population == 0) catalog.render(null, "autonomy.workers-empty") else count("employed", news.employed)
+        val jobLines = buildList {
+            news.jobs.forEach { (role, n) -> add(tr("jobs", "role" to catalog.render(null, "profession.$role"), "count" to n)) }
+            val others = news.employed - news.jobs.sumOf { it.second }
+            if (others > 0) add(count("others", others))
+            if (isEmpty()) {
+                if (news.children > 0) add(count("children", news.children))
+                add(count("beds", news.beds))
+            }
+        }
+        val work = news.work
+        val headline = tr(if (work == null) "settled" else "works")
+        fun project(type: BuildingType, level: Int) = tr("project",
+            "building" to catalog.render(null, "building.${type.name.lowercase()}"), "level" to level)
+        val target = work?.let { project(it.type, it.level) }
+            ?: count("completed", snapshot.buildings.count { !it.type.isInfrastructure && it.type != BuildingType.DECORATION })
+        val details = buildList {
+            if (work == null) {
+                snapshot.buildings.firstOrNull { it.type == BuildingType.TOWN_HALL }?.let { add(project(it.type, it.level)) }
+                val sites = snapshot.plannedBuildings.count { it.phase == BuildingPhase.SITE }
+                if (sites > 0) add(count("sites", sites))
+                add(if (news.queue > 0) count("queue", news.queue) else tr("idle"))
+            } else {
+                work.percent?.let { p -> add(Component.text("■".repeat(p / 10) + "□".repeat(10 - p / 10) + "  $p%")) }
+                if (work.request != null) {
+                    add(tr("request"))
+                    add(tr("supply", "item" to catalog.material(null, work.request.first), "count" to work.request.second))
+                } else {
+                    add(when (work.phase) {
+                        ConstructionPhase.PAUSED -> catalog.render(null, "construction-phase.paused")
+                        ConstructionPhase.WAITING_MATERIALS -> catalog.render(null, "construction-phase.waiting_materials")
+                        else -> count("builders", news.builders)
+                    })
+                    add(count("queue", news.queue))
+                }
+            }
+        }
+        val index = if (layout.showNumbers) layout.entries.groupBy { it.type to it.park }.map { (kind, group) ->
+            val (type, park) = kind
+            val number = if (group.size == 1) "${group.first().number}" else "${group.first().number}–${group.last().number}"
+            val key = when {
+                park -> "plan-board.key.park"
+                type in CivsAutonomy.profile -> "plan-board.key.${type.name.lowercase()}"
+                else -> "building.${type.name.lowercase()}"
+            }
+            Component.text("$number. ").append(catalog.render(null, key))
+        } else listOf(tr("compact-key"))
+        // A fixed-light map backing keeps dark roads and the compass visible after dusk.
+        parts += ScenePart.Block("map-paper", pose(1.50, 2.12, 2.002, 4.0, 3.74, .003), style,
+            materials.getOrPut("SMOOTH_SANDSTONE") { Material.SMOOTH_SANDSTONE.createBlockData() })
+        if (full) {
+            label("residents-title", residents, .27, 5.52, 2.055, 1.04, 0xB0F8EC, 2.10)
+            label("residents-summary", employed, .27, 5.20, 2.055, .79, 0xFFF2C9, 2.10)
+            label("residents-jobs", rows(jobLines), .27, 4.62, 2.055, .94, 0xFFFFFF, 2.10)
+            label("works-title", headline, .27, 3.60, 2.055, 1.04, 0x7B2C17, 2.10)
+            label("works-target", target, .27, 3.29, 2.055, .83, 0x392215, 2.10)
+            label("works-details", rows(details), .27, 2.70, 2.055, .89, 0x402919, 2.10)
+            label("legend-title", tr("index"), 6.73, 5.52, 2.055, 1.04, 0xB0F8EC, 2.10)
+            label("building-key", rows(index), 5.73, 4.18, 2.055, .91, 0xFFF4DF, 2.01, 2.04, left = true)
+            label("legend-built", tr("built"), 5.73, 2.91, 2.055, .76, 0x8DDFE6, 2.05, left = true)
+            label("legend-planned", tr("planned"), 5.73, 2.65, 2.055, .76, 0xFFD071, 2.05, left = true)
+            label("legend-future", tr("future"), 5.73, 2.39, 2.055, .76, 0xD7B4FF, 2.05, left = true)
+        } else {
+            // Reserve the map's original eleven-part minimum even when routes fill the scene.
+            label("residents-jobs", rows(listOf(residents, employed) + jobLines), .27, 4.96, 2.055, .96, 0xFFFFFF, 2.10)
+            label("works-details", rows(listOf(headline, target) + details), .27, 3.03, 2.055, .96, 0x402919, 2.10)
+            val key = index + listOf(Component.empty(), tr("built"), tr("planned"), tr("future"))
+            label("building-key", rows(key), 6.73, 4.00, 2.055, .91, 0xFFF4DF, 2.10, 3.40)
         }
         if (layout.showNumbers) layout.entries.forEach { entry ->
-            label("number-${entry.id}", Component.text(entry.number), entry.x, entry.y, 2.055, .80,
-                if (entry.future) 0x613681 else if (snapshot.buildings.any { it.id == entry.id }) 0xFFFFFF else 0x745117,
-                min(entry.width * .85, min(entry.height * .85 * entry.number.toString().length, .44)))
+            val color = when {
+                entry.future -> if (layout.rasters.isEmpty()) 0x613681 else 0xFFFFFF
+                snapshot.buildings.any { it.id == entry.id } -> 0xFFFFFF
+                else -> 0x745117
+            }
+            // A digit has seven ink rows in a nine-pixel line. Fit both axes even for a single digit.
+            label("number-${entry.id}", Component.text(entry.number), entry.x, entry.y - min(.018, entry.height * .07),
+                2.055, .80, color, min(entry.width * .85, .44), entry.height * .90)
         }
         val sideControl = board.schematicId in setOf(CivsPlanBoardBlueprint.LEGACY_SCHEMATIC_ID, CivsPlanBoardBlueprint.REFIT_V1)
         val controlX = if (sideControl) 6.5 else 3.5

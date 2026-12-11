@@ -605,6 +605,7 @@ class CivsService(
     override fun unavailableReason(): String? = loadFailure ?: if (!initialized && unhealthy.isNotEmpty()) "storage-unavailable" else null
     override fun styles(): List<String> = blueprints.availableStyles(BuildingType.TOWN_HALL)
     override fun styles(type: BuildingType): List<String> = blueprints.availableStyles(type)
+    override fun parks(): List<CivBlueprintChoice> = blueprints.parks()
     override fun blueprintChoices(type: BuildingType, style: String): List<CivBlueprintChoice> = blueprints.choices(type, style)
     override fun maximumBuildingLevel(building: CivBuilding): Int = blueprints.maximumLevel(building)
     override fun settlements(): List<Settlement> = cities.values.toList()
@@ -1200,7 +1201,7 @@ class CivsService(
             previous.inventory?.containers == city.inventory?.containers && previous.pendingControls == city.pendingControls && previous.pendingDeletion == city.pendingDeletion &&
             previous.owner == city.owner && previous.worldId == city.worldId && cityPlans.initialMinesUnchanged(previous, city)) {
             cities[city.id] = city
-            citizens.retireRemovedResidents(previous, city)
+            citizens.cityPublished(previous, city)
             val supplyChanged = if (CivsAutonomy.legacyStock(city)) previous.revision != city.revision
                 else civSupplyInputs(previous) != civSupplyInputs(city)
             if (supplyChanged) cargoRequests.cityPublished(city)
@@ -1222,7 +1223,7 @@ class CivsService(
                 val (prepared, proofs) = requireNotNull(candidate)
                 if (city == null) storage.removeCity(cityId) else storage.updateCity(city)
                 val replaced = if (city == null) cities.remove(cityId) else cities.put(cityId, city)
-                citizens.retireRemovedResidents(replaced, city)
+                citizens.cityPublished(replaced, city)
                 if (refreshInitialMines) cityPlans.publishInitialMines(cityId, proofs)
                 if (city == null) {
                     supply.remove(cityId)
@@ -1669,6 +1670,9 @@ class CivsService(
 
     override fun workerStatus(workerId: UUID): String = diagnostics.workerStatus(workerId)
     override fun workerActivity(cityId: UUID, workerId: UUID): CivsWorkerActivity = diagnostics.workerActivity(cityId, workerId)
+
+    override fun residentGreeting(cityId: UUID, workerId: UUID, playerId: UUID): String? =
+        citizens.news.greeting(cityId, workerId, playerId)
 
     override fun workerStatusInputs(workerId: UUID): List<String> = diagnostics.workerStatusInputs(workerId)
 

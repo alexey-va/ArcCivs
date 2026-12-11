@@ -852,6 +852,18 @@ internal class CivsAutonomousDevelopment(
         return true
     }
 
+    private fun nextScenery(city: Settlement): String? {
+        val hasPark = city.buildings.any { it.type == BuildingType.DECORATION && CivsParks.isPark(it.schematicId) }
+        val choices = blueprints.smallDecorations(city.style).filter { choice ->
+            !(hasPark && CivsParks.isPark(choice.id)) && city.buildings.none { it.schematicId == choice.id }
+        }
+        if (choices.isEmpty()) return null
+        val first = if (CivsParks.isPark(choices.first().id)) 0 else city.id.hashCode()
+        val next = Math.floorMod(decorationCursor[city.id] ?: first, choices.size)
+        decorationCursor[city.id] = (next + 1) % choices.size
+        return choices[next].id
+    }
+
     private fun pulseAutonomousDecoration(city: Settlement) {
         decorationCursor.keys.retainAll(cities.keys)
         if (city.autonomy?.paused != false || city.construction != null || city.constructionQueue.orEmpty().isNotEmpty() ||
@@ -860,15 +872,17 @@ internal class CivsAutonomousDevelopment(
             city.buildings.count { it.type == BuildingType.DECORATION &&
                 !it.schematicId.startsWith("civs/fortifications/v1/") } >= CivsRules.MAX_AUTONOMOUS_SCENERY ||
             CivsAutonomy.nextGoal(city, blueprints::maximumLevel) != null) return
-        val choices = blueprints.smallDecorations(city.style).filter { choice -> city.buildings.none { it.schematicId == choice.id } }
-        if (choices.isEmpty()) return
-        val next = decorationCursor[city.id] ?: Math.floorMod(city.id.hashCode(), choices.size)
-        val choice = choices[Math.floorMod(next, choices.size)]
-        decorationCursor[city.id] = (next + 1) % 32
+        // A temporary refusal must not let other scenery spend the garden's last slot.
+        val planned = city.autonomy.plan?.plots?.firstOrNull {
+            it.isGarden() && city.building(it.building.id) == null
+        }?.takeIf { CivsSettlementPlans.current(city) != null }
+        val schematicId = planned?.building?.schematicId ?: nextScenery(city) ?: return
         val request = UUID.randomUUID()
         autonomyRequests[city.id] = request
         autonomyProgress[city.id] = CivsAutonomyView("searching", BuildingType.DECORATION, 1)
-        autonomousPlacement.decoration(city, choice.id, UUID.randomUUID()).whenCompleteSync(tasks) { design, failure ->
+        val placement = if (planned == null) autonomousPlacement.decoration(city, schematicId, UUID.randomUUID())
+            else autonomousPlacement.reserved(city, planned)
+        placement.whenCompleteSync(tasks) { design, failure ->
             if (autonomyRequests[city.id] != request) return@whenCompleteSync
             if (failure != null) {
                 autonomyRequests.remove(city.id)
@@ -884,6 +898,7 @@ internal class CivsAutonomousDevelopment(
                     val current = cities[city.id] ?: throw CivsRejection("no-city")
                     rejectIf(autonomyRequests[city.id] != request || !civsSameBuildingLayout(current.buildings, city.buildings) ||
                         current.autonomy?.paused != false || current.construction != null ||
+                        current.autonomy.plan != city.autonomy.plan ||
                         current.constructionQueue.orEmpty().isNotEmpty() || !settlementActive(current), "stale-development")
                     rejectIf(CivsAutonomy.legacyStock(current) && !current.stock.covers(price), "not-enough-resources")
                     commitAutonomousDesign(current, design)

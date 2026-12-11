@@ -105,15 +105,18 @@ class CivsProtection(
                     city.buildings.forEach { building ->
                         val locked = city.pendingDeletion != null
                         add(Footprint(city.worldId, building.bounds, if (locked) emptySet() else editors, adminEditable = !locked))
-                        if (CivsAutonomousWorksites.supports(city, building) && building.phase == BuildingPhase.ACTIVE)
-                            CivsAutonomousWorksites.protectionBounds(building).forEach {
-                                add(Footprint(city.worldId, it, emptySet(), adminEditable = !locked))
+                        if (building.phase == BuildingPhase.ACTIVE) {
+                            val closed = CivsAutonomousWorksites.supports(city, building)
+                            val boxes = when {
+                                closed -> CivsAutonomousWorksites.protectionBounds(building)
+                                !locked && building.type == BuildingType.FARM -> CivsWorksiteLayouts.farmProtectionBounds(building)
+                                else -> emptyList()
                             }
-                        if (building.type == BuildingType.FARM && building.phase == BuildingPhase.ACTIVE && city.pendingDeletion == null) {
-                            (CivsWorksiteLayouts.field(building) + CivsWorksiteLayouts.irrigation(building)).forEach { soil ->
-                                val crop = soil.copy(y = soil.y + 1)
-                                crops += city.worldId to crop
-                                add(Footprint(city.worldId, CivBox(soil, crop), editors, adminEditable = true))
+                            for (box in boxes) {
+                                add(Footprint(city.worldId, box, if (closed) emptySet() else editors, adminEditable = !locked))
+                                if (building.type == BuildingType.FARM && !locked)
+                                    for (x in box.min.x..box.max.x) for (z in box.min.z..box.max.z)
+                                        crops += city.worldId to CivPosition(x, box.max.y, z)
                             }
                         }
                     }

@@ -325,7 +325,7 @@ internal class CivsWorksites(private val plugin: Plugin, private val worldAccess
 
     /** Recheck a sealed receipt without a transient planner cache or another actor admission. */
     internal fun validateAutonomousVisualReceiptNative(city: Settlement, work: CivWorldWork) {
-        CivsAutonomousWorksites.validate(city, work)
+        CivsAutonomousWorksites.validate(city, work, sealedReceipt = true)
         val building = city.building(work.buildingId) ?: throw CivsRejection("building-not-found")
         val world = plugin.server.getWorld(city.worldId) ?: throw CivsRejection("world-unloaded")
         if (building.type == BuildingType.QUARRY) {

@@ -41,10 +41,17 @@ internal fun civsGeneratedSchematic(box: CivBox, origin: CivPosition, cells: Map
     require(cells.isNotEmpty() && cells.keys.all { box.contains(it.x, it.y, it.z) })
     val palette = linkedMapOf("minecraft:barrier" to 0)
     cells.values.sorted().forEach { palette.putIfAbsent(it, palette.size) }
-    require(palette.size <= 128 && palette.keys.all { it.length in 1..512 && it.startsWith("minecraft:") })
+    require(palette.keys.all { it.length in 1..512 && it.startsWith("minecraft:") })
     val data = ByteArrayOutputStream()
-    for (y in box.min.y..box.max.y) for (z in box.min.z..box.max.z) for (x in box.min.x..box.max.x)
-        data.write(palette.getValue(cells[CivPosition(x, y, z)] ?: "minecraft:barrier"))
+    for (y in box.min.y..box.max.y) for (z in box.min.z..box.max.z) for (x in box.min.x..box.max.x) {
+        // Sponge palette indices are VarInts. A furnished catalog building can exceed 128 states.
+        var index = palette.getValue(cells[CivPosition(x, y, z)] ?: "minecraft:barrier")
+        while (index >= 128) {
+            data.write((index and 127) or 128)
+            index = index ushr 7
+        }
+        data.write(index)
+    }
     val output = ByteArrayOutputStream()
     DataOutputStream(GZIPOutputStream(output)).use { nbt ->
         fun tag(type: Int, name: String) { nbt.writeByte(type); nbt.writeUTF(name) }

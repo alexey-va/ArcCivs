@@ -54,7 +54,7 @@ data class CivBuilding(
     val transit: List<CivPosition>? = null,
     /** Exact enclosure capture for a reviewed rack annex; the authored source family remains unchanged. */
     val warehouseCaptureId: UUID? = null,
-    /** Null preserves the exact original farm; a retained profile changes only its working field. */
+    /** Null retains legacy field protection. Version 1 expands select farms, 2 starts on surveyed beds only. */
     val farmFieldVersion: Int? = null,
 )
 

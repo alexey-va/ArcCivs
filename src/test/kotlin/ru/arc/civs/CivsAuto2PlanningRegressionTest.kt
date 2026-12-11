@@ -9,6 +9,8 @@ import io.mockk.mockk
 import ru.arc.civs.scenarios.pinnedScenarioResource
 import ru.arc.paper.api.ArcSchematicPoint
 import ru.arc.paper.api.ArcSchematicSnapshot
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
@@ -23,7 +25,15 @@ class CivsAuto2PlanningRegressionTest : FunSpec({
             check(s.drafts.isNotEmpty()) { "No dry connected plot reached native capture: ${s.planner.debug()}" }
             val draft = s.drafts.single()
             draft.route.last() shouldBe draft.building.entrance
-            (draft.route.size in 1..CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH) shouldBe true
+            // The old 51-step approach zigzagged nine times in the gap between the hut and warehouse.
+            (draft.route.size in 1..52) shouldBe true
+            val turns = draft.route.windowed(3).count { (a, _, c) -> a.x != c.x && a.z != c.z }
+            (turns <= 3) shouldBe true
+            System.getenv("CIVS_LAYOUT_PREVIEW_OUT")?.let { directory ->
+                val output = Files.createDirectories(Path.of(directory))
+                Files.writeString(output.resolve("auto2.json"), Gson().toJson(mapOf("draft" to draft,
+                    "buildings" to s.city.buildings, "access" to s.access.routes, "center" to s.city.center)))
+            }
             (draft.route.first() in (s.city.buildings.flatMap(CivsAutonomousGeometry::approach) +
                 s.access.routes.values.flatten())) shouldBe true
             draft.columns.filterNot { it.preserve }.forEach { c ->

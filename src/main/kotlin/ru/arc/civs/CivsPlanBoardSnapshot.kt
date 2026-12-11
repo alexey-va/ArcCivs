@@ -21,6 +21,42 @@ data class CivPlanBoardSnapshot(
     val plan: CivSettlementPlan? = null,
 )
 
+/** Only public aggregates cross into the scene. None of these invalidate a retained route or plan. */
+internal data class CivPlanBoardNews(
+    val population: Int, val children: Int, val beds: Int, val employed: Int,
+    val jobs: List<Pair<String, Int>>, val builders: Int, val queue: Int, val work: CivPlanBoardWork?,
+)
+
+internal data class CivPlanBoardWork(
+    val type: BuildingType, val level: Int, val percent: Int?, val phase: ConstructionPhase,
+    val request: Pair<String, Long>?,
+)
+
+internal fun civsPlanBoardNews(city: Settlement): CivPlanBoardNews {
+    val jobs = city.workers.filterNot(CivsResidents::isChild).mapNotNull { worker ->
+        worker.assignment?.let(city::building)?.let { CivsRules.profession(city, it) }
+    }.groupingBy { it }.eachCount()
+    val work = city.construction?.let { order ->
+        val target = order.plannedBuilding ?: city.building(order.buildingId) ?: return@let null
+        val blocks = order.blocksRequired?.takeIf { it > 0 && order.blocksPlaced != null }
+        val total = blocks ?: order.workRequired
+        val done = if (blocks != null) requireNotNull(order.blocksPlaced) else order.workDone
+        val percent = if (total > 0) (done * 100L / total).toInt().coerceIn(0, 100) else null
+        // The accepted batch item is a request, not the deficit of a private inventory.
+        val request = if (order.phase == ConstructionPhase.WAITING_MATERIALS)
+            CivsMaterials.unpaid(order.payment?.awaiting.orEmpty()).entries.minByOrNull { it.key }?.toPair() else null
+        val phase = when (order.phase) {
+            ConstructionPhase.WAITING_MATERIALS, ConstructionPhase.PAUSED -> order.phase
+            else -> ConstructionPhase.CONSTRUCTING
+        }
+        CivPlanBoardWork(target.type, order.targetLevel, percent, phase, request)
+    }
+    val ranked = jobs.toList().sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
+    return CivPlanBoardNews(city.workers.size, city.workers.count(CivsResidents::isChild), CivsRules.beds(city),
+        jobs.values.sum(), if (ranked.size > 3) ranked.take(2) else ranked,
+        jobs["builder"] ?: 0, city.constructionQueue.orEmpty().size, work)
+}
+
 /** Geometry identity excludes production selection, stock, residents and construction work cursors. */
 internal fun civsPlanBoardLayoutKey(city: Settlement): String {
     require(city.buildings.size <= CivsRules.MAX_SITES)

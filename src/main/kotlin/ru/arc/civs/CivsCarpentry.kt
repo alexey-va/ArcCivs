@@ -33,7 +33,7 @@ internal data class CivCraftAllocation(val jobs: Map<UUID, CivCraftJob>,
  * No price, yield or speed multiplier. */
 internal object CivsCarpentry {
     const val VERSION = 1
-    val processors = setOf(BuildingType.SMELTERY, BuildingType.CRUSHER)
+    val processors = setOf(BuildingType.SMELTERY, BuildingType.CRUSHER, BuildingType.STONEMASON)
     val workshops = setOf(BuildingType.SAWMILL, BuildingType.BLACKSMITH) + processors
     val woods = listOf("OAK", "SPRUCE", "BIRCH", "JUNGLE", "ACACIA", "DARK_OAK")
     val recipes: List<CivCraftRecipe> = buildList {
@@ -71,14 +71,11 @@ internal object CivsCarpentry {
             recipe("smithing_table/${wood.lowercase()}", "SMITHING_TABLE", 1, 3, planks to 4L, "IRON_INGOT" to 2L)
         }
         recipe("ladder", "LADDER", 3, 1, "STICK" to 7L)
+        recipe("torch", "TORCH", 4, 1, "STICK" to 1L, "CHARCOAL" to 1L)
         recipe("scaffolding", "SCAFFOLDING", 6, 2, "BAMBOO" to 6L, "STRING" to 1L)
-        for (tool in listOf("IRON_SHOVEL", "IRON_AXE", "IRON_PICKAXE", "IRON_HOE")) {
-            val iron = when (tool) { "IRON_SHOVEL" -> 1L; "IRON_HOE" -> 2L; else -> 3L }
-            add(CivCraftRecipe("blacksmith/${tool.lowercase()}", tool, 1, 1,
-                mapOf("IRON_INGOT" to iron, "STICK" to 2L), workshop = BuildingType.BLACKSMITH))
-        }
-        for (type in processors) for (material in CivsProduction.options(type)) {
-            add(CivCraftRecipe("${type.name.lowercase()}/${material.lowercase()}", material,
+        for (type in processors + BuildingType.BLACKSMITH) {
+            val outputs = if (type == BuildingType.BLACKSMITH) CivsProduction.forgeOrders else CivsProduction.options(type)
+            for (material in outputs) add(CivCraftRecipe("${type.name.lowercase()}/${material.lowercase()}", material,
                 requireNotNull(CivsProduction.amount(type, material)), if (material == "SAND") 2 else 1,
                 CivsProduction.inputs(type, material), workshop = type))
         }
@@ -138,14 +135,14 @@ internal object CivsCarpentry {
     }?.copy(inputs = job.inputs)
 
     /** Resolve native tagged slots once, then pin exact plain materials in the job. */
-    private fun resolve(recipe: CivCraftRecipe, actual: Map<String, Long>, promised: Map<String, Long>,
+    private fun resolve(recipe: CivCraftRecipe, actual: Map<String, Long>, promised: Map<String, Long>, local: Map<String, Long>,
         cost: (String, Long) -> Long): CivCraftRecipe {
         val inputs = linkedMapOf<String, Long>()
         for ((canonical, count) in recipe.inputs) {
             val options = group(recipe, canonical).sortedWith(compareBy<String> { it != canonical }.thenBy { it })
             var remaining = count
             for (material in options) {
-                val used = minOf(remaining, (actual[material] ?: 0L) + (promised[material] ?: 0L))
+                val used = minOf(remaining, (actual[material] ?: 0L) + (promised[material] ?: 0L) + (local[material] ?: 0L))
                 if (used > 0) { inputs[material] = used; remaining -= used }
             }
             if (remaining > 0) {
@@ -163,7 +160,7 @@ internal object CivsCarpentry {
             worker.assignment == building.id && worker.completedCycles == job.cycle && worker.cargo == null &&
             !CivsResidents.isChild(worker) && building.type == recipe.workshop &&
             CivsRules.productionAvailable(city, building) && recipe.level <= building.level &&
-            (building.type !in processors || recipe.material in CivsProduction.options(city, building)) &&
+            (building.type == BuildingType.SAWMILL || recipe.material in CivsProduction.options(city, building)) &&
             (!recipe.stripping || CivsEquipment.hasAxe(worker)) &&
             (job.constructionId == null || city.construction?.id == job.constructionId)
     }
@@ -261,17 +258,26 @@ internal object CivsCarpentry {
         }
         fun find(worker: CivCraftWorker, accepted: Collection<CivCraftJob>, only: CivCraftJob? = null): Pair<CivSupplyRequest, CivCraftRecipe>? {
             val actual = stock.toMutableMap()
-            // Wood reserved in this kiln can pay its own batch. The shared ledger holds only exportable stock.
-            if (worker.type == BuildingType.SMELTERY) snapshot.stores[worker.buildingId]?.let { kiln ->
-                CivsProduction.inputs(BuildingType.SMELTERY, "CHARCOAL").keys.forEach { input ->
-                    add(actual, input, minOf(kiln.stock[input] ?: 0L, kiln.desiredStock[input] ?: 0L))
-                }
+            // Reserved barrel stock can pay its own recipes, never a request for export.
+            val reserves = mutableMapOf<UUID, MutableMap<String, Long>>()
+            fun reserve(id: UUID) = reserves.getOrPut(id) {
+                val store = snapshot.stores[id] ?: return@getOrPut mutableMapOf()
+                store.desiredStock.mapValuesTo(mutableMapOf()) { (item, count) -> minOf(count, store.stock[item] ?: 0L) }
             }
+            val local = reserve(worker.buildingId)
+            fun localInputs(recipe: CivCraftRecipe) =
+                if (canMake(worker, recipe, selected = only?.recipeId != recipe.id)) local else emptyMap()
             val promised = mutableMapOf<String, Long>()
             val waitingForOutpostInputs = only != null && snapshot.stores[only.targetBuildingId]?.type == BuildingType.GUARD_TOWER &&
                 only.inputs.any { (material, count) -> (worker.carried[material] ?: 0L) < count }
             accepted.forEach { job ->
-                job.inputs.forEach { (material, count) -> actual[material] = ((actual[material] ?: 0) - count).coerceAtLeast(0) }
+                val held = reserve(job.buildingId)
+                job.inputs.forEach { (material, count) ->
+                    val carried = workers[job.workerId]?.carried?.get(material) ?: 0L
+                    val reserved = minOf(held[material] ?: 0L, (count - carried).coerceAtLeast(0))
+                    if (reserved > 0) held[material] = held.getValue(material) - reserved
+                    actual[material] = ((actual[material] ?: 0L) - (count - reserved)).coerceAtLeast(0)
+                }
                 add(promised, job.material, job.amount)
             }
             val costCache = hashMapOf<Pair<String, Long>, Long>()
@@ -284,7 +290,7 @@ internal object CivsCarpentry {
                 if (missing == 0L) return 0
                 return costCache.getOrPut(material to missing) {
                     alternatives(material).minOfOrNull { original ->
-                        val recipe = if (only?.recipeId == original.id) original else resolve(original, actual, promised) { input, count ->
+                        val recipe = if (only?.recipeId == original.id) original else resolve(original, actual, promised, localInputs(original)) { input, count ->
                             cost(input, count, depth + 1)
                         }
                         val batches = (missing - 1) / recipe.amount + 1
@@ -304,14 +310,22 @@ internal object CivsCarpentry {
                 val missing = amount - used - future
                 if (missing <= 0) return null to (future > 0)
                 val recipe = alternatives(material).map { original ->
-                    if (only?.recipeId == original.id) original else resolve(original, actual, promised) { input, count -> cost(input, count, depth + 1) }
+                    if (only?.recipeId == original.id) original else resolve(original, actual, promised, localInputs(original)) { input, count -> cost(input, count, depth + 1) }
                 }.minWithOrNull(compareBy<CivCraftRecipe> {
                     it.inputs.entries.sumOf { (input, count) -> cost(input, count) }
                 }.thenBy { it.id }) ?: return null to false
-                val batches = if (oneBatch) 1 else (missing - 1) / recipe.amount + 1
+                val own = localInputs(recipe)
+                // Finish a funded batch before assigning its only worker to the next batch's intermediates.
+                val ready = recipe.inputs.all { (input, count) ->
+                    (own[input] ?: 0L) + (worker.carried[input] ?: 0L) >= count
+                }
+                val batches = if (oneBatch || ready) 1 else (missing - 1) / recipe.amount + 1
                 var pending = false
                 for ((input, count) in recipe.inputs) {
-                    val child = need(input, Math.multiplyExact(count, batches), depth + 1, oneBatch)
+                    val total = Math.multiplyExact(count, batches)
+                    val reserved = minOf(total, own[input] ?: 0L)
+                    if (reserved > 0) local[input] = local.getValue(input) - reserved
+                    val child = need(input, total - reserved, depth + 1, oneBatch)
                     child.first?.let { return it to false }
                     pending = pending || child.second
                 }

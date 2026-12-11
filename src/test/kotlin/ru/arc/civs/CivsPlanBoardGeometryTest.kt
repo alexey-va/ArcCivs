@@ -61,6 +61,60 @@ class CivsPlanBoardGeometryTest : FunSpec({
         expected.size shouldBe 1035
     }
 
+    test("Auto071 maps entrances on one street without paving the whole road corridor or losing outlying roads") {
+        val source = planBoardParkFixture()
+        val paid = CivsPlanBoardGeometry.layout(source).roadCells
+        val streets = CivsPlanBoardGeometry.streets(source, paid)
+        val ink = CivsPlanBoardGeometry.streetSymbols(source, streets)
+        paid.size shouldBe 1035
+        (streets.size <= 350 && paid.containsAll(streets)) shouldBe true
+        val reached = mutableSetOf(ink.first())
+        val pending = ArrayDeque(reached)
+        while (pending.isNotEmpty()) for (next in pending.removeFirst().neighbours()) {
+            if (next in ink && reached.add(next)) pending += next
+        }
+        reached shouldBe ink
+        for (b in source.buildings.filter { !it.type.isInfrastructure && it.id in source.routes }) {
+            reached.contains(CivPlanBoardCell(b.entrance.x.toLong(), b.entrance.z.toLong())) shouldBe true
+        }
+        val standalone = (0L..12L).mapTo(hashSetOf()) { CivPlanBoardCell(it, 0) }
+        CivsPlanBoardGeometry.streets(source, paid + standalone) shouldBe streets + standalone
+    }
+
+    test("Auto071 tavern keeps its door and joins the same trunk once unless the elbow is obstructed") {
+        val source = planBoardParkFixture()
+        val streets = CivsPlanBoardGeometry.streets(source, CivsPlanBoardGeometry.layout(source).roadCells)
+        val ink = CivsPlanBoardGeometry.streetSymbols(source, streets)
+        for (z in -480L..-475L) ink.contains(CivPlanBoardCell(-413, z)) shouldBe true
+        for (x in -421L..-413L) ink.contains(CivPlanBoardCell(x, -475)) shouldBe true
+        for (z in -471L..-460L) {
+            ink.contains(CivPlanBoardCell(-421, z)) shouldBe true
+            ink.contains(CivPlanBoardCell(-419, z)) shouldBe false
+        }
+        val barrier = planBoardFixtureBuilding().copy(type = BuildingType.WALL,
+            bounds = CivBox(CivPosition(-420, 73, -480), CivPosition(-420, 85, -470)))
+        CivsPlanBoardGeometry.streetSymbols(source.copy(plannedBuildings = listOf(barrier)), streets) shouldBe streets
+    }
+
+    test("built and reserved parks have adjacent numbers, distinct greenery and a separate decoration key") {
+        val source = planBoardParkFixture()
+        val layout = CivsPlanBoardGeometry.layout(source)
+        val parks = layout.entries.filter { it.park }
+        parks.map { it.number to it.future } shouldBe listOf(13 to false, 14 to true)
+        val patches = layout.patches.associate { it.key to it.material }
+        patches["built-${parks.first().id}"] shouldBe "GREEN_CONCRETE"
+        patches["built-${layout.entries.single { it.number == 12 }.id}"] shouldBe "CYAN_CONCRETE"
+        val reserved = requireNotNull(source.plan).plots.single().building
+        patches["future-${reserved.id}-bottom"] shouldBe "GREEN_CONCRETE"
+        patches["future-${reserved.id}-top"] shouldBe "PURPLE_CONCRETE"
+        val site = CivsPlanBoardGeometry.layout(source.copy(plannedBuildings = listOf(reserved)))
+        site.entries.single { it.id == reserved.id }.future shouldBe false
+        site.patches.single { it.key == "planned-${reserved.id}-top" }.material shouldBe "YELLOW_CONCRETE"
+        val compact = CivsPlanBoardGeometry.layout(source.copy(routes = planBoardRasterFixture().routes))
+        compact.patches.single { it.key == "future-${reserved.id}" }.material shouldBe "GREEN_STAINED_GLASS"
+        (compact.displayParts <= 256) shouldBe true
+    }
+
     test("an ACTIVE body and same UUID planned upgrade retain both styles") {
         val original = planBoardAutoFixture()
         val hall = original.buildings.first { it.type == BuildingType.TOWN_HALL }
@@ -181,6 +235,14 @@ class CivsPlanBoardGeometryTest : FunSpec({
         failure.message.orEmpty() shouldContain "route-$second"
     }
 
+    test("dense vector maps shed trim before sacrificing numbered plots or switching to a raster") {
+        val layout = CivsPlanBoardGeometry.layout(planBoardTightFixture())
+        layout.detailed shouldBe false
+        layout.showNumbers shouldBe true
+        layout.rasters.isEmpty() shouldBe true
+        layout.displayParts shouldBe 253
+    }
+
     test("a full city with queued upgrades retains all geometry before optional labels") {
         val base = planBoardRasterFixture()
         val ordinary = base.buildings.mapIndexed { index, building ->
@@ -226,8 +288,8 @@ class CivsPlanBoardGeometryTest : FunSpec({
         layout.roadCells shouldBe CivsPlanBoardGeometry.layout(source).roadCells
         (layout.patches.any { it.key.startsWith("future-") } || layout.rasters.any { it.key.startsWith("future-") }) shouldBe true
         layout.patches.forEach { patch ->
-            (patch.x >= -.840001 && patch.x + patch.width <= 4.720001) shouldBe true
-            (patch.y >= 2.159999 && patch.y + patch.height <= 5.840001) shouldBe true
+            (patch.x >= 1.529999 && patch.x + patch.width <= 5.470001) shouldBe true
+            (patch.y >= 2.159999 && patch.y + patch.height <= 5.620001) shouldBe true
         }
         (layout.displayParts <= 256) shouldBe true
     }
@@ -241,6 +303,20 @@ internal fun planBoardAutoFixture(): CivPlanBoardSnapshot = requireNotNull(CivsP
 internal fun planBoardFixtureBuilding(): CivBuilding = CivBuilding(UUID(83, 1), BuildingType.PLAN_BOARD, 1,
     CivPosition(3, 0, 3), 0, CivsPlanBoardBlueprint.SCHEMATIC_ID, CivsPlanBoardBlueprint.bounds,
     CivPosition(3, 1, 3), BuildingPhase.ACTIVE, control = CivPosition(3, 1, 2))
+
+internal fun planBoardParkFixture(): CivPlanBoardSnapshot {
+    val source = planBoardAutoFixture()
+    fun decoration(id: Long, scheme: String, x: Int, z: Int): CivBuilding {
+        val p = CivPosition(x, 80, z)
+        return CivBuilding(UUID(96, id), BuildingType.DECORATION, 1, p, 0, scheme,
+            CivBox(p, p.copy(x = x + 12, y = 84, z = z + 12)), p.copy(z = z - 1), BuildingPhase.ACTIVE)
+    }
+    val park = decoration(1, CivsParks.SMALL_PARK, -396, -490)
+    val fountain = decoration(2, "fixture/fountain", -448, -530)
+    val reserved = decoration(3, CivsParks.BENCH, -457, -488).copy(phase = BuildingPhase.SITE)
+    return source.copy(name = "Зелёный Бор", layoutKey = "park-and-decoration", buildings = source.buildings + park + fountain,
+        plan = CivSettlementPlan(1, 0, 56, listOf(CivSettlementPlot(reserved, reserved.bounds)), emptyMap(), emptyList(), emptyList()))
+}
 
 internal fun planBoardDenseFixture(): CivPlanBoardSnapshot {
     val source = planBoardAutoFixture()
@@ -274,6 +350,11 @@ internal fun planBoardRasterFixture(): CivPlanBoardSnapshot {
     }
     return source.copy(name = "Извилистые дорожки", layoutKey = "valid-winding-path-stress", center = CivPosition(128, 64, 20),
         buildings = buildings, plannedBuildings = emptyList(), routes = routes)
+}
+
+internal fun planBoardTightFixture(): CivPlanBoardSnapshot {
+    val source = planBoardRasterFixture()
+    return source.copy(routes = source.routes.entries.take(6).associate { it.toPair() })
 }
 
 internal fun planBoardPortraitRasterFixture(): CivPlanBoardSnapshot {

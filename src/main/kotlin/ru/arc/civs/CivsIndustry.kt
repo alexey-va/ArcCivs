@@ -18,7 +18,13 @@ internal data class CivIndustryWork(val building: CivBuilding, val recipe: CivIn
 
 /** Legacy closed recipes keep their saved chain; physical Auto shares ordinary production recipes. */
 internal object CivsIndustry {
-    val processorTypes = setOf(BuildingType.SMELTERY, BuildingType.CRUSHER, BuildingType.BLACKSMITH)
+    val processorTypes = CivsCarpentry.processors + BuildingType.BLACKSMITH
+
+    fun selectedRecipe(building: CivBuilding): String? = when (building.type) {
+        in CivsCarpentry.processors -> CivsProduction.material(building)
+        BuildingType.BLACKSMITH -> building.production?.takeIf { it in setOf("BUCKET", "SHEARS", "IRON_NUGGET", "LANTERN") }
+        else -> null
+    }
 
     private fun recipe(product: CivIndustryProduct): CivIndustryRecipe = when (product) {
         CivIndustryProduct.RAW_IRON -> CivIndustryRecipe("RAW_IRON", BuildingType.QUARRY, 1, CivResearchId.MATERIALS,
@@ -99,7 +105,8 @@ internal object CivsIndustry {
     }
 
     fun view(city: Settlement) = CivIndustryView(city.id, city.autonomy != null, city.autonomy?.products.orEmpty().toMap(),
-        city.buildings.filter { it.type in processorTypes || it.type == BuildingType.QUARRY && city.autonomy != null }.map { building ->
+        city.buildings.filter { it.type in processorTypes && (it.type != BuildingType.STONEMASON || !CivsAutonomy.legacyStock(city)) ||
+            it.type == BuildingType.QUARRY && city.autonomy != null }.map { building ->
             val work = if (CivsAutonomy.legacyStock(city)) autonomousWork(city, building) else null
             val choices = recipes(city, building)
             CivIndustryBuildingView(building.id, building.type, building.production, choices.map { it.id },

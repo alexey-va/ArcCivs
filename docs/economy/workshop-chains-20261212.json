@@ -1,0 +1,204 @@
+{
+  "version": 1,
+  "title": "ArcCivs 0.1.370 → 0.1.371. Партии отделки и освещения",
+  "assumptions": [
+    "Один участник означает один снабжаемый город. Оценка для 1/5/16 городов за 0,25/1/4 активных часа в день. Это допущения по исходнику, без замера серверов.",
+    "При запасе сырья у каждого города 1/4/12 комплектов из шести новых партий в день. Учтена одна партия каждого вида на комплект. Склад готовых предметов, внешнее снабжение и действующие способы ручного крафта вне расчёта.",
+    "Одна штатная партия за цикл, базовое время 60 секунд до учёта голода, снабжения и пути. Город изучил стеклоделие и металлургию. Состав и выпуск каждой партии приведены в соседнем отчёте.",
+    "До изменения эти партии в мастерских недоступны. После учтены валовые выпуск и расход обычных предметов, включая самородки и факелы для фонаря. Комиссии, продажа, курсы и выплаты отсутствуют."
+  ],
+  "participants": [
+    1,
+    5,
+    16
+  ],
+  "currencies": {
+    "vault": {
+      "minor_per_unit": 100,
+      "flows": []
+    },
+    "tokens": {
+      "minor_per_unit": 100,
+      "flows": []
+    },
+    "emerald": {
+      "minor_per_unit": 1,
+      "flows": []
+    },
+    "player_xp": {
+      "minor_per_unit": 1,
+      "flows": []
+    },
+    "elitemobs_crystals": {
+      "minor_per_unit": 1,
+      "flows": []
+    },
+    "GLASS": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "glass_pane",
+          "kind": "burn",
+          "source": "CivsProduction.inputs/amount",
+          "basis": "6 GLASS на одну партию GLASS_PANE",
+          "before": {"enabled": false, "amount_per_event": {"value": "0", "unit": "major"}, "events_per_player_day": [0, 0, 0]},
+          "after": {"enabled": true, "amount_per_event": {"value": "6", "unit": "major"}, "events_per_player_day": [1, 4, 12]}
+        }
+      ]
+    },
+    "GLASS_PANE": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "glass_pane",
+          "kind": "mint",
+          "source": "CivsProduction.inputs/amount",
+          "basis": "16 GLASS_PANE на одну партию GLASS_PANE",
+          "before": {"enabled": false, "amount_per_event": {"value": "0", "unit": "major"}, "events_per_player_day": [0, 0, 0]},
+          "after": {"enabled": true, "amount_per_event": {"value": "16", "unit": "major"}, "events_per_player_day": [1, 4, 12]}
+        }
+      ]
+    },
+    "STONE_BRICKS": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "stone_brick_slab",
+          "kind": "burn",
+          "source": "CivsProduction.inputs/amount",
+          "basis": "3 STONE_BRICKS на одну партию STONE_BRICK_SLAB",
+          "before": {"enabled": false, "amount_per_event": {"value": "0", "unit": "major"}, "events_per_player_day": [0, 0, 0]},
+          "after": {"enabled": true, "amount_per_event": {"value": "3", "unit": "major"}, "events_per_player_day": [1, 4, 12]}
+        },
+        {
+          "id": "stone_brick_stairs",
+          "kind": "burn",
+          "source": "CivsProduction.inputs/amount",
+          "basis": "6 STONE_BRICKS на одну партию STONE_BRICK_STAIRS",
+          "before": {"enabled": false, "amount_per_event": {"value": "0", "unit": "major"}, "events_per_player_day": [0, 0, 0]},
+          "after": {"enabled": true, "amount_per_event": {"value": "6", "unit": "major"}, "events_per_player_day": [1, 4, 12]}
+        }
+      ]
+    },
+    "STONE_BRICK_SLAB": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "stone_brick_slab",
+          "kind": "mint",
+          "source": "CivsProduction.inputs/amount",
+          "basis": "6 STONE_BRICK_SLAB на одну партию STONE_BRICK_SLAB",
+          "before": {"enabled": false, "amount_per_event": {"value": "0", "unit": "major"}, "events_per_player_day": [0, 0, 0]},
+          "after": {"enabled": true, "amount_per_event": {"value": "6", "unit": "major"}, "events_per_player_day": [1, 4, 12]}
+        }
+      ]
+    },
+    "STONE_BRICK_STAIRS": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "stone_brick_stairs",
+          "kind": "mint",
+          "source": "CivsProduction.inputs/amount",
+          "basis": "4 STONE_BRICK_STAIRS на одну партию STONE_BRICK_STAIRS",
+          "before": {"enabled": false, "amount_per_event": {"value": "0", "unit": "major"}, "events_per_player_day": [0, 0, 0]},
+          "after": {"enabled": true, "amount_per_event": {"value": "4", "unit": "major"}, "events_per_player_day": [1, 4, 12]}
+        }
+      ]
+    },
+    "CHARCOAL": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "torch",
+          "kind": "burn",
+          "source": "CivsCarpentry.recipes",
+          "basis": "1 CHARCOAL на одну партию TORCH",
+          "before": {"enabled": false, "amount_per_event": {"value": "0", "unit": "major"}, "events_per_player_day": [0, 0, 0]},
+          "after": {"enabled": true, "amount_per_event": {"value": "1", "unit": "major"}, "events_per_player_day": [1, 4, 12]}
+        }
+      ]
+    },
+    "STICK": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "torch",
+          "kind": "burn",
+          "source": "CivsCarpentry.recipes",
+          "basis": "1 STICK на одну партию TORCH",
+          "before": {"enabled": false, "amount_per_event": {"value": "0", "unit": "major"}, "events_per_player_day": [0, 0, 0]},
+          "after": {"enabled": true, "amount_per_event": {"value": "1", "unit": "major"}, "events_per_player_day": [1, 4, 12]}
+        }
+      ]
+    },
+    "TORCH": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "torch",
+          "kind": "mint",
+          "source": "CivsCarpentry.recipes",
+          "basis": "4 TORCH на одну партию TORCH",
+          "before": {"enabled": false, "amount_per_event": {"value": "0", "unit": "major"}, "events_per_player_day": [0, 0, 0]},
+          "after": {"enabled": true, "amount_per_event": {"value": "4", "unit": "major"}, "events_per_player_day": [1, 4, 12]}
+        },
+        {
+          "id": "lantern",
+          "kind": "burn",
+          "source": "CivsProduction.inputs/amount",
+          "basis": "1 TORCH на одну партию LANTERN",
+          "before": {"enabled": false, "amount_per_event": {"value": "0", "unit": "major"}, "events_per_player_day": [0, 0, 0]},
+          "after": {"enabled": true, "amount_per_event": {"value": "1", "unit": "major"}, "events_per_player_day": [1, 4, 12]}
+        }
+      ]
+    },
+    "IRON_INGOT": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "iron_nugget",
+          "kind": "burn",
+          "source": "CivsProduction.inputs/amount",
+          "basis": "1 IRON_INGOT на одну партию IRON_NUGGET",
+          "before": {"enabled": false, "amount_per_event": {"value": "0", "unit": "major"}, "events_per_player_day": [0, 0, 0]},
+          "after": {"enabled": true, "amount_per_event": {"value": "1", "unit": "major"}, "events_per_player_day": [1, 4, 12]}
+        }
+      ]
+    },
+    "IRON_NUGGET": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "iron_nugget",
+          "kind": "mint",
+          "source": "CivsProduction.inputs/amount",
+          "basis": "9 IRON_NUGGET на одну партию IRON_NUGGET",
+          "before": {"enabled": false, "amount_per_event": {"value": "0", "unit": "major"}, "events_per_player_day": [0, 0, 0]},
+          "after": {"enabled": true, "amount_per_event": {"value": "9", "unit": "major"}, "events_per_player_day": [1, 4, 12]}
+        },
+        {
+          "id": "lantern",
+          "kind": "burn",
+          "source": "CivsProduction.inputs/amount",
+          "basis": "8 IRON_NUGGET на одну партию LANTERN",
+          "before": {"enabled": false, "amount_per_event": {"value": "0", "unit": "major"}, "events_per_player_day": [0, 0, 0]},
+          "after": {"enabled": true, "amount_per_event": {"value": "8", "unit": "major"}, "events_per_player_day": [1, 4, 12]}
+        }
+      ]
+    },
+    "LANTERN": {
+      "minor_per_unit": 1,
+      "flows": [
+        {
+          "id": "lantern",
+          "kind": "mint",
+          "source": "CivsProduction.inputs/amount",
+          "basis": "1 LANTERN на одну партию LANTERN",
+          "before": {"enabled": false, "amount_per_event": {"value": "0", "unit": "major"}, "events_per_player_day": [0, 0, 0]},
+          "after": {"enabled": true, "amount_per_event": {"value": "1", "unit": "major"}, "events_per_player_day": [1, 4, 12]}
+        }
+      ]
+    }
+  }
+}

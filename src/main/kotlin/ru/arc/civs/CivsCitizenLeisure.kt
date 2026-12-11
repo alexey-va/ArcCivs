@@ -3,6 +3,7 @@ package ru.arc.civs
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.World
+import ru.arc.paper.npc.PacketNpcPose
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.random.Random
@@ -24,13 +25,15 @@ internal data class CitizenRemark(val key: String, val tick: Int) {
     fun visible(now: Int): String? = key.takeIf { now - tick in 0 until CITIZEN_BUBBLE_TICKS }
 }
 
+private const val CHILD_PARK_REMARK = "workers.street-park-child"
+
 internal fun citizenIdleForRemark(actor: CitizenActor, worker: CivWorker): Boolean =
-    actor.cycle.phase == CitizenPhase.IDLE && actor.plan.idleReason in IDLE_REMARK_REASONS &&
+    actor.cycle.phase == CitizenPhase.IDLE && (actor.plan.idleReason in IDLE_REMARK_REASONS ||
+        actor.plan.idleReason == "playing" && actor.idleRemark?.key == CHILD_PARK_REMARK) &&
         CivsResidents.hunger(worker) > 14 && worker.cargo == null && worker.pendingStock == null
 
 private val IDLE_REMARK_REASONS = setOf("unassigned", "no-construction", "no-research", "waiting-orders",
     "waiting-reassignment", "waiting-growth", "storage-surplus")
-private val IDLE_REMARK_LINES = List(12) { "workers.idle-remark.line-$it" }
 
 /** Campfire, conversation and idle-walk admission and interruption. */
 internal class CivsCitizenLeisure(
@@ -47,6 +50,7 @@ internal class CivsCitizenLeisure(
     private val routes get() = routesOwner()
     private val logistics get() = logisticsOwner()
     private val life get() = lifeOwner()
+    val news = CivsVillageNews { Bukkit.getCurrentTick() }
     val nap = CivsCitizenNap(runtime, collisionsOwner)
     private val idleSpeakers = mutableSetOf<CitizenActor>()
     var viewers: List<CitizenViewer> = emptyList()
@@ -62,6 +66,7 @@ internal class CivsCitizenLeisure(
             }
         }
     var conversations: CitizenConversationDeck? = null
+    private var nextStreetCheck: Int? = null
 
     private fun observed(actor: CitizenActor): Boolean = viewers.isNotEmpty() && actor.npc.isValid &&
         citizenHasViewer(actor.worldId, actor.npc.location.point(), viewers, CITIZEN_CONVERSATION_RANGE)
@@ -89,15 +94,75 @@ internal class CivsCitizenLeisure(
         // A returning audience or newly idle group does not replay missed remarks together.
         if (tick - due > 40 || actor.transferRemark?.visible(tick) != null || !observed(actor)) return
         val previous = actor.idleRemark?.key
-        actor.idleRemark = CitizenRemark(IDLE_REMARK_LINES.filterNot { it == previous }.random(), tick)
+        actor.idleRemark = CitizenRemark(residentIdleRemark(worker.id, previous), tick)
         idleSpeakers += actor
     }
 
     fun releaseUnseen(remaining: List<CitizenViewer>) {
         viewers = remaining
         for (actor in runtime.actors.values) {
+            if (actor.streetScene != null && !citizenHasViewer(actor.worldId, actor.npc.location.point(), remaining, 6))
+                actor.releaseStreetScene()
             if (actor.social.visit != null && !observed(actor)) stopCamp(actor, "audience-left")
         }
+    }
+
+    /** One spectator from the current audience. A passing wave leaves the entire walk to its movement owner. */
+    fun streetScene(actor: CitizenActor, worker: CivWorker, world: World, previous: CitizenStreetScene?): Boolean {
+        if (viewers.isEmpty() || actor.traversal != null || actor.pendingChunkTarget != null ||
+            actor.social.visit != null || actor.mealVisit != null || actor.mentorVisit != null) return false
+        val tick = Bukkit.getCurrentTick()
+        if (previous == null) {
+            if (nextStreetCheck?.let { tick - it < 0 } == true || actor.nextStreetTick?.let { tick - it < 0 } == true ||
+                actor.idleRemark?.visible(tick) != null || actor.transferRemark?.visible(tick) != null ||
+                actor.nextIdleRemarkTick?.let { tick - it >= 0 } == true) return false
+            actor.nextStreetTick = tick + 40 + Math.floorMod(actor.workerId.hashCode(), 41)
+        } else if (previous.finished(tick) || actor.route != null) return false
+        val child = CivsResidents.isChild(worker)
+        if (child && CivsResidents.hunger(worker) <= 14 || !child && !citizenIdleForRemark(actor, worker) ||
+            actor.npc.isSeated || actor.npc.pose != PacketNpcPose.STANDING) return false
+        val route = actor.route
+        if (route != null && (route.wanderWalk == null || citizenObservedTravelStatus("wandering", route) != "wandering")) return false
+        val at = actor.npc.location
+        val feet = at.point()
+        val visitor = viewers.firstOrNull { it.worldId == actor.worldId && abs(it.point.y - feet.y) <= 1.5 &&
+            it.point.distanceSquared(feet) in 2.25..36.0 &&
+            (previous == null || it.point.distanceSquared(previous.viewer) <= 9.0) }?.point ?: return false
+        val eye = at.add(0.0, actor.npc.eyeHeight, 0.0)
+        val focus = Location(world, visitor.x, visitor.y + 1.62, visitor.z)
+        val (yaw, pitch) = citizenLookDirection(eye, focus)
+        if (route != null && abs(citizenAngleChange(actor.npc.bodyYaw, yaw)) > 55f) return false
+        if (!citizenBlockTraceReady(world, eye, CivPosition(focus.blockX, focus.blockY, focus.blockZ))) return false
+        if (previous == null || previous.enteringBeat(tick)) {
+            // Share a four-tick backoff on a blocked sightline.
+            if (previous == null) nextStreetCheck = tick + 4
+            if (!threats.visible(eye, focus)) return false
+        }
+        fun shelteredRain() = !child && world.hasStorm() && world.getHighestBlockYAt(eye.blockX, eye.blockZ) > eye.blockY &&
+            world.getHighestBlockYAt(focus.blockX, focus.blockZ) < focus.blockY
+        if (previous?.action == CitizenStreetAction.RAIN && !shelteredRain()) return false
+        val scene = previous ?: run {
+            actor.nextStreetTick = tick + 900 + Math.floorMod(actor.workerId.hashCode(), 601)
+            nextStreetCheck = tick + 80
+            if (route != null) {
+                actor.npc.swingOffHand()
+                if (route.wanderWalk?.territory?.nearPark(feet) == true) {
+                    actor.idleRemark = CitizenRemark(if (child) CHILD_PARK_REMARK else "workers.street-park", tick)
+                    if (!child) actor.nextIdleRemarkTick = tick + Random.nextInt(1_200, 2_101)
+                    idleSpeakers += actor
+                }
+                return false
+            }
+            val action = citizenStreetAction(child, shelteredRain(), world.time) ?: return false
+            CivsDiagnostics.event("citizen_street_scene", "city" to actor.cityId, "worker" to actor.workerId, "action" to action)
+            CitizenStreetScene(action, tick, visitor)
+        }
+        scene.perform(actor, tick, yaw, pitch)
+        if (scene.action == CitizenStreetAction.RAIN && tick - scene.startedAt >= 20) {
+            actor.idleRemark = CitizenRemark("workers.street-rain", scene.startedAt + 20)
+            idleSpeakers += actor
+        }
+        return true
     }
 
     fun speak(actor: CitizenActor, event: CitizenVoiceEvent) {
@@ -111,6 +176,7 @@ internal class CivsCitizenLeisure(
     }
 
     fun stopCamp(actor: CitizenActor, reason: String = "interrupted") {
+        actor.releaseStreetScene()
         if (actor.idleNap != null) nap.stop(actor)
         val visit = actor.social.visit ?: return
         actor.social.finish(Bukkit.getCurrentTick())
@@ -337,7 +403,7 @@ internal class CivsCitizenLeisure(
                 runtime.statuses[actor.workerId] = "meeting"
                 return true
             }
-            CitizenConversation(requireNotNull(conversations).draw(), actor.workerId, tick).also {
+            CitizenConversation(news.conversation(city, tick) ?: requireNotNull(conversations).draw(), actor.workerId, tick).also {
                 visit.conversation = it
                 otherVisit.conversation = it
             }

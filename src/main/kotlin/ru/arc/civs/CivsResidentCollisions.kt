@@ -1,6 +1,8 @@
 package ru.arc.civs
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import org.bukkit.Bukkit
+import org.bukkit.Chunk
 import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.entity.Player
@@ -18,6 +20,53 @@ import ru.arc.paper.npc.PacketPlayerNpc
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.floor
+
+/** Frozen feet for this frame only. A crowded cell drops excess candidates instead of scanning the crowd. */
+internal class CitizenPedestrians(val tick: Long) {
+    private class Body(val id: UUID, val world: UUID, val at: CitizenPoint, val half: Double, val height: Double,
+                       val heading: Float?)
+    class Encounter(val distance: Double, val side: Double, val oncoming: Boolean, val yields: Boolean)
+
+    private val cells = Long2ObjectOpenHashMap<MutableList<Body>>()
+    private var attempts = 4
+
+    fun add(id: UUID, world: UUID, at: CitizenPoint, scale: Double, height: Double, heading: Float?) {
+        val key = Chunk.getChunkKey(floor(at.x).toInt() shr 2, floor(at.z).toInt() shr 2)
+        val bucket = cells[key] ?: ArrayList<Body>(2).also { cells[key] = it }
+        if (bucket.size < 6) bucket += Body(id, world, at, .3 * scale, height, heading)
+    }
+
+    /** Probe nine four-block cells at most. Only four walkers per frame can check a bend against terrain. */
+    fun encounter(id: UUID, at: Location, dx: Double, dz: Double): Encounter? {
+        if (attempts == 0) return null
+        val x = at.blockX shr 2
+        val z = at.blockZ shr 2
+        val self = cells[Chunk.getChunkKey(x, z)]?.firstOrNull { it.id == id } ?: return null
+        var nearest: Encounter? = null
+        for (i in x - 1..x + 1) for (j in z - 1..z + 1) {
+            val bucket = cells[Chunk.getChunkKey(i, j)] ?: continue
+            for (other in bucket) {
+                if (other === self || other.world != self.world ||
+                    other.at.y >= at.y + self.height || at.y >= other.at.y + other.height) continue
+                val rx = other.at.x - at.x
+                val rz = other.at.z - at.z
+                val ahead = rx * dx + rz * dz
+                if (ahead !in .45..2.3 || ahead >= (nearest?.distance ?: Double.MAX_VALUE)) continue
+                val lateral = rz * dx - rx * dz
+                val clearance = (self.half + other.half) * (abs(dx) + abs(dz)) + .06
+                if (abs(lateral) >= clearance) continue
+                val angle = other.heading?.let { abs(citizenAngleChange(at.yaw, it)) }
+                if (angle != null && angle < 45f && ahead > 1.0) continue
+                val oncoming = angle != null && angle > 135f
+                // Both approaching walkers keep right. Against a stationary body leave the full width.
+                val shift = (clearance - abs(lateral)) * (if (oncoming) .5 else 1.0)
+                nearest = Encounter(ahead, if (lateral > .001) -shift else shift, oncoming, id > other.id)
+            }
+        }
+        if (nearest != null) attempts--
+        return nearest
+    }
+}
 
 /**
  * Physical resident bodies belong to this domain, not to the packet renderer.

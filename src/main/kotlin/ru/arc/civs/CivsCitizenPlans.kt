@@ -78,9 +78,7 @@ internal fun citizenPlan(city: Settlement, worker: CivWorker, courier: CivCourie
         workplace == null -> "building-unavailable"
         else -> null
     }
-    val recipeKey = industry?.recipe?.id ?: assigned?.takeIf { !autonomous &&
-        (it.type in setOf(BuildingType.SMELTERY, BuildingType.CRUSHER) ||
-            it.type == BuildingType.BLACKSMITH && CivsProduction.material(it) in setOf("BUCKET", "SHEARS")) }?.let(CivsProduction::material)
+    val recipeKey = industry?.recipe?.id ?: assigned?.takeUnless { autonomous }?.let(CivsIndustry::selectedRecipe)
     return CitizenPlan(CitizenToken(worker.assignment, worker.completedCycles, worker.nextDeliveryAt, order?.id,
         researchProjectId = research?.id, industryRecipe = recipeKey),
         storage, workplace, workType,

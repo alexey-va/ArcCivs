@@ -659,6 +659,13 @@ class CivsCitizens(
         residentUpdates.remove(workerId)?.let { residentGroups[it.group].remove(it) }
     }
 
+    internal val news get() = leisure.news
+
+    internal fun cityPublished(previous: Settlement?, current: Settlement?) {
+        retireRemovedResidents(previous, current)
+        news.publish(previous, current)
+    }
+
     /** A published roster removal cancels its actor before any later handoff or movement tick. */
     internal fun retireRemovedResidents(previous: Settlement?, current: Settlement?) {
         if (previous == null || actors.isEmpty()) return

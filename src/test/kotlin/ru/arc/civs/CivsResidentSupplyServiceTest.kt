@@ -58,11 +58,47 @@ class CivsResidentSupplyServiceTest : FunSpec({
             CivsEquipment.slots(h.service.city(player)!!.workers.single())[4] shouldBe CivResidentItem("IRON_AXE", 1)
             player.inventory.storageContents.filterNotNull().filterNot { it.type.isAir } shouldBe emptyList()
             issue.isDone shouldBe false
+            h.service.residentGreeting(ready.id, worker.id, player.uniqueId) shouldBe null
             journal.complete(tx); h.tick(); h.commit(); issue.join()
+            h.service.residentGreeting(ready.id, worker.id, player.uniqueId) shouldBe "workers.village.tool"
             CivsEquipment.slots(h.service.city(player)!!.workers.single())[4] shouldBe CivResidentItem("IRON_PICKAXE", 1)
             h.service.giveRequestedTool(player, worker.id).isCompletedExceptionally shouldBe true
             verify(exactly = 1) { h.store.saveInventoryTransaction(any()) }
             player.inventory.storageContents.filterNotNull().filterNot { it.type.isAir } shouldBe emptyList()
+        }
+    }
+
+    test("a researcher receives a book in the university barrel and thanks only the donor on the reopened card") {
+        serviceScenario(storageFactory = { CivsStorage(it, ru.arc.paper.playerstate.PaperPlayerDataPersistence { }) { emptyArray() } }) { h ->
+            val player = object : org.mockbukkit.mockbukkit.entity.PlayerMock(h.paper.server, "ResearchHelper") {
+                override fun closeDialog() = Unit
+            }.also(h.paper.server::addPlayer)
+            player.addAttachment(h.plugin, "arccivs.use", true)
+            player.teleport(Location(h.world, 10.0, 65.0, 0.0))
+            player.inventory.setItem(0, ItemStack(Material.BOOK))
+            val university = h.city.buildings.last().copy(type = BuildingType.UNIVERSITY, control = CivPosition(10, 64, 0))
+            val barrel = h.world.getBlockAt(10, 64, 0).also { it.type = Material.BARREL }.state as org.bukkit.block.Barrel
+            val worker = h.city.workers.first().copy(assignment = university.id, nextDeliveryAt = 1)
+            val ready = h.city.copy(owner = player.uniqueId, memberNames = mapOf(player.uniqueId.toString() to player.name),
+                buildings = listOf(h.city.buildings.first(), university), workers = listOf(worker), stock = Stock(),
+                inventory = CivInventory(CivStorageMode.PHYSICAL), research = CivResearchState(setOf(CivResearchId.MATERIALS)))
+            val city = CivsResearch.begin(ready, CivResearchId.METALLURGY, UUID.randomUUID(), h.time)
+            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(city))
+            every { h.store.saveInventoryTransaction(any()) } answers { CompletableFuture.completedFuture(firstArg()) }
+            every { h.store.deleteInventoryTransaction(any()) } returns CompletableFuture.completedFuture(true)
+            h.start()
+            RequestDialog(h, player).use { dialog ->
+                dialog.ui.openWorker(player, city.id, worker.id)
+                dialog.click(dialog.action("give_request"))
+                h.tick()
+                h.service.residentGreeting(city.id, worker.id, player.uniqueId) shouldBe null
+                h.commit()
+                player.inventory.getItem(0) shouldBe null
+                barrel.inventory.getItem(0) shouldBe ItemStack(Material.BOOK)
+                h.service.residentGreeting(city.id, worker.id, h.owner) shouldBe null
+                val thanks = plainText(dialog.ui.tr(player, "workers.village.supplies"))
+                dialog.screen.body.any { plainText(it.text).contains(thanks) } shouldBe true
+            }
         }
     }
 

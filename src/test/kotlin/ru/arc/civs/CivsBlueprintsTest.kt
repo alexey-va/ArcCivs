@@ -17,6 +17,51 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 
 class CivsBlueprintsTest : FunSpec({
+    test("warehouse banks face a reachable aisle without changing double chests or guessing through a wall") {
+        val cells = mutableMapOf<ArcSchematicPoint, String>()
+        for (x in 0..6) for (z in 0..5) cells[ArcSchematicPoint(x, 0, z)] = "minecraft:stone"
+        for (x in 0..6) for (y in 1..3) cells[ArcSchematicPoint(x, y, 0)] = "minecraft:stone"
+        fun barrel(face: String) = "minecraft:barrel[facing=$face,open=false]"
+        fun chest(face: String, type: String) = "minecraft:chest[facing=$face,type=$type,waterlogged=false]"
+        listOf("west", "south", "east").forEachIndexed { i, face -> cells[ArcSchematicPoint(2 + i, 1, 1)] = barrel(face) }
+        cells[ArcSchematicPoint(2, 2, 1)] = chest("south", "right")
+        cells[ArcSchematicPoint(3, 2, 1)] = chest("south", "left")
+        cells[ArcSchematicPoint(4, 2, 1)] = chest("east", "single")
+        val source = BlueprintCellsSnapshot(ArcSchematicPoint(0, 0, 0), ArcSchematicPoint(6, 4, 5), ArcSchematicPoint(3, 0, 6), cells)
+        val building = blueprintBuilding(source, CivPosition(0, 0, 0), ArcSchematicPoint(1, 1, 5)).copy(type = BuildingType.WAREHOUSE)
+        fun changes() = CivsBlueprintInteriors.storage(CivsAuthoredInterior(building, source, setOf("barrel", "chest")))
+        changes() shouldBe mapOf(ArcSchematicPoint(2, 1, 1) to barrel("south"), ArcSchematicPoint(4, 1, 1) to barrel("south"),
+            ArcSchematicPoint(4, 2, 1) to chest("south", "single"))
+        for (y in 1..3) cells[ArcSchematicPoint(4, y, 2)] = "minecraft:stone"
+        changes().isEmpty() shouldBe true
+    }
+
+    test("a raised dining table drops between opposing chairs and leaves unrelated wool intact") {
+        val center = ArcSchematicPoint(3, 1, 2)
+        val top = center.copy(y = 2)
+        val table = CivTavernFurniture("table", "table", CivPosition(0, 1, -4), null, "table", "main",
+            "minecraft:cyan_carpet", "fixture/tavern", "a".repeat(64))
+        fun chair(face: String) = "minecraft:oak_stairs[facing=$face,half=bottom,shape=straight,waterlogged=false]"
+        val cells = mutableMapOf(center to table.state, top to "minecraft:green_wool", center.copy(y = 0) to "minecraft:cobblestone",
+            center.copy(z = 1) to chair("north"), center.copy(z = 3) to chair("south"), top.copy(x = 1) to "minecraft:green_wool")
+        val source = BlueprintCellsSnapshot(ArcSchematicPoint(0, 0, 0), ArcSchematicPoint(6, 4, 5), ArcSchematicPoint(3, 0, 6), cells)
+        fun changes() = CivsBlueprintInteriors.tables(source, listOf(table))
+        val revised = changes()
+        revised shouldBe mapOf(center to "minecraft:green_wool", top to table.state)
+        MockBukkitTestRuntime.open().use {
+            val tavern = blueprintBuilding(source, CivPosition(0, 0, 0), ArcSchematicPoint(1, 1, 5)).copy(type = BuildingType.TAVERN)
+            val plan = CivPlacementPlan(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), tavern, cells.map { (p, state) ->
+                CivPlanBlock(CivPosition(p.x, p.y, p.z), state, revised[p] ?: state)
+            })
+            CivsMaterials.required(plan) shouldBe mapOf("GREEN_WOOL" to 1L, "CYAN_CARPET" to 1L)
+            val billed = civsMaterialBatches(plan, atomicPairs = true).flatMap { civsBatchBlocks(plan, it) }
+            billed shouldBe plan.blocks.filter { it.before != it.after }
+            CivsMaterials.required(plan.copy(blocks = plan.blocks.map { it.copy(before = it.after) })).isEmpty() shouldBe true
+        }
+        cells[center.copy(z = 3)] = chair("north")
+        changes().isEmpty() shouldBe true
+    }
+
     test("sleep room extraction stays on the source executor and returns detached floor coordinates") {
         val pending = ArrayDeque<Runnable>()
         val cells = buildMap {
@@ -631,7 +676,7 @@ private class BlueprintGeometrySnapshot(
 
 private fun blueprintMarker(point: ArcSchematicPoint) = ArcSchematicBlock(point, "minecraft:structure_void", false, false)
 
-private class BlueprintCellsSnapshot(
+internal class BlueprintCellsSnapshot(
     override val minimum: ArcSchematicPoint,
     override val maximum: ArcSchematicPoint,
     override val origin: ArcSchematicPoint,
@@ -660,7 +705,7 @@ private class BlueprintCellsSnapshot(
         BlueprintCellsSnapshot(minimum, maximum, origin, data)
 }
 
-private class BlueprintLibraries(
+internal class BlueprintLibraries(
     capturedRoot: Path = Path.of("captured"),
     executor: Executor = Executor { it.run() },
     dataVersion: Int = 0,

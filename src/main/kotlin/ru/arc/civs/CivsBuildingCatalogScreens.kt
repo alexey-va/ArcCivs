@@ -151,8 +151,38 @@ internal fun CivsUi.showOffer(player: Player, type: BuildingType, error: Compone
         error?.let(::body),
     ), buildList {
         if (requiredResearch != null) add(button(player, "research", "research.open", PERSONAL) { showResearchDetail(player, city.id, requiredResearch) })
+        if (eligible && type == BuildingType.DECORATION && host.parks().isNotEmpty())
+            add(button(player, "parks", "buildings.parks", LAND) { showParks(player) })
         if (eligible) add(button(player, "prepare", "buildings.prepare", COMMIT, appearance = Action.FOUND) { showBuildingStyles(player, type) })
     }, reopen = { showOffer(player, type) }, cityId = city.id)
+}
+
+
+private fun CivsUi.showParks(player: Player, error: Component? = null) {
+    val city = city(player) ?: return
+    val choices = host.parks().sortedBy { it.style != city.style }
+    present(player, "civs.parks", "buildings.parks-title", listOfNotNull(
+        tableNote(tr(player, "buildings.parks-help")), error?.let(::body),
+    ), buildList {
+        choices.forEachIndexed { index, plot ->
+            val kind = when (plot.label) {
+                "parkbench", "bench" -> "bench"
+                "seating_area_rural", "seating_area_urban" -> "seats"
+                "small_park1" -> "flowers"
+                "small_park2" -> "lights"
+                "small" -> "shire"
+                else -> "garden"
+            }
+            val label = tr(player, "buildings.park-$kind", "width" to plot.size[0], "depth" to plot.size[2])
+            val hint = civsJoinText(Component.newline(), listOf(text.style(player, plot.style),
+                tr(player, "buildings.variant-size", "width" to plot.size[0], "depth" to plot.size[2], "height" to plot.size[1])))
+            add(valueButton(player, "park_$index", "common.destination", label, LAND, hint) {
+                beginSelection(player, { host.beginBlueprintSelection(player, plot.type, plot.style, plot.id) }) {
+                    showParks(player, it)
+                }
+            })
+        }
+    }, reopen = { showParks(player) }, cityId = city.id)
 }
 
 
@@ -171,7 +201,7 @@ internal fun CivsUi.showBuildingStyles(player: Player, type: BuildingType, page:
                 if (style == city.style) LAND else WHITE) {
                 val choices = host.blueprintChoices(type, style)
                 if (type == BuildingType.DECORATION && choices.size > 1) showBlueprintCategories(player, style)
-                else if (choices.size > 1) showBlueprintChoices(player, type, style)
+                else if (choices.size > 1 || choices.singleOrNull()?.workshop != null) showBlueprintChoices(player, type, style)
                 else beginSelection(player, {
                     if (choices.size == 1) host.beginBlueprintSelection(player, type, style, choices.single().id)
                     else host.beginBuildingSelection(player, type, style)
@@ -207,17 +237,29 @@ internal fun CivsUi.showBlueprintChoices(player: Player, type: BuildingType, sty
     present(player, "civs.blueprint-choices", "buildings.variant-title", listOfNotNull(
         body(civsJoinText(text.literal(" · "), listOf(text.building(player, type), text.style(player, style)))),
         category?.let { body(tr(player, "blueprint-category.$it")) },
-        body(player, "buildings.variant-help"), error?.let(::body),
+        if (choices.any { it.workshop != null }) tableNote(tr(player, "buildings.variant-workshop-help"))
+        else body(player, "buildings.variant-help"),
+        error?.let(::body),
     ), buildList {
         choices.drop(current * PAGE_SIZE).take(PAGE_SIZE).forEachIndexed { index, choice ->
             val number = current * PAGE_SIZE + index + 1
             val sized = choice.size.size == 3
-            val label = if (sized) tr(player, "buildings.variant-choice", "number" to number,
+            val workshop = choice.workshop
+            val labelKey = workshop?.let { "buildings.variant-${it.name.lowercase(Locale.ROOT)}" } ?: "buildings.variant-choice"
+            val label = if (sized) tr(player, labelKey, "number" to number,
                 "width" to choice.size[0], "depth" to choice.size[2]) else tr(player, "buildings.variant-number", "number" to number)
-            val hint = tr(player, "buildings.variant-levels", "level" to choice.maxLevel).let { levels ->
-                if (sized) levels.append(Component.newline()).append(tr(player, "buildings.variant-size",
-                    "width" to choice.size[0], "depth" to choice.size[2], "height" to choice.size[1])) else levels
-            }
+            val hint = civsJoinText(Component.newline(), listOfNotNull(
+                workshop?.let {
+                    val item = materialName(player, it.output)
+                    val research = it.research
+                    if (research != null && !CivsResearch.has(city, research))
+                        tr(player, "buildings.variant-research", "item" to item, "research" to researchName(player, research))
+                    else tr(player, "buildings.variant-product", "item" to item)
+                },
+                tr(player, "buildings.variant-levels", "level" to choice.maxLevel),
+                if (sized) tr(player, "buildings.variant-size",
+                    "width" to choice.size[0], "depth" to choice.size[2], "height" to choice.size[1]) else null,
+            ))
             add(valueButton(player, "variant_$index", "common.destination", label, buildingColor(type), hint) {
                 beginSelection(player, { host.beginBlueprintSelection(player, type, style, choice.id) }) {
                     showBlueprintChoices(player, type, style, current, it, category)

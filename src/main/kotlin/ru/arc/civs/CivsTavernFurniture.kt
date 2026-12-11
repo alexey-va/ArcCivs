@@ -63,6 +63,14 @@ internal object CivsTavernFurniture {
                 row["currentVanillaBlockState"].asString, row["sourceId"].asString, row["sourceSha256"].asString)
         }.orEmpty()
 
+    /** Exact floor and upper-cell pairs from the v2 dining proofs, shared by new and already built taverns. */
+    fun raisedWool(base: String): String? = when (base) {
+        "minecraft:cyan_carpet", "minecraft:lime_carpet" -> "minecraft:green_wool"
+        "minecraft:yellow_carpet" -> "minecraft:yellow_wool"
+        "minecraft:air" -> "minecraft:white_wool"
+        else -> null
+    }
+
     fun state(building: CivBuilding, record: CivTavernFurniture): String = Bukkit.createBlockData(record.state).apply {
         when (Math.floorMod(building.rotation / 90, 4)) {
             1 -> rotate(StructureRotation.CLOCKWISE_90)

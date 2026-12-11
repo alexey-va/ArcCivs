@@ -288,8 +288,13 @@ internal class CivsStorageActions(
         val refreshing = snapshot == null || !residentSupplies.craftObservationCurrent(city)
         if (refreshing && city.workers.any { it.assignment == buildingId && !CivsResidents.isChild(it) })
             authority.requestSupplyEvidence(city.id)
+        val recipes = CivsCarpentry.views(building.type)
+        val available = if (building.type == BuildingType.SAWMILL) recipes else {
+            val outputs = CivsProduction.options(city, building)
+            recipes.filter { it.material in outputs }
+        }
         return CivCarpentryView(building.level, !CivsRules.productionAvailable(city, building),
-            refreshing, orders, CivsCarpentry.views(building.type))
+            refreshing, orders, available)
     }
 
     fun setStorageMode(player: Player, mode: CivStorageMode): CompletableFuture<Unit> = authority.cityAction("storage_mode", player, "mode" to mode) { city ->

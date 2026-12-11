@@ -71,8 +71,8 @@ object CivsLogistics {
         return when {
             building.type in CivsCarpentry.processors && building.production == null ->
                 CivsProduction.options(city, building).toSet()
-            building.type == BuildingType.BLACKSMITH -> CivsCarpentry.recipes.asSequence()
-                .filter { it.workshop == building.type && it.level <= building.level }.map { it.material }.toSet()
+            building.type == BuildingType.BLACKSMITH -> CivsProduction.options(city, building).intersect(CivsProduction.forgeOrders)
+            building.type == BuildingType.SAWMILL -> setOf("TORCH")
             else -> emptySet()
         }
     }

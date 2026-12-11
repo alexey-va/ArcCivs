@@ -4,6 +4,7 @@ import org.bukkit.Material
 import org.bukkit.World
 import org.bukkit.block.Block
 import org.bukkit.block.data.Ageable
+import org.bukkit.block.data.Waterlogged
 
 internal val CivWorldWork.seedCompost: Boolean get() = status == "fertilizing" && "WHEAT_SEEDS" in inputs
 internal val CivWorldWork.worksWithFullFarmStore: Boolean get() = !autonomousVisual &&
@@ -85,7 +86,7 @@ internal class CivsFarmWorksite(val building: CivBuilding) {
         read: (CivPosition, Boolean) -> Block?, admit: (CivPosition) -> Attempt): Selection? {
         if (immature.isEmpty()) return null
         val irrigation = CivsWorksiteLayouts.irrigation(building)
-        val water = irrigation.filter { read(it, false)?.type == Material.WATER }
+        val water = irrigation.filter { irrigated(building, read(it, false)) }
         val expanded = building.farmFieldVersion == CivsFarmFields.VERSION
         if (!expanded && water.size != irrigation.size) return null
         val pendingSoil = pending?.let { it.copy(y = it.y - 1) }
@@ -117,11 +118,14 @@ internal class CivsFarmWorksite(val building: CivBuilding) {
         val availableWater = ArrayList<CivPosition>()
         for (point in CivsWorksiteLayouts.irrigation(building)) {
             val block = read(point, true) ?: return Selection.Unavailable
-            if (block.type == Material.WATER) {
+            if (irrigated(building, block)) {
                 if (expanded) availableWater += point
                 continue
             }
             irrigationReady = false
+            // An authored waterlogged slab or trapdoor is never a hole to excavate.
+            if (CivsWorksiteLayouts.coveredIrrigation(building)) return need(CivWorkNeed("worksite-obstacle",
+                point = point, reason = "irrigation-ground", blockMaterial = block.type.name))
             if (expanded && claimed(point)) continue
             if (expanded && point in draining) {
                 val top = read(point.copy(y = point.y + 1), true) ?: return Selection.Unavailable
@@ -259,6 +263,9 @@ internal class CivsFarmWorksite(val building: CivBuilding) {
     }
 
     companion object {
+        fun irrigated(building: CivBuilding, block: Block?): Boolean = block?.type == Material.WATER ||
+            CivsWorksiteLayouts.coveredIrrigation(building) && (block?.blockData as? Waterlogged)?.isWaterlogged == true
+
         private const val COMPOST_SEEDS = 16L
         val COMPOST_INPUTS = mapOf("WHEAT_SEEDS" to COMPOST_SEEDS)
 

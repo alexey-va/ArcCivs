@@ -80,6 +80,8 @@ internal class CivsAutoSupplies {
             val craftReserves = linkedMapOf<UUID, MutableMap<String, Long>>()
             val desired = linkedMapOf<UUID, MutableMap<String, Long>>()
             val garrison = CivsVillageProvisions.tower(city)?.id
+            // While a workshop makes an intermediate, importing the finished order would cancel its own demand.
+            val commissioned = crafts.values.groupBy { it.targetBuildingId to it.demandMaterial }
             // Imports may cover goods the village cannot make. Its own suppliers get the orders for their products.
             val localProducts = if (garrison == null) emptySet() else buildSet {
                 city.buildings.filter { it.id in active && it.control != null }.forEach { building ->
@@ -216,6 +218,9 @@ internal class CivsAutoSupplies {
                         .coerceIn(0, BUFFER_PER_MATERIAL)
                     val shortage = required - (local?.stock?.get(material) ?: 0L) - pending(buildingId, material)
                     if (shortage <= 0 || material != "BREAD" && material in localProducts) return@material
+                    if (commissioned[buildingId to material].orEmpty().any { job ->
+                            job.buildingId == buildingId || sources.any { it.id == job.buildingId }
+                        }) return@material
                     // Food enters a real depot; the ordinary tavern request owns its physical courier delivery.
                     val depot = if (building.type == BuildingType.TAVERN && material == "BREAD") targetRelays.filter {
                         CivSupplyRoom(it.capacity, snapshot.stackSizes).fits(material) > 0

@@ -358,6 +358,9 @@ class CivsUiTest : FunSpec({
             h.city = h.city!!.copy(research = CivResearchState(CivResearchId.entries.toSet()))
             h.ui.openBuilding(h.player, base.id, actual.id); h.click("production")
             h.screen.buttons.count { it.id.value.startsWith("production_") } shouldBe 4
+            // Four full recipes, one current selection and the top/bottom edges of the panel.
+            val recipes = h.screen.body.single { "→" in plainText(it.text) }
+            plainText(recipes.text).lines().size shouldBe 7
             System.getenv("CIVS_UI_PREVIEW_OUT")?.let { exportUiScreen(it, "industry-native-unlocked-$language", h.screen, listOf(640, 360)) }
             h.city = h.city!!.copy(research = null)
             h.open(); h.click("buildings"); h.click("catalog")
@@ -1552,7 +1555,7 @@ class CivsUiTest : FunSpec({
             every { h.host.workerRequest(h.player, worker.id) } answers { request }
             every { h.host.workerStatus(worker.id) } returns "workers.status.waiting-cobblestone"
             h.ui.openWorker(h.player, base.id, worker.id)
-            h.body() shouldContain "Нужно: Булыжник × 64"
+            h.body() shouldContain "Булыжник × 64. Поделишься?"
             val missing = h.screen.buttons.single { it.id.value == "give_request" }
             plainText(missing.label) shouldBe "Выдать: Булыжник"
             missing.label.color() shouldBe TextColor.color(0xFF6B61)
@@ -1579,7 +1582,7 @@ class CivsUiTest : FunSpec({
             request = request!!.copy(amount = 48, canGive = false)
             handoff.complete(Unit); h.paper.performTicks(2)
             h.screen.id shouldBe "civs.worker"
-            h.body() shouldContain "Нужно: Булыжник × 48"
+            h.body() shouldContain "Булыжник × 48. Поделишься?"
             h.screen.buttons.single { it.id.value == "give_request" }.label.color() shouldBe TextColor.color(0xFF6B61)
             request = null
             h.ui.openWorker(h.player, base.id, worker.id)
@@ -3337,6 +3340,70 @@ class CivsUiTest : FunSpec({
         }
     }
 
+    test("manual workshops show the research or initial recipe and select their own identity even as the only variant") {
+        for (language in listOf("ru", "en")) withUi(realHistory = true, decorationFont = "arc:dialog_ui") { h ->
+            h.player.setLocale(Locale.forLanguageTag(language))
+            h.city = settlement(h.player).copy(research = CivResearchState(setOf(CivResearchId.MATERIALS, CivResearchId.METALLURGY)))
+            val names = if (language == "ru") listOf("Стеклодувная", "Механическая", "Каменная печь")
+                else listOf("Glassworks", "Machine shop", "Stone kiln")
+            for ((variant, name) in CivWorkshopVariant.entries.zip(names)) {
+                h.open()
+                val type = variant.type
+                val ordinary = if (type == BuildingType.BLACKSMITH) catalogFamily("antique", type, "ordinary/forge") else emptyList()
+                val choices = parseCatalog(ordinary + workshopRow(variant)).choices(type, "antique")
+                val id = choices.last().id
+                every { h.host.styles(type) } returns listOf("antique")
+                every { h.host.blueprintChoices(type, "antique") } returns choices
+                every { h.host.beginBlueprintSelection(h.player, type, "antique", id) } returns CompletableFuture.completedFuture(Unit)
+                h.ui.showOffer(h.player, type)
+                h.click("prepare"); h.click("style_0")
+                h.screen.id shouldBe "civs.blueprint-choices"
+                val button = h.screen.buttons.last()
+                plainText(button.label) shouldContain "$name · 7×9"
+                plainText(button.tooltip) shouldContain if (language == "ru") "Доступно уровней: 1" else "Available levels: 1"
+                plainText(button.tooltip) shouldContain when {
+                    variant == CivWorkshopVariant.GLASSBLOWER -> if (language == "ru") "Стеклоделие" else "Glasswork"
+                    language == "ru" -> "Начальный рецепт"
+                    else -> "Starts with"
+                }
+                System.getenv("CIVS_UI_PREVIEW_OUT")?.let {
+                    exportUiScreen(it, "workshop-${variant.name.lowercase()}-$language", h.screen, listOf(640, 360))
+                }
+                h.click(button.id.value); h.paper.performTicks(2)
+                verify(exactly = 1) { h.host.beginBlueprintSelection(h.player, type, "antique", id) }
+            }
+            verify(exactly = 0) { h.host.beginBuildingSelection(any(), any(), any()) }
+        }
+    }
+
+    test("parks have a direct route through decorations and use the exact selected paid blueprint") {
+        for (language in listOf("ru", "en")) withUi(realHistory = true, decorationFont = "arc:dialog_ui") { h ->
+            h.player.setLocale(Locale.forLanguageTag(language))
+            h.city = settlement(h.player)
+            val park = CivBlueprintChoice(CivsParks.SMALL_PARK, "acacia", BuildingType.DECORATION,
+                "smallpark", 1, listOf(10, 7, 11), "gardens")
+            fun option(style: String, label: String, size: List<Int>) =
+                park.copy(id = "fixture/$style/$label", style = style, label = label, size = size)
+            every { h.host.parks() } returns listOf(park,
+                option("ancientathens", "seating_area_rural", listOf(10, 9, 11)),
+                option("ancientathens", "seating_area_urban", listOf(10, 10, 12)),
+                option("ancientathens", "small_park1", listOf(10, 10, 14)),
+                option("ancientathens", "small_park2", listOf(10, 10, 14)),
+                option("high-magic", "parkbench", listOf(9, 8, 11)), option("shire", "small", listOf(10, 8, 11)),
+                park.copy(id = CivsParks.BENCH, label = "bench", size = listOf(7, 6, 6)))
+            every { h.host.beginBlueprintSelection(h.player, park.type, park.style, park.id) } returns
+                CompletableFuture.completedFuture(Unit)
+            h.open(); h.click("buildings"); h.click("catalog"); h.click("next"); h.click("offer_1"); h.click("parks")
+            h.screen.id shouldBe "civs.parks"
+            h.screen.buttons.map { plainText(it.label) }.distinct().size shouldBe 8
+            plainText(h.screen.buttons.first().label) shouldContain "10×11"
+            plainText(h.screen.buttons.last().label) shouldContain "7×6"
+            System.getenv("CIVS_UI_PREVIEW_OUT")?.let { exportUiScreen(it, "parks-$language", h.screen, listOf(640, 360)) }
+            h.click("park_0"); h.paper.performTicks(2)
+            verify(exactly = 1) { h.host.beginBlueprintSelection(h.player, park.type, park.style, park.id) }
+        }
+    }
+
     test("curated decoration categories and variant pages select exact identities with readable dimensions") {
         for (language in listOf("ru", "en")) withUi(realHistory = true, decorationFont = "arc:dialog_ui") { h ->
             h.player.setLocale(Locale.forLanguageTag(language))
@@ -3794,8 +3861,8 @@ class CivsUiTest : FunSpec({
             val offer = h.screen.buttons.single { plainText(it.label).contains("План поселения") }
             h.click(offer.id.value)
             h.screen.id shouldBe "civs.offer"
-            h.body() shouldContain "Карта поселения с домами, дорогами, воротами и стенами"
-            h.body() shouldContain "показывает будущую застройку"
+            h.body() shouldContain "карта с указателем, занятия жителей и ход стройки"
+            h.body() shouldContain "отмечены и будущие участки"
             h.screen.buttons.any { it.id.value == "prepare" } shouldBe true
             h.ui.openBuilding(h.player, base.id, board.id)
             h.screen.id shouldBe "civs.building"
@@ -4554,6 +4621,8 @@ private class UiHarness(val paper: MockBukkitTestRuntime, private val realHistor
             CivsWorkerActivity(status, if (status == "workers.status.waiting-inputs") host.workerStatusInputs(id) else emptyList())
         }
         every { host.toolRequest(any(), any()) } returns null
+        every { host.parks() } returns emptyList()
+        every { host.residentGreeting(any(), any(), any()) } returns null
         every { host.workerRequest(any(), any()) } returns null
         every { host.giveWorkerRequest(any(), any(), any()) } returns CompletableFuture.completedFuture(Unit)
         every { host.residentItems(any(), any()) } answers {

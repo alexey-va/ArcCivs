@@ -49,7 +49,9 @@ internal class ServiceScenario(val paper: MockBukkitTestRuntime, empty: Boolean,
     val blueprints = mockk<CivsBlueprints>()
     val worldAdapter = mockk<CivsWorld>(relaxed = true)
     val renderer = mockk<CivsPreviewRenderer>(relaxed = true)
-    val citizens = mockk<CivsCitizens>(relaxed = true)
+    val citizens = mockk<CivsCitizens>(relaxed = true).also { runtime ->
+        every { runtime.news } returns CivsVillageNews { org.bukkit.Bukkit.getCurrentTick() }
+    }
     val boundary = mockk<CivsBoundaryRenderer>(relaxed = true)
     val transfer = mockk<BackendTransfer>()
     val tasks = LifecycleTaskScope(BukkitTaskScheduler(plugin))

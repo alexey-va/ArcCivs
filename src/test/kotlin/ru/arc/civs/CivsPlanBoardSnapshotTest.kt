@@ -27,6 +27,33 @@ class CivsPlanBoardSnapshotTest : FunSpec({
             plan = plan.copy(revision = plan.revision + 1))))) shouldBe true
     }
 
+    test("public bulletin follows assignments and the accepted batch without exposing private state or reloading geometry") {
+        val base = boardCity()
+        val forester = base.buildings.last()
+        val worker = CivWorker(UUID.randomUUID(), "Private", forester.id)
+        val child = worker.copy(id = UUID.randomUUID(), assignment = null, childMinutes = 0)
+        val order = boardOrder(forester).copy(phase = ConstructionPhase.WAITING_MATERIALS,
+            blocksRequired = 300, blocksPlaced = 202, payment = CivConstructionPayment(
+                awaiting = mapOf("WATER_BUCKET" to 1L, "SPRUCE_LOG" to 4L)))
+        val city = base.copy(workers = listOf(worker, child), construction = order)
+        val news = civsPlanBoardNews(city)
+        news.population shouldBe 2
+        news.children shouldBe 1
+        news.employed shouldBe 1
+        news.jobs shouldBe listOf("forester" to 1)
+        news.work shouldBe CivPlanBoardWork(BuildingType.FORESTER, 1, 67, ConstructionPhase.WAITING_MATERIALS, "SPRUCE_LOG" to 4L)
+        civsPlanBoardNews(city.copy(stock = Stock(1, 2, 3), workers = listOf(child, worker.copy(name = "Other",
+            inventory = mapOf("IRON_INGOT" to 23L), hunger = 3)))) shouldBe news
+        val resumed = city.copy(workers = listOf(worker.copy(assignment = null)),
+            construction = order.copy(blocksPlaced = 299, phase = ConstructionPhase.PLACING))
+        civsPlanBoardLayoutKey(resumed) shouldBe civsPlanBoardLayoutKey(city)
+        val updated = civsPlanBoardNews(resumed)
+        updated.work?.percent shouldBe 99
+        updated.work?.request shouldBe null
+        updated.jobs shouldBe emptyList()
+        civsPlanBoardNews(base).work shouldBe null
+    }
+
     test("active bodies survive upgrade overlays while registered sites and current construction deduplicate") {
         val base = boardCity()
         val existing = base.buildings.last()

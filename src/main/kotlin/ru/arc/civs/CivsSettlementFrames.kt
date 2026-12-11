@@ -60,6 +60,17 @@ internal class CivRouteTerritory(city: Settlement, previous: CivRouteTerritory?)
     private val chunks = hashMapOf<Long, MutableList<Plot>>()
     private val large = mutableListOf<Plot>()
     val controls = CitizenRouteControls(city)
+    private val parks = buildings.mapNotNull { building ->
+        if (building.type == BuildingType.DECORATION && building.phase == BuildingPhase.ACTIVE &&
+            CivsParks.isPark(building.schematicId)) building.entrance.point() else null
+    }
+
+    fun nearPark(at: CitizenPoint) = parks.any { kotlin.math.abs(at.y - it.y) <= 3 && at.distanceSquared(it) <= 36.0 }
+
+    fun parkForWalk(at: CitizenPoint): CitizenPoint? = parks.firstOrNull {
+        kotlin.math.abs(at.y - it.y) <= 3 && at.distanceSquared(it) in 16.0..256.0
+    }
+
     private val gates = buildings.filter { it.type == BuildingType.GATE && civsPublicTransit(it) }
     private val ring = if (gates.isEmpty()) emptySet() else buildings.asSequence()
         .filter { it.phase == BuildingPhase.ACTIVE && it.type == BuildingType.WALL }.map { it.bounds }.toMutableSet()
