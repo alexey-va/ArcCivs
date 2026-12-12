@@ -57,9 +57,16 @@ internal object CivsMineProgress {
     }
 
     fun key(point: CivPosition) = "${point.x},${point.y},${point.z}"
-    private fun point(encoded: String): CivPosition? = encoded.split(',').takeIf { it.size == 3 }?.let { values ->
-        val numbers = values.map { it.toIntOrNull() ?: return null }
-        CivPosition(numbers[0], numbers[1], numbers[2]).takeIf { key(it) == encoded }
+
+    private fun point(encoded: String): CivPosition? {
+        if (encoded.length !in 5..35) return null // Three signed Ints and two commas.
+        val first = encoded.indexOf(',')
+        val second = encoded.indexOf(',', first + 1)
+        if (first < 1 || second <= first + 1 || second == encoded.lastIndex) return null
+        return try {
+            CivPosition(Integer.parseInt(encoded, 0, first, 10), Integer.parseInt(encoded, first + 1, second, 10),
+                Integer.parseInt(encoded, second + 1, encoded.length, 10)).takeIf { key(it) == encoded }
+        } catch (_: NumberFormatException) { null }
     }
 
     fun upgraded(previous: CivBuilding, finished: CivBuilding, state: CivMinePlanState?, legacy: Long?): CivMinePlanState? {

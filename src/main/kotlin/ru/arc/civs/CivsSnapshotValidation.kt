@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import java.util.UUID
 
 /** Canonical immutable snapshot integrity, independent of runtime world observations. */
@@ -253,7 +254,7 @@ internal object CivsSnapshotValidation {
 
     fun validBuilding(city: Settlement, building: CivBuilding): Boolean =
         CivsRules.present(building.id, building.type, building.phase, building.anchor, building.bounds, building.entrance) && building.level in 1..building.type.maxLevel &&
-            building.rotation in listOf(0, 90, 180, 270) && CivsRules.validText(building.schematicId, 512) &&
+            building.rotation in 0..270 && building.rotation % 90 == 0 && CivsRules.validText(building.schematicId, 512) &&
             building.bounds.min.x <= building.bounds.max.x && building.bounds.min.y <= building.bounds.max.y && building.bounds.min.z <= building.bounds.max.z &&
             city.contains(building.bounds.min.x, building.bounds.min.z) && city.contains(building.bounds.max.x, building.bounds.max.z) &&
             city.contains(building.anchor.x, building.anchor.z) && city.contains(building.entrance.x, building.entrance.z) &&
@@ -261,20 +262,24 @@ internal object CivsSnapshotValidation {
             (building.phase != BuildingPhase.SITE || building.level == 1) &&
             (building.control?.let { city.contains(it.x, it.z) } != false) &&
             (!(building.type.isInfrastructure || building.type == BuildingType.DECORATION) || building.control == null) &&
-            (building.transit?.let { cells ->
-                building.type in setOf(BuildingType.ROAD, BuildingType.GATE) && cells.size in 1..256 &&
-                    cells.map { civsTerrainKey(it.x, it.z) }.distinct().size == cells.size &&
-                    (if (CivsGateRefit.versioned(building)) CivsGateRefit.validTransit(building)
-                    else cells.size.toLong() == (building.bounds.max.x.toLong() - building.bounds.min.x + 1) *
-                        (building.bounds.max.z.toLong() - building.bounds.min.z + 1)) && cells.all { point ->
-                        building.bounds.contains(point.x, point.y, point.z)
-                    }
-            } != false) &&
-            (building.type !in setOf(BuildingType.ROAD, BuildingType.GATE) || building.transit != null) &&
+            validTransit(building) &&
             // Old farms may still store BREAD; their effective selection is now wheat.
             // Preserve the stored value and previously accepted receipts on reload.
             (building.production?.let { it in CivsProduction.options(building.type) ||
                 building.type == BuildingType.FARM && it == "BREAD" } != false)
+
+    private fun validTransit(building: CivBuilding): Boolean {
+        val required = building.type == BuildingType.ROAD || building.type == BuildingType.GATE
+        val cells = building.transit ?: return !required
+        if (!required || cells.size !in 1..256) return false
+        val bounds = building.bounds
+        val columns = LongOpenHashSet(cells.size)
+        for (point in cells) {
+            if (!bounds.contains(point.x, point.y, point.z) || !columns.add(civsTerrainKey(point.x, point.z))) return false
+        }
+        if (CivsGateRefit.versioned(building)) return CivsGateRefit.validTransit(building)
+        return cells.size.toLong() == (bounds.max.x.toLong() - bounds.min.x + 1) * (bounds.max.z.toLong() - bounds.min.z + 1)
+    }
 
     fun intersectsApproach(city: Settlement, building: CivBuilding): Boolean = city.pendingControls.orEmpty().any {
         it.buildingId != building.id && (it.approach.orEmpty() + listOfNotNull(it.retire)).any { cell ->

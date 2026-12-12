@@ -9,6 +9,7 @@ import kotlin.math.sqrt
 internal class CitizenStrollPlace(val building: CivBuilding, val status: String,
     private val cells: Object2IntOpenHashMap<CivPosition>?, private val distances: ShortArray?) {
     val door = building.entrance.point()
+    val hasStreet get() = distances != null
 
     fun nearby(at: CitizenPoint, road: Int = roadSteps(at)): Boolean =
         road <= 4 && abs(at.y - door.y) <= 2.0 && at.distanceSquared(door) in 2.0..10.0

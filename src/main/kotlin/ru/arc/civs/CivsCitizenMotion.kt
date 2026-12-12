@@ -158,7 +158,11 @@ internal class CivsCitizenMotion(
                 actor.observedSleeping = actor.sleeping
             }
             if (route == null && !actor.sleeping && actor.workerId !in runtime.pendingHarm && npc.isValid) {
-                actor.lookYaw?.let { citizenFace(npc, it, actor.lookPitch, if (actor.attacker != null) 16f else CITIZEN_TURN_PER_TICK) }
+                actor.lookYaw?.let { yaw ->
+                    if (actor.foresterWait?.lookYaw == yaw && actor.attacker == null && !citizenHasViewer(actor, viewers))
+                        actor.releaseForesterWait()
+                    else citizenFace(npc, yaw, actor.lookPitch, if (actor.attacker != null) 16f else CITIZEN_TURN_PER_TICK)
+                }
             }
             if (route == null || routes.navigationHeld(actor) || !npc.isValid ||
                 !canAdvance(actor, route, viewers) ||
@@ -545,6 +549,14 @@ internal class CivsCitizenMotion(
         if (!waited) {
             val before = npc.location
             actor.collisionResident = null
+            // A queued step can be several blocks ahead. Report a gap only on reaching
+            // its edge, never from a speculative route or a walk being parked off screen.
+            val gap = walk.missingSurface
+            if (!parking && gap != null && !walk.reportedSurface &&
+                abs(before.blockX - gap.x) + abs(before.blockZ - gap.z) == 1 && citizenSupportY(before.y) == gap.y) {
+                walk.reportedSurface = true
+                routes.reportMissingSurface?.invoke(city, gap)
+            }
             // Only a watched free stroll can ease off. Keep the ordinary stride on steps and while making way.
             val strolling = walk.continuous && !parking && !actor.wander.clearingPassage(runtime.navigationTick) &&
                 motion.isLevelWalkAt(before.y)
@@ -606,10 +618,18 @@ internal class CivsCitizenMotion(
 
     /** Clear the first cell briskly, then settle once per outing, even across route handoffs. */
     private fun CitizenWanderWalk.settlePace(workerId: UUID) {
-        val id = workerId.hashCode()
-        val usual = Math.floorMod(id * 7, 15)
-        val outing = Math.floorMod(id + startedAt.hashCode(), 9)
-        pace = maxOf(.55 - (usual + outing) * .005, pace - .012)
+        if (cruisingPace == 0.0) {
+            val id = workerId.hashCode()
+            val usual = Math.floorMod(id * 7, 15)
+            val outing = Math.floorMod(id + startedAt.hashCode(), 9)
+            val ease = when {
+                destination?.status == "walk-park" -> .04
+                checkingStreet -> .025
+                else -> 0.0
+            }
+            cruisingPace = .55 - (usual + outing) * .005 - ease
+        }
+        pace = maxOf(cruisingPace, pace - .012)
     }
 
     private fun applyMove(npc: PacketPlayerNpc, motion: CitizenPacketRoute, before: Location, next: Location): CitizenPoint {

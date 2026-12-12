@@ -45,6 +45,7 @@ class CivsSupplyCaptureTest : FunSpec({
             }
             val dispatcher = mockk<CivsSupplyDispatcher>(relaxUnitFun = true) {
                 every { cityIds() } returns towns.keys
+                every { provisionStaffing(any<Settlement>()) } returns mapOf(h.warehouse.id to 2)
                 every { logisticsPending(any()) } returns false
                 every { productionReviewDue(any(), any()) } returns false
                 every { request(any()) } answers {
@@ -76,8 +77,12 @@ class CivsSupplyCaptureTest : FunSpec({
             h.storage.planningBuildingStock(h.city, h.warehouse.id)?.get("BREAD") shouldBe 7L
 
             requests.clear()
+            cargo.provisionStaffing(h.city) shouldBe mapOf(h.warehouse.id to 2)
             slots[0] = ItemStack(Material.BREAD, 3)
             repeat(8) { h.storage.supplyPickup(h.pickup(point)) }
+            cargo.provisionStaffing(h.city) shouldBe emptyMap()
+            cargo.provisionStaffing(neighbor) shouldBe mapOf(h.warehouse.id to 2)
+            requests shouldBe emptyList()
             cargo.pulseSupply()
             requests shouldBe listOf(h.city.id)
             h.reads shouldBe holders * 2 + 1

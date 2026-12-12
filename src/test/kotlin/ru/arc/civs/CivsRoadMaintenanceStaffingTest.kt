@@ -90,6 +90,53 @@ class CivsRoadMaintenanceStaffingTest : FunSpec({
         }
     }
 
+    test("a reported far road gap requests ordinary staffing before any work or supplies") {
+        MaintenanceStaffingFixture().use { h ->
+            val road = h.hut.copy(id = UUID(211, 30), type = BuildingType.ROAD, anchor = CivPosition(0, 63, -10),
+                schematicId = "fixture/road", bounds = CivBox(CivPosition(0, 63, -10), CivPosition(31, 65, -10)),
+                entrance = CivPosition(0, 64, -10), control = null, transit = (0..31).map { CivPosition(it, 64, -10) })
+            h.city = CivsRules.validate(h.city.copy(revision = h.city.revision + 1, buildings = h.city.buildings + road))
+            h.persistCurrent()
+            val before = h.city
+            val saved = CivPlacementPlan(road.id, before.id, before.worldId, road, road.transit.orEmpty().map {
+                CivPlanBlock(it.copy(y = it.y - 1), "minecraft:stone", "minecraft:cobblestone")
+            })
+            val network = CivsRoadMaintenance.prepare(before, listOf(saved), proposeCuts = false)
+            network.targets.size shouldBe 32
+            for (target in network.targets) with(target.floor) {
+                h.world.getBlockAt(x, y, z).setBlockData(Bukkit.createBlockData(target.after), false)
+                h.world.getBlockAt(x, y - 1, z).type = Material.STONE
+            }
+            val gap = network.targets[24].floor
+            val floor = h.world.getBlockAt(gap.x, gap.y, gap.z).also { it.type = Material.AIR }
+            h.world.getBlockAt(gap.x, gap.y, gap.z + 1).type = Material.DIRT
+            h.maintenance.publish(before, network)
+            h.maintenance.reportMissingSurface(before, gap)
+            h.probes shouldBe 0
+            h.observe()
+            h.probes shouldBe 2
+            h.city shouldBe before
+            h.saves shouldBe 0
+            h.maintenance.maintenanceAssignment(h.city) { true } shouldBe (h.keeperId to h.hut.id)
+            h.maintenance.plan(h.city, h.keeper()) shouldBe null
+            h.maintenance.requirements(h.city) shouldBe emptyMap()
+            floor.type shouldBe Material.AIR
+
+            h.pulse()
+            h.maintenance.plan(h.city, h.keeper()) shouldBe null
+            h.maintenance.requirements(h.city) shouldBe emptyMap()
+            h.flush()
+            h.keeper().assignment shouldBe h.hut.id
+            h.saves shouldBe 1
+            val work = requireNotNull(h.maintenance.plan(h.city, h.keeper()))
+            work.upkeep?.floor shouldBe gap
+            work.inputs shouldBe mapOf("COBBLESTONE" to 1L)
+            h.city.stock shouldBe before.stock
+            h.keeper().items shouldBe before.workers.first().items
+            floor.type shouldBe Material.AIR
+        }
+    }
+
     test("fixed city iteration cannot put an unprobed second town to sleep behind a healthy first town") {
         MaintenanceStaffingFixture().use { h ->
             val (other, network) = h.addTown()

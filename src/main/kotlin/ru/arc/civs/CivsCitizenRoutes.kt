@@ -50,6 +50,7 @@ internal class CivsCitizenRoutes(
     },
 ) {
     var courierControlAllowed: (Settlement, CivPosition) -> Boolean = { _, _ -> false }
+    var reportMissingSurface: ((Settlement, CivPosition) -> Unit)? = null
     private val collisions get() = collisionsOwner()
     private val shelter get() = shelterOwner()
     private val couriers get() = couriersOwner()
@@ -383,6 +384,8 @@ internal class CivsCitizenRoutes(
         if (touring && !short) {
             val places = frame.roads.strolls.ifEmpty { frame.territory.localStrolls }
             if (places.size >= 2) walk.destination = actor.wander.destination(places, from.point())
+            walk.checkingStreet = reportMissingSurface != null && city.autonomy?.paused == false &&
+                actor.plan.idleReason == "unassigned" && walk.destination?.hasStreet == true
         }
         walk.remaining.addAll(citizenWanderPath(world, from.point(), walk, city.buildings, actor.wander,
             actor.npc.bodyYaw, .3 * actor.npc.scale, shortHandoff = shortHandoff) { feet ->
@@ -400,7 +403,7 @@ internal class CivsCitizenRoutes(
             walk.leavingBuilding = departure != null && !walk.onDeparturePlot(floor(goal.x).toInt(), floor(goal.z).toInt())
             CivsDiagnostics.event("citizen_wander", "city" to city.id, "worker" to actor.workerId,
                 "mode" to walk.mode, "outcome" to "started", "admission" to if (shortHandoff) "short" else "group",
-                "place" to walk.destination?.building?.id, "intent" to walk.destination?.status,
+                "place" to walk.destination?.building?.id, "intent" to walk.activity,
                 "from" to from.point().coordinates(),
                 "target" to CivPosition(floor(goal.x).toInt(), floor(goal.y).toInt(), floor(goal.z).toInt()))
         } else {
@@ -427,6 +430,7 @@ internal class CivsCitizenRoutes(
         walk.territory = frame.territory
         walk.streets = frame.roads
         walk.destination = destination
+        if (destination?.hasStreet != true) walk.checkingStreet = false
         walk.blockedAhead = false
         return true
     }

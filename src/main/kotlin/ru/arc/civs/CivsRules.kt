@@ -90,16 +90,14 @@ object CivsRules {
     fun residentLimit(city: Settlement): Int = populationLimit(city) +
         if (city.level() >= 3) CivsPopulation.NURSERY_PLACES else 0
 
-    fun slots(building: CivBuilding): Int = if (building.type in setOf(BuildingType.UNIVERSITY, BuildingType.SMELTERY, BuildingType.CRUSHER)) {
-        if (building.phase == BuildingPhase.ACTIVE) 1 else 0
-    } else if (building.type == BuildingType.BUILDER_HUT) {
+    fun slots(building: CivBuilding): Int = if (building.type == BuildingType.BUILDER_HUT) {
         if (building.phase == BuildingPhase.ACTIVE) building.level else 1
-    }
-    else if (building.phase != BuildingPhase.ACTIVE) 0 else when (building.type) {
+    } else if (building.phase != BuildingPhase.ACTIVE) 0 else when (building.type) {
         BuildingType.TOWN_HALL, BuildingType.WAREHOUSE, BuildingType.FORESTER, BuildingType.FARM,
         BuildingType.SAWMILL, BuildingType.BLACKSMITH, BuildingType.STONEMASON, BuildingType.LIBRARY,
         BuildingType.BAKERY -> building.level
-        BuildingType.QUARRY, BuildingType.GUARD_TOWER, BuildingType.TAVERN -> 1
+        BuildingType.QUARRY, BuildingType.GUARD_TOWER, BuildingType.TAVERN,
+        BuildingType.UNIVERSITY, BuildingType.SMELTERY, BuildingType.CRUSHER -> 1
         else -> 0
     }
 
@@ -477,7 +475,7 @@ object CivsRules {
         if (CivsAutonomy.criticalAssignment(city, canReassign) != null) return true
         val idle = city.workers.filter { automaticWorker(city, it, canReassign) }
         return idle.isNotEmpty() && automaticVacancies(city, provisionStaffing).any { building ->
-            building.type != BuildingType.WAREHOUSE || idle.any { it.pendingStock == null }
+            idle.any { canTakeVacancy(city, it, building) }
         }
     }
 
@@ -486,18 +484,47 @@ object CivsRules {
             (city.autonomy == null || worker.cargo == null && worker.pendingStock == null &&
                 worker.hasCollectedItems != true && canReassign(worker.id))
 
+    private fun courierRoom(worker: CivWorker): Boolean =
+        CivsEquipment.slots(worker).let { slots -> (CivsEquipment.BAG until CivsEquipment.SLOTS).any { slots[it] == null } }
+
+    private fun canTakeVacancy(city: Settlement, worker: CivWorker, building: CivBuilding): Boolean =
+        building.type != BuildingType.WAREHOUSE || worker.pendingStock == null &&
+            (city.autonomy == null || city.workers.none { it.assignment == building.id } || courierRoom(worker))
+
+    /** A spare courier can only supplement a staffed physical depot after normal vacancies are filled. */
+    internal fun canSupplementCouriers(city: Settlement): Boolean {
+        if (city.autonomy?.paused != false || city.pendingDeletion != null || city.inventory?.mode != CivStorageMode.PHYSICAL ||
+            city.workers.none { automaticWorker(city, it) { true } && courierRoom(it) }) return false
+        val occupied = city.workers.groupingBy(CivWorker::assignment).eachCount()
+        var spareDepot = false
+        for (building in city.buildings) {
+            val capacity = slots(city, building)
+            if (capacity == 0) continue
+            val count = occupied[building.id] ?: 0
+            if (count < normalStaffing(city, building, capacity)) return false
+            if (building.type == BuildingType.WAREHOUSE && building.control != null && count < capacity) spareDepot = true
+        }
+        return spareDepot
+    }
+
+    private fun normalStaffing(city: Settlement, building: CivBuilding, capacity: Int): Int =
+        if (building.type == BuildingType.WAREHOUSE ||
+            city.autonomy != null && resource(building.type) == null && !isBuilder(city, building)) 1 else capacity
+
     private fun automaticVacancies(city: Settlement, provisionStaffing: Map<UUID, Int>): List<CivBuilding> {
         val autonomous = city.autonomy != null
         val occupied = city.workers.groupingBy(CivWorker::assignment).eachCount()
         val vacancies = city.buildings.flatMap { building ->
+            val capacity = slots(city, building)
+            if (capacity == 0) return@flatMap emptyList()
+            val first = (occupied[building.id] ?: 0) + 1
+            val demand = if (autonomous) provisionStaffing[building.id] ?: 0 else 0
+            val last = minOf(capacity, maxOf(normalStaffing(city, building, capacity), demand))
+            if (first > last) return@flatMap emptyList()
             val raw = resource(building.type) != null
             val builder = isBuilder(city, building)
             val warehouse = building.type == BuildingType.WAREHOUSE
-            val capacity = slots(city, building)
-            val normal = if (warehouse || autonomous && !raw && !builder) 1 else capacity
-            val demand = if (autonomous) provisionStaffing[building.id] ?: 0 else 0
-            val first = (occupied[building.id] ?: 0) + 1
-            (first..minOf(capacity, maxOf(normal, demand))).map { seat ->
+            (first..last).map { seat ->
                 val priority = if (!autonomous) when {
                     builder -> 0
                     warehouse -> 1
@@ -531,8 +558,9 @@ object CivsRules {
         }
         val available = automaticVacancies(city, provisionStaffing).toMutableList()
         val workers = city.workers.map { worker ->
-            val index = available.indexOfFirst { worker.pendingStock == null || it.type != BuildingType.WAREHOUSE }
-            if (index < 0 || !automaticWorker(city, worker, canReassign)) worker else {
+            if (available.isEmpty() || !automaticWorker(city, worker, canReassign)) return@map worker
+            val index = available.indexOfFirst { canTakeVacancy(city, worker, it) }
+            if (index < 0) worker else {
                 val building = available.removeAt(index)
                 worker.copy(assignment = building.id,
                     nextDeliveryAt = maxOf(add(worker.nextDeliveryAt, 1),

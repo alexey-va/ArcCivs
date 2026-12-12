@@ -33,6 +33,9 @@ internal class CivsCargoRequests(
     private val cargoRedirects = mutableSetOf<UUID>()
 
     fun inputsChanged(cityId: UUID) { changedCities += cityId }
+    // Hide stale forecasts immediately, even if an older calculation lands before the next supply pulse.
+    fun provisionStaffing(city: Settlement): Map<UUID, Int> =
+        if (city.id in changedCities) emptyMap() else supply.provisionStaffing(city)
     fun cityPublished(city: Settlement) {
         if (city.autonomy?.paused == true) {
             supply.suspendPlanning(city.id)
@@ -173,7 +176,7 @@ internal class CivsCargoRequests(
                 snapshot.copy(requests = snapshot.requests +
                     residentSupplies.upkeepSupplyRequests(city) { id -> snapshot.stores[id]?.stock.orEmpty() },
                     productionSurvey = survey,
-                    provisions = if (itemReceipt == null) CivsVillageProvisions.tower(city)?.let { CivProvisionStaffing(city, it.id) } else null)
+                    provisions = if (itemReceipt == null) CivProvisionStaffing.capture(city) else null)
             }
         }
     }

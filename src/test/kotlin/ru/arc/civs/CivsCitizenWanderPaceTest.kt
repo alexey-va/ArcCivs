@@ -42,6 +42,30 @@ class CivsCitizenWanderPaceTest : FunSpec({
         }
     }
 
+    test("the same resident slows on a park outing and during a street check") {
+        fun pace(park: Boolean = false, inspecting: Boolean = false): Double {
+            var stride = 0.0
+            residentRuntime(workerId = UUID(0, 42)) { h ->
+                h.navigationNow = 2_000
+                val actor = h.actor()
+                val walk = h.streetWalk(actor)
+                val goal = if (park) walk.home.copy(type = BuildingType.DECORATION, schematicId = CivsParks.SMALL_PARK)
+                    else walk.home.copy(type = BuildingType.PLAN_BOARD)
+                walk.destination = CivsCitizenStroll.places(listOf(goal)).single()
+                walk.checkingStreet = inspecting
+                repeat(44) { h.navigate() }
+                val before = actor.npc.location
+                h.navigate()
+                stride = actor.npc.location.distance(before)
+                h.pendingNavigationWorkers shouldBe 0
+            }
+            return stride
+        }
+        val toBoard = pace()
+        (pace(park = true) < toBoard - .008) shouldBe true
+        (pace(inspecting = true) < toBoard - .004) shouldBe true
+    }
+
     test("an unseen resident making way keeps the ordinary stride") {
         residentRuntime(workerId = UUID(0, 42)) { h ->
             h.navigationNow = 2_000

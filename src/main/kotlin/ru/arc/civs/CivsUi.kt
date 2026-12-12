@@ -442,7 +442,7 @@ class CivsUi internal constructor(
         "delivering", "loading-cargo", "collecting-supplies", "guarding", "eating" -> COMMIT
         "to-work", "moving-to-work", "moving-to-storage", "moving-to-tavern", "moving-to-town-hall", "to-store", "moving-to-pickup", "carrying-cargo", "to-meal", "patrolling" -> NAVIGATION
         "sleeping", "sheltering", "to-shelter", "to-campfire", "campfire", "no-viewers", "to-lesson", "learning" -> PERSONAL
-        "playing", "wandering", "looking-around", "walk-park", "walk-board", "walk-bakery", "walk-tavern",
+        "playing", "wandering", "looking-around", "checking-street", "walk-park", "walk-board", "walk-bakery", "walk-tavern",
         "walk-library", "walk-university", "walk-neighbourhood", "unassigned", "no-assignment", "no-construction" -> PEOPLE
         else -> STOCK
     }

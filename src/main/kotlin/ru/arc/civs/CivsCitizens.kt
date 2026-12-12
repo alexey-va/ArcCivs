@@ -137,6 +137,9 @@ class CivsCitizens(
     internal var courierControlAllowed: (Settlement, CivPosition) -> Boolean
         get() = routes.courierControlAllowed
         set(value) { routes.courierControlAllowed = value }
+    internal var reportMissingSurface: ((Settlement, CivPosition) -> Unit)?
+        get() = routes.reportMissingSurface
+        set(value) { routes.reportMissingSurface = value }
     internal var showIdleNap: ((Location, Float, Double) -> CivsIdleNapVisual)?
         get() = leisure.nap.show
         set(value) { leisure.nap.show = value }
@@ -162,6 +165,8 @@ class CivsCitizens(
     private var leisureShareOffset = 0
     private var wanderToShare = 0
     private var campToShare = 0
+    private var collectionToShare = 0
+    private val nextCollector = arrayOfNulls<UUID>(residentGroups.size)
     private val statuses = runtime.statuses
     private val admission = CivsCitizenAdmissions({ city, world, point, viewers -> audience.activeAt(city, world, point, viewers) }) { worldId, body ->
         actors.values.any { actor ->
@@ -439,6 +444,7 @@ class CivsCitizens(
         // Carry an unused opportunity straight into the next window. Share only newly replenished credits.
         val unusedWander = if (nextResidentGroup == residentGroups.size) runtime.wanderBudget else 0
         val unusedCamp = if (nextResidentGroup == residentGroups.size) runtime.campBudget else 0
+        val unusedCollection = if (nextResidentGroup == residentGroups.size) runtime.collectionBudget else 0
         runtime.wanderBudget = 8 // Aggregate native target checks across all idle actors, not eight per NPC.
         runtime.campBudget = 2 // At most two six-place campfire admission searches for the entire owner.
         runtime.collectionBudget = 2 // Two 32-item discoveries or four-holder home checks across the whole owner.
@@ -625,6 +631,7 @@ class CivsCitizens(
         observations.publishReadFrame(workers, nowMillis, supplyActivityChanged)
         wanderToShare = (runtime.wanderBudget - unusedWander).coerceAtLeast(0)
         campToShare = (runtime.campBudget - unusedCamp).coerceAtLeast(0)
+        collectionToShare = (runtime.collectionBudget - unusedCollection).coerceAtLeast(0)
     }
 
     private data class AdmissionPlan(val city: Settlement, val worker: CivWorker, val plan: CitizenPlan?,
@@ -781,8 +788,12 @@ class CivsCitizens(
             val split = occupiedGroups.size > 1
             wanderToShare = if (split) minOf(wanderToShare, runtime.wanderBudget) else 0
             campToShare = if (split) minOf(campToShare, runtime.campBudget) else 0
+            // Even after two unused searches, reserve one rotating opportunity. Otherwise early
+            // groups alternating their empty-search cooldowns can take both before later groups run.
+            collectionToShare = if (split) minOf(maxOf(1, collectionToShare), runtime.collectionBudget) else 0
             runtime.wanderBudget -= wanderToShare
             runtime.campBudget -= campToShare
+            runtime.collectionBudget -= collectionToShare
         }
         // Spread new credits evenly among occupied slots and rotate who receives the first credit.
         val seat = occupiedGroups.indexOf(index)
@@ -793,6 +804,8 @@ class CivsCitizens(
         runtime.wanderBudget += share(wanderToShare)
         val campShare = share(campToShare)
         runtime.campBudget += campShare
+        val collectionShare = share(collectionToShare)
+        runtime.collectionBudget += collectionShare
         // Keep the four existing receipt opportunities, including a quarter whose last slot was retired.
         val drain = index % 4 == 3 && (index - 3..index).any { residentGroups[it].isNotEmpty() }
         if (group.isEmpty() && !drain) return
@@ -802,7 +815,16 @@ class CivsCitizens(
         val viewers = navigationViewers ?: audience.viewers()
         leisure.viewers = viewers
         val slots = group.toList()
+        // The camp queue can turn twice between two collection turns. Follow the next worker
+        // around the same ring independently, holding only this group's newly granted search.
+        val collector = if (collectionShare != 0 && slots.size > 1) {
+            val first = slots.indexOfFirst { it.actor.workerId == nextCollector[index] }.coerceAtLeast(0)
+            nextCollector[index] = slots[(first + 1) % slots.size].actor.workerId
+            slots[first].takeIf { it.actor.collectionRetryAt <= nowMillis }
+        } else null
+        if (collector != null) runtime.collectionBudget -= collectionShare
         for (slot in slots) {
+            if (slot === collector) runtime.collectionBudget += collectionShare
             if (actors[slot.actor.workerId] === slot.actor) updateResident(slot, nowMillis, viewers)
         }
         if ((campShare != 0 || campToShare == 0) && slots.size > 1 && group.remove(slots.first())) group += slots.first()

@@ -179,7 +179,7 @@ internal class CivsCitizenObservations(
         actor.mentorVisit?.let { return if (it.arrivedAt == null) "to-lesson" else "learning" }
         // The leisure owner identifies actual roaming; production reasons stay in the plan/debug.
         // The travel observer still exposes preparation, blocked motion and stopped segments.
-        actor.route?.wanderWalk?.let { return it.destination?.status ?: "wandering" }
+        actor.route?.wanderWalk?.let { return it.activity }
         if (actor.route == null && actor.cycle.phase == CitizenPhase.IDLE && actor.wander.lookingAround(runtime.residentObservedAt))
             return "looking-around"
         if (actor.outputFullPause?.let { it.buildingId == worker.assignment } == true &&
@@ -445,7 +445,7 @@ internal class CivsCitizenObservations(
                 status == "talking" -> actor.social.visit?.conversation?.bubble(resident.id, tick)
                 actor.sleeping || actor.sheltering -> null
                 else -> actor.transferRemark?.visible(tick) ?: actor.idleRemark?.visible(tick)?.takeIf {
-                    (intent == "wandering" || intent == actor.route?.wanderWalk?.destination?.status ||
+                    (intent == "wandering" || intent == actor.route?.wanderWalk?.activity ||
                         intent == actor.plan.idleReason) && citizenIdleForRemark(actor, resident)
                 }
             })
@@ -483,4 +483,5 @@ private val CITIZEN_TRAVEL_STATUSES = setOf(
     "returning-output", "moving-to-pickup", "carrying-cargo", "to-store", "mine-descending", "mine-returning",
     "collecting-items", "wandering", "meeting", "to-campfire", "to-meal", "to-shelter", "to-lesson", "patrolling",
     "walk-park", "walk-board", "walk-bakery", "walk-tavern", "walk-library", "walk-university", "walk-neighbourhood",
+    "checking-street",
 )

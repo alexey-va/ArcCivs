@@ -88,12 +88,20 @@ internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean
     var outingLimit = legLimit
     val continuous get() = outingLimit == Int.MAX_VALUE
     var blockedAhead = false
+    // A round uses the same floor probes as a watched walk. Only the builder can confirm a repair.
+    var checkingStreet = false
+    var missingSurface: CivPosition? = null
+    var reportedSurface = false
+    val activity get() = if (checkingStreet) "checking-street" else destination?.status ?: "wandering"
     var destination: CitizenStrollPlace? = null
         set(value) {
             if (value !== field) {
                 closestRoad = Int.MAX_VALUE
                 closestDirect = Int.MAX_VALUE
                 improvedAt = legs
+                previousTail = null
+                lastTail = null
+                missingSurface = null
             }
             field = value
         }
@@ -102,6 +110,8 @@ internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean
     private var closestRoad = Int.MAX_VALUE
     private var closestDirect = Int.MAX_VALUE
     private var improvedAt = 0
+    private var previousTail: CitizenPoint? = null
+    private var lastTail: CitizenPoint? = null
     val canExtend get() = !blockedAhead && !endOfStroll && legLimit < outingLimit
 
     /** A closed lane cannot turn an outing into an endless shuttle past the same doorstep. */
@@ -115,13 +125,18 @@ internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean
             closestDirect = place.direct(end)
             improvedAt = legLimit
         }
-        endOfStroll = place.nearby(end, distance) || legLimit - improvedAt >= 18 || legLimit >= 112
+        // A real obstruction can leave a single way back. Change the destination on
+        // the first repeated turn instead of spending the whole stall budget there.
+        endOfStroll = place.nearby(end, distance) || end == previousTail || legLimit - improvedAt >= 18 || legLimit >= 112
+        previousTail = lastTail
+        lastTail = end
     }
     val allowedBuildings = setOfNotNull(departureBuilding?.id)
     var leavingBuilding = false
     val mode get() = if (leavingBuilding) "building-exit" else "local"
     var legs = 0
     var pace = .55
+    var cruisingPace = 0.0
     // A replacement packet route is still part of the same outing.
     var failedHandoffs = 0
     val canRetryStep get() = continuous && failedHandoffs < 2
@@ -175,13 +190,21 @@ internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean
 }
 
 /** Inspect only the actual support grade. A covered path on another floor gives no preference. */
-private fun citizenStreetSupport(block: Block, roads: CivsPaths.RetainedRoads, territory: CivRouteTerritory): CivPosition? {
+private fun citizenStreetSupport(block: Block, roads: CivsPaths.RetainedRoads, territory: CivRouteTerritory,
+                                 place: CitizenStrollPlace?): CivPosition? {
     val type = block.type
-    if (type.isAir || type in CivsTerrainPolicy.AUTONOMOUS_SOIL && type != Material.COARSE_DIRT) return null
+    // At a junction the public grade can cross an unpaved landing. Keep the route only
+    // on that exact, walkable level. Grass beside or above it is still an ordinary verge.
+    val unpaved = type == Material.GRASS_BLOCK || type == Material.DIRT
+    if (type.isAir || type in CivsTerrainPolicy.AUTONOMOUS_SOIL && type != Material.COARSE_DIRT &&
+        !(unpaved && place != null)) return null
     val support = CivPosition(block.x, block.y, block.z)
-    return if ((type == Material.DIRT_PATH || support in roads &&
-        (type == Material.COARSE_DIRT || CivsRoadMaintenance.surface(block.blockData.asString))) &&
-        territory.allows(support, emptySet(), null)) support else null
+    val street = when {
+        type == Material.DIRT_PATH -> true
+        unpaved -> (place?.roadSteps(support) ?: -1) >= 0
+        else -> support in roads && (type == Material.COARSE_DIRT || CivsRoadMaintenance.surface(block.blockData.asString))
+    }
+    return if (street && territory.allows(support, emptySet(), null)) support else null
 }
 
 private class WanderFloor(val feet: CitizenPoint, val plain: Boolean, val support: CivPosition?) {
@@ -212,6 +235,13 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
         // Two air rows above one full-width, level native top prove the short flat sweep.
         // Furniture, steps, liquids, off-centre starts and partial footprints use the normal geometry.
         val baseType = base.type
+        if (walk.checkingStreet && !walk.reportedSurface && walk.missingSurface == null &&
+            (baseType.isAir || baseType == Material.WATER) &&
+            kotlin.math.abs(x - floor(start.x).toInt()) + kotlin.math.abs(z - floor(start.z).toInt()) == 1) {
+            val gap = CivPosition(x, by, z)
+            if (gap in walk.streets && walk.territory.allows(gap, emptySet(), null) && walk.territory.controls.clear(gap))
+                walk.missingSurface = gap
+        }
         val top = if (!baseType.isAir && world.getBlockAt(x, by + 1, z).type.isAir &&
             world.getBlockAt(x, by + 2, z).type.isAir) {
             when (baseType) {
@@ -232,7 +262,7 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
                     Material.AIR, Tag.CLIMBABLE::isTagged, Tag.LEAVES::isTagged, Tag.LOGS::isTagged)
             if (!suitable) null else WanderFloor(feet, top != null,
                 citizenStreetSupport(if (citizenSupportY(feet.y) == by) base else world.getBlockAt(x, citizenSupportY(feet.y), z),
-                    walk.streets, walk.territory))
+                    walk.streets, walk.territory, walk.destination))
         }
         cells[key] = value
         return value

@@ -382,6 +382,14 @@ internal data class CivRoadUpkeepNetwork(val cityId: UUID, val worldId: UUID,
     val waitingRepairs = targets.filter { it.waitingRepair }
     var waitingPass: CivRoadWaitingPass? = null
 
+    // Built with the detached network, so a report never searches the target list.
+    @Transient
+    val reportedSurfaces = targets.asSequence().filter { target ->
+        target.routeOverride == null && target.junction == null && target.wallCleanup == null &&
+            target.hall == null && target.forkPartner == null && !target.requirePreparedCap &&
+            CivsRoadMaintenance.surface(target.after)
+    }.associateBy { it.floor }
+
     fun matches(city: Settlement): Boolean = cityId == city.id && worldId == city.worldId &&
         buildings == city.buildings && routeOverrides == city.roadRouteOverrides
 }
@@ -399,6 +407,12 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
     private val cursors = mutableMapOf<UUID, Int>()
     // Surface discovery must not skip a column that a builder has not selected.
     private val surfaceCursors = mutableMapOf<UUID, Int>()
+    private class MissingSurface(val target: CivRoadUpkeep, val at: Int, var pending: Boolean = true) {
+        var scannedOrdinary = false
+        var priorityProbeTick: Int? = null
+        fun fresh(tick: Int): Boolean = tick.toLong() - at in 0L until MISSING_SURFACE_TICKS
+    }
+    private val missingSurfaces = mutableMapOf<UUID, MissingSurface>()
     private data class Selection(val work: CivWorldWork, val rejectedStandings: Set<CivPosition> = emptySet(),
         val temporaryUntil: Map<CivPosition, Int> = emptyMap(), val retryAt: Int? = null, val carriedOnly: Boolean = false) {
         fun withoutExpiredOccupancy(now: Int): Selection {
@@ -486,6 +500,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
     fun publish(city: Settlement, prepared: CivRoadUpkeepNetwork) {
         require(prepared.matches(city))
         val previous = networks.put(city.id, prepared)
+        if (previous !== prepared) missingSurfaces.remove(city.id)
         if (previous == null || !previous.matches(city) ||
             previous?.targets != prepared.targets) {
             releaseBuilder(city.id)
@@ -530,6 +545,19 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         val orderedCleanup = (pendingCleanup + cleanup).distinctBy { it.floor }
         gradeChecks[city.id] = ArrayDeque(grade.filter { it.wallCleanup == null } + orderedCleanup)
     }
+
+    /** A passing resident can point out a floor. Discovery and payment still belong to ordinary upkeep. */
+    fun reportMissingSurface(city: Settlement, floor: CivPosition) {
+        if (!eligible(city)) return
+        val tick = currentTick()
+        if (missingSurfaces[city.id]?.fresh(tick) == true) return
+        val network = networks[city.id]?.takeIf { it.matches(city) } ?: return
+        val target = network.reportedSurfaces[floor]?.takeIf { it.owner == city.owner } ?: return
+        missingSurfaces[city.id] = MissingSurface(target, tick)
+    }
+
+    private fun currentMissingSurface(city: Settlement): MissingSurface? = missingSurfaces[city.id]
+        ?.takeIf { it.target.owner == city.owner && it.fresh(currentTick()) }
 
     fun plan(city: Settlement, worker: CivWorker): CivWorldWork? {
         val claim = currentClaim(city)?.takeIf { it.workerId == worker.id }
@@ -604,11 +632,12 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         // A selected repair or a claimed handoff above finishes normally. Leave the next turn to the plot.
         if (plotDue(city) || !staffingProbeDue(city.id)) return null
         if (network.targets.isEmpty()) return null
+        val report = currentMissingSurface(city)
         repeat(minOf(SCAN_COLUMNS, network.targets.size)) {
             if (!budget(worker.id)) return null
             val grade = gradeChecks[city.id]?.removeFirstOrNull()
             if (grade == null && (city.id in developmentWaiting || city.constructionQueue.orEmpty().isNotEmpty())) return null
-            val target = grade ?: nextTarget(city.id, network.targets)
+            val target = nextTarget(city.id, network.targets, grade, report)
             val work = world.captureRoadUpkeep(city, worker, target, registerSurface)?.let { it.copy(inputs = inputs(city, it)) }
             if (grade != null && work != null) gradeChecks.getValue(city.id).addLast(grade)
             if (work == null) return@repeat
@@ -678,11 +707,12 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         if (assigned != null && finishBuilder == null && registerSurface == null && gradeChecks[city.id].isNullOrEmpty()) return
         val worker = spare ?: assigned ?: city.workers.first { it.id == requireNotNull(prospective).first }
             .copy(assignment = requireNotNull(prospective).second)
+        val report = if (prospective != null) currentMissingSurface(city) else null
         repeat(minOf(SCAN_COLUMNS, network.targets.size)) {
             if (!budget(worker.id)) return
             if (prospective != null) staffingProbeAt[city.id] = currentTick()
             val grade = gradeChecks[city.id]?.removeFirstOrNull()
-            val target = grade ?: nextTarget(city.id, network.targets, surfaceCursors)
+            val target = nextTarget(city.id, network.targets, grade, report, surfaceCursors)
             // A damaged candidate stays unselected while its grade remains in the finite observation pass.
             val captured = world.captureRoadUpkeep(city, worker, target, registerSurface)
             if (grade != null && captured != null) gradeChecks.getValue(city.id).addLast(grade)
@@ -773,9 +803,25 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         return valid
     }
 
-    private fun nextTarget(cityId: UUID, targets: List<CivRoadUpkeep>,
+    private fun nextTarget(cityId: UUID, targets: List<CivRoadUpkeep>, grade: CivRoadUpkeep?, report: MissingSurface?,
         positions: MutableMap<UUID, Int> = cursors): CivRoadUpkeep {
-        val cursor = Math.floorMod(positions[cityId] ?: 0, targets.size)
+        if (grade != null) {
+            if (grade.floor == report?.target?.floor) report.pending = false
+            return grade
+        }
+        var cursor = Math.floorMod(positions[cityId] ?: 0, targets.size)
+        if (report != null) {
+            // Towns can share the budget one probe at a time. Remember the ordinary probe across calls.
+            if (report.pending && report.scannedOrdinary && targets[cursor] !== report.target) {
+                report.pending = false
+                report.priorityProbeTick = budgetTick
+                return report.target
+            }
+            if (targets[cursor] === report.target && report.priorityProbeTick == budgetTick)
+                cursor = (cursor + 1) % targets.size
+            report.scannedOrdinary = true
+            if (targets[cursor].floor == report.target.floor) report.pending = false
+        }
         positions[cityId] = (cursor + 1) % targets.size
         return targets[cursor]
     }
@@ -931,6 +977,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
     }
     fun clear() {
         networks.clear(); cursors.clear(); surfaceCursors.clear(); selected.clear(); waiting.clear()
+        missingSurfaces.clear()
         gradeChecks.clear(); developmentWaiting.clear(); plotWaits.clear(); planningBuilders.clear(); awaitingGradeNetwork.clear(); networkGenerations.clear()
         builderClaims.clear(); preparedFinishes.clear(); staffingProbeAt.clear()
     }
@@ -953,6 +1000,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
 
     companion object {
         private const val SCAN_COLUMNS = 8
+        private const val MISSING_SURFACE_TICKS = 240L
         private const val PLOT_WAIT_MILLIS = 30_000L
         private const val PREPARED_FINISH_TICKS = 600L
         private fun retainedGradeFloors(city: Settlement): Set<CivPosition> =

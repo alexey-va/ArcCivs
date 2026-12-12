@@ -154,6 +154,14 @@ travelling immediately. Missing goods, downtime and re-enabling the setting
 do not accumulate additional issues. Automatic grants skip the outpost and
 goods the village can produce locally. Existing villages default to off.
 
+After ordinary vacancies are filled, a staffed physical Auto warehouse can
+take on extra couriers for actual outstanding deliveries. The supply planner
+checks the uncommitted stock, route, destination capacity and spare staff slots
+after planning the existing crew's trips. A staffing forecast reserves no
+items. A subsequent observation must issue the trip. The existing critical
+assignment rule can return a spare courier to an essential vacancy, while the
+last courier stays at the depot. This also works without garrison orders.
+
 Population uses the same active-minute ageing and family rules after
 migration, without offline catch-up. Planning submits sites and upgrades through
 the existing schematic, control, queue, builder-credit and placement journals;
@@ -761,8 +769,10 @@ retained streets builds at most 12 shared distance tables of 4096 grades each.
 Smaller settlements and streets without a retained connection can use a
 local direction. A route hint never grants access to a plot or replaces the
 live floor and body checks. The local search keeps its 40-cell, 96-edge limit
-and uses no global navigation job for sightseeing. An outing changes course
-after 18 steps without improving its approach or after 112 planned steps.
+and uses no global navigation job for sightseeing. A directed walk can cross
+an unpaved grass or dirt landing on the exact retained grade of a connected
+street. A return to the same section endpoint after a reversal ends that
+outing. The other limits are 18 steps without progress and 112 planned steps.
 The next short section can be prepared from the previous section's endpoint.
 Residents start at individually staggered times. A resident inside
 a building can use its exit and continue outdoors.
@@ -778,7 +788,8 @@ An idle resident can set up a temporary chair on a free spot. Entrance cells
 stay clear and other residents respect the chair even with body collisions disabled.
 Walking starts at 0.55 of base speed. On a level street a watched resident
 eases into an individual pace between 0.44 and 0.55, with a small variation
-per outing. Changes of grade, short cargo handoffs and clearing a passage keep
+per outing. A park outing reduces this factor by 0.04. A street check on any
+other route reduces it by 0.025. Changes of grade, short cargo handoffs and clearing a passage keep
 the 0.55 factor. Base speed is 0.215 blocks per tick. Productive journeys use
 0.8 of that, or 3.44 blocks/second at 20 TPS before the current Trails surface
 multiplier. Routes avoid horizontal footprints of foreign buildings and fields.
@@ -787,6 +798,18 @@ spread over the 16 ticks between the five-tick work handoffs. Small settlements
 keep their first four residents a quarter-second apart. Each update reads the
 current city and worker before planning or applying equipment. Walks and social
 searches share the same budgets across the entire interval.
+The two item-search opportunities per interval rotate between occupied
+groups, including when several groups have nobody eligible to search.
+Waiting foresters within eight blocks of their post can glance towards it while a viewer is present.
+The gesture stops when the viewer leaves or a work target takes priority.
+
+An unassigned adult on a watched Auto street round can notice a missing
+surface in the floor data already read for walking. The resident must reach
+the adjacent cell at the expected height before reporting it. Each network
+holds at most one report for 240 ticks. After an ordinary probe advances the
+cursor, a report can replace another probe within the same global limit of
+eight per tick. The usual survey validates the column, standing position and
+cost. A vacant hut still needs a committed assignment before any repair.
 Unassigned adults share a bounded five-tick handoff (four actors, existing eight-target
 budget per coarse pulse) instead of waiting for the coarse city timer. Successful
 local walks without a stop can continue immediately after arrival. If no local step is
@@ -894,8 +917,14 @@ and commits the cycle and profession point for all processors.
 Missing inputs or a full warehouse
 retain the completed trip and retry after five seconds, without granting output
 or points. Houses have no work slots. Active item-storage warehouses have one/two/three
-courier slots; autoassignment fills one courier before producers and leaves extra
-warehouse slots for explicit assignment. Legacy stock-only cities
+courier slots. Autoassignment fills one courier before producers. An active Auto
+town using physical stock can also fill spare depot slots once ordinary posts
+are staffed and every courier there has a trip. A demand left after reservations
+must have real stock, a reachable destination and room for the goods. The forecast
+grants no cargo. A native inventory change hides the forecast immediately, even
+before the next supply pulse. The next ordinary capture checks the newly assigned
+couriers. Manual towns still leave extra warehouse slots for explicit assignment.
+Legacy stock-only cities
 retain hall builders; so do migrated full cities without room for a hut.
 Population remains4/8/12 by hall level,12maximum; houses add2/4/6beds. Building
 limit16 and native NPC limit48 remain. Completed hall upgrades expand the actual

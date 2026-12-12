@@ -9,9 +9,28 @@ import org.bukkit.SoundCategory
 import org.bukkit.World
 import org.bukkit.inventory.ItemStack
 import org.bukkit.inventory.EquipmentSlot
+import ru.arc.paper.npc.PacketNpcPose
 import ru.arc.paper.npc.PacketPlayerNpc
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.sqrt
+
+internal class CitizenForesterWait(val token: CitizenToken, var nextAt: Long) {
+    var originalYaw: Float? = null
+    var siteYaw: Float? = null
+    val lookYaw get() = siteYaw ?: originalYaw
+}
+
+internal fun CitizenActor.releaseForesterWait(): CitizenForesterWait? {
+    val wait = foresterWait ?: return null
+    foresterWait = null
+    if (wait.lookYaw != null && wait.lookYaw == lookYaw) {
+        lookYaw = null
+        lookPitch = 0f
+    }
+    return wait
+}
 
 /** Resident work priority, visual work and construction arrival lifecycle. */
 internal class CivsCitizenWork(
@@ -74,6 +93,7 @@ internal class CivsCitizenWork(
 
     fun update(actor: CitizenActor, city: Settlement, world: World, now: Long) {
         val streetScene = actor.releaseStreetScene()
+        val foresterWait = actor.releaseForesterWait()
         val worker = city.workers.firstOrNull { it.id == actor.workerId } ?: return
         if (actor.traversal != null && (actor.route?.motion?.navigating == true || actor.traversal == CitizenRouteAction.GRAPPLE)) {
             actor.cycle.deferWork(now)
@@ -199,8 +219,12 @@ internal class CivsCitizenWork(
                     // A committed block invalidates the worksite cache before its bounded
                     // next-job search finishes. Returning to the surface in this gap made
                     // miners climb up after every block, then reverse for the next job.
+                    val foresterWaiting = actor.plan.type == BuildingType.FORESTER && actor.route == null &&
+                        actor.pendingChunkTarget == null
                     routes.cancelRoute(actor)
-                    runtime.statuses[actor.workerId] = workActivityStatus(actor, actor.plan) ?: it
+                    val activity = workActivityStatus(actor, actor.plan)
+                    if (foresterWaiting && activity == null) glanceWhileSearching(actor, city, worker, foresterWait, now)
+                    runtime.statuses[actor.workerId] = activity ?: it
                     return
                 }
                 if (actor.plan.type == BuildingType.BUILDER_HUT && it == "waiting-materials") {
@@ -363,6 +387,52 @@ internal class CivsCitizenWork(
 
     fun workActivityStatus(actor: CitizenActor, plan: CitizenPlan): String? = citizenWorkActivityStatus(plan, actor.cycle.phase,
         actor.npc.location.point(), actor.workHandoff, runtime.navigationTick)
+
+    /** A visible wait uses only the authored entrance and the normal packet turn owner. */
+    private fun glanceWhileSearching(actor: CitizenActor, city: Settlement, worker: CivWorker,
+                                      previous: CitizenForesterWait?, now: Long) {
+        val viewers = leisure.viewers
+        val npc = actor.npc
+        if (viewers.isEmpty() || actor.cycle.phase != CitizenPhase.IDLE || actor.plan.worldWork != null ||
+            actor.traversal != null || npc.isSeated || npc.pose != PacketNpcPose.STANDING ||
+            worker.cargo != null || worker.pendingStock != null || CivsResidents.hunger(worker) <= 14 ||
+            routes.navigationHeld(actor)) return
+
+        val token = actor.plan.token
+        val offset = Math.floorMod(worker.id.hashCode(), 6_001).toLong()
+        val wait = previous?.takeIf { it.token == token } ?: CitizenForesterWait(token, now + 10_000 + offset)
+        if ((wait.lookYaw != null || now >= wait.nextAt) && !citizenHasViewer(actor, viewers)) return
+        actor.foresterWait = wait
+
+        if (now >= wait.nextAt) {
+            when {
+                wait.siteYaw != null -> {
+                    wait.siteYaw = null
+                    wait.nextAt = now + 1_500
+                }
+                wait.originalYaw != null -> {
+                    wait.originalYaw = null
+                    wait.nextAt = now + 18_000 + Math.floorMod(now + offset, 9_001L)
+                }
+                else -> {
+                    val entrance = worker.assignment?.let(city::building)?.entrance ?: return
+                    val from = npc.location
+                    // This is a glance around the post, never a turn toward a distant building through a wall.
+                    if (from.point().distanceSquared(entrance.point()) > 8.0 * 8.0) {
+                        actor.foresterWait = null
+                        return
+                    }
+                    val yaw = npc.bodyYaw
+                    val bearing = Math.toDegrees(atan2(from.x - entrance.x - .5, entrance.z + .5 - from.z)).toFloat()
+                    val turn = citizenAngleChange(yaw, bearing).coerceIn(-90f, 90f)
+                    wait.originalYaw = yaw
+                    wait.siteYaw = yaw + if (abs(turn) >= 15f) turn else if (offset % 2L == 0L) 20f else -20f
+                    wait.nextAt = now + 1_900 + offset % 501L
+                }
+            }
+        }
+        wait.lookYaw?.let { actor.lookYaw = it; actor.lookPitch = npc.pitch }
+    }
 
     fun workingTravel(actor: CitizenActor): Boolean = !actor.sheltering &&
         !(actor.outputFullPause != null && actor.route?.idleAnchor != null) &&

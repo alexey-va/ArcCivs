@@ -274,7 +274,7 @@ class CivsService(
         { id, transform -> mutateCity(id, allowDeletion = false, buffered = true, transform = transform) }, clock, residentFoods,
         maintenanceAssignment = roadMaintenance::maintenanceAssignment,
         maintenanceHeld = roadMaintenance::holdsAssignment,
-        provisionStaffing = { city -> if (CivsVillageProvisions.enabled(city)) supply.provisionStaffing(city.id) else emptyMap() })
+        provisionStaffing = { city -> cargoRequests.provisionStaffing(city) })
 
     private val placement: CivsPlacementSession
     private val buildingRequests: CivsBuildingRequests
@@ -413,6 +413,7 @@ class CivsService(
             executor = executor,
             roadMaintenance = roadMaintenance)
         citizens.settlementFrames = ::settlementWorkFrame
+        citizens.reportMissingSurface = roadMaintenance::reportMissingSurface
         villageSites = CivsVillageSites(plugin, tasks, settings, blueprints, world, planningExecutor,
             cities = { cities.values.toList() }, ready = ::ready,
             checkSpace = { worldId, center -> buildingRequests.checkSettlementSpace(worldId, center) },

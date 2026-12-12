@@ -151,9 +151,12 @@ internal object CivsInfrastructureRebuild {
         val depth = if (alongX) box.max.z - box.min.z + 1 else box.max.x - box.min.x + 1
         val low = (width - (if (width >= 5) 3 else 1)) / 2
         val high = low + if (width >= 5) 2 else 0
-        return (0 until width).flatMap { a -> (0 until depth).filter { d ->
-            a in low..high || depth > 3 && d in setOf(0, depth - 1)
-        }.map { d -> if (alongX) box.min.x + a to box.min.z + d else box.min.x + d to box.min.z + a } }.toSet()
+        return buildSet {
+            for (a in 0 until width) for (d in 0 until depth) {
+                if (a in low..high || depth > 3 && (d == 0 || d == depth - 1))
+                    add(if (alongX) box.min.x + a to box.min.z + d else box.min.x + d to box.min.z + a)
+            }
+        }
     }
 
     internal fun axis(building: CivBuilding): Boolean {

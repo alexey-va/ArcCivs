@@ -2,6 +2,7 @@ package ru.arc.civs
 
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import io.mockk.verify
 import org.bukkit.Location
 import org.bukkit.Material
 import java.util.UUID
@@ -131,6 +132,131 @@ class CivsCitizenWorkHandoffTest : FunSpec({
             h.deliveries shouldBe 0
             h.pendingNavigationWorkers shouldBe pendingRoutes
             h.world.chunkSnapshotCaptures shouldBe captures
+        }
+    }
+
+    test("a watched forester looks toward the post and back while waiting and yields to a real job") {
+        residentRuntime(workerId = UUID(0, 7)) { h ->
+            val site = h.assignHandoffWorksite(BuildingType.FORESTER)
+            h.idleReason = "searching-work"
+            h.owner.pulse(2_000)
+            val npc = h.owner.collisionActors().single()
+            val standing = CivPosition(21, 64, 0)
+            val origin = standing.location(h.world)
+            npc.teleport(origin)
+            npc.headYaw = 0f
+            h.clearRecordedCalls()
+            val captures = h.world.chunkSnapshotCaptures
+            val teleports = h.teleports
+            val workers = h.city.workers
+
+            fun idlePulse(now: Long) {
+                h.navigationNow = now
+                h.owner.pulse(now)
+                repeat(12) { h.navigate(0) }
+                npc.location.point() shouldBe origin.point()
+                h.actor().route shouldBe null
+                h.owner.status(h.workerId) shouldBe "workers.status.searching-work"
+                h.observedWork() shouldBe 0L
+                h.deliveries shouldBe 0
+                h.city.workers shouldBe workers
+            }
+
+            for (now in 3_000L..8_000L step 1_000) {
+                idlePulse(now)
+                npc.headYaw shouldBe 0f
+            }
+            val looks = mutableListOf<Float>()
+            var resumedAt = 0L
+            for (now in 9_000L..60_000L step 1_000) {
+                idlePulse(now)
+                looks += npc.headYaw
+                if (looks.last() > 20f && looks.dropLast(1).zipWithNext().any { (away, back) -> away > 20f && back == 0f }) {
+                    resumedAt = now + 250L
+                    break
+                }
+            }
+            (resumedAt > 0) shouldBe true
+            looks.zipWithNext().any { (first, second) -> first > 20f && second == first } shouldBe true
+            h.pendingNavigationWorkers shouldBe 0
+            h.world.chunkSnapshotCaptures shouldBe captures
+            h.teleports shouldBe teleports
+            verify(exactly = 0) { npc.swingMainHand() }
+
+            val target = CivPosition(23, 64, 0)
+            val block = h.world.getBlockAt(target.x, target.y, target.z).also { it.type = Material.OAK_LOG }
+            val work = CivWorldWork(h.workerId, 0, site.id, standing,
+                listOf(CivPlanBlock(target, block.blockData.asString, "minecraft:air")), durationMillis = 1_000,
+                status = "felling-tree", focus = target)
+            h.work = work
+            h.onDelivery = { h.owner.requireWorldWorkArrival(h.city.id, h.workerId, work) }
+            h.navigationNow = resumedAt
+            h.owner.pulse(resumedAt)
+            citizenAngleChange(requireNotNull(h.actor().lookYaw), -90f) shouldBe 0f
+            h.actor().plan.worldWork shouldBe work
+            h.phase() shouldBe CitizenPhase.WORKING
+            h.observedWork() shouldBe 0L
+            h.owner.pulse(resumedAt + 1_000)
+            h.phase() shouldBe CitizenPhase.DELIVERING
+            h.deliveries shouldBe 1
+            h.observedWork() shouldBe 1_000L
+        }
+    }
+
+    test("losing the viewer cancels only the optional turn before the next work pulse") {
+        residentRuntime(workerId = UUID(0, 7)) { h ->
+            h.assignHandoffWorksite(BuildingType.FORESTER)
+            h.idleReason = "searching-work"
+            h.background = true
+            h.owner.pulse(2_000)
+            val actor = h.actor()
+            val npc = actor.npc
+            npc.teleport(Location(h.world, 21.5, 64.0, .5))
+            npc.headYaw = 0f
+            for (now in 3_000L..22_000L step 1_000) {
+                h.navigationNow = now
+                h.owner.pulse(now)
+                if (actor.foresterWait?.lookYaw != null) break
+                h.navigate(0)
+            }
+            requireNotNull(actor.foresterWait?.lookYaw)
+            h.navigate(0)
+            val last = npc.headYaw
+            h.paper.server.onlinePlayers.single().teleport(Location(h.world, 1_000.5, 64.0, .5))
+            repeat(6) { h.navigate(0) }
+            npc.headYaw shouldBe last
+            actor.lookYaw shouldBe null
+            actor.foresterWait shouldBe null
+            actor.lookYaw = last - 45f
+            h.navigate(0)
+            (npc.headYaw != last) shouldBe true
+        }
+    }
+
+    test("a forester waiting in a background settlement keeps still when nobody can see them") {
+        residentRuntime(workerId = UUID(0, 7)) { h ->
+            h.assignHandoffWorksite(BuildingType.FORESTER)
+            h.idleReason = "searching-work"
+            h.background = true
+            h.owner.pulse(2_000)
+            val npc = h.owner.collisionActors().single()
+            val origin = Location(h.world, 21.5, 64.0, .5)
+            npc.teleport(origin)
+            npc.headYaw = 0f
+            h.paper.server.onlinePlayers.single().teleport(Location(h.world, 1_000.5, 64.0, .5))
+            val captures = h.world.chunkSnapshotCaptures
+            for (now in 3_000L..60_000L step 1_000) {
+                h.navigationNow = now
+                h.owner.pulse(now)
+                h.navigate(0)
+                npc.headYaw shouldBe 0f
+                npc.location.point() shouldBe origin.point()
+                h.actor().route shouldBe null
+                h.actor().lookYaw shouldBe null
+            }
+            h.world.chunkSnapshotCaptures shouldBe captures
+            h.pendingNavigationWorkers shouldBe 0
+            h.deliveries shouldBe 0
         }
     }
 })

@@ -47,7 +47,14 @@ internal data class CivSupplyCourier(val workerId: UUID, val warehouseId: UUID, 
     val position: CivPosition, val bagRoom: Map<String, Long>)
 internal data class CivSupplyWorkerSource(val workerId: UUID, val buildingId: UUID,
     val meeting: CivPosition, val excess: Map<String, Long>)
-internal data class CivProvisionStaffing(val city: Settlement, val tower: UUID)
+internal data class CivProvisionStaffing(val city: Settlement, val tower: UUID?) {
+    companion object {
+        fun capture(city: Settlement): CivProvisionStaffing? {
+            val tower = CivsVillageProvisions.tower(city)?.id
+            return if (tower != null || CivsRules.canSupplementCouriers(city)) CivProvisionStaffing(city, tower) else null
+        }
+    }
+}
 
 /**
  * Owner-captured observations, not a second inventory authority. inputKey belongs only to owner
@@ -149,6 +156,12 @@ internal class CivsSupplyDispatcher(
     fun plan(cityId: UUID, workerId: UUID): CivCourierPlan? { checkOwner(); return cities[cityId]?.plans?.get(workerId) }
     fun retained(cityId: UUID): Map<UUID, CivCourierPlan> { checkOwner(); return cities[cityId]?.plans?.toMap().orEmpty() }
     fun provisionStaffing(cityId: UUID): Map<UUID, Int> { checkOwner(); return cities[cityId]?.provisionStaffing.orEmpty() }
+    fun provisionStaffing(city: Settlement): Map<UUID, Int> {
+        val staffing = provisionStaffing(city.id)
+        if (staffing.isEmpty() || CivsVillageProvisions.enabled(city)) return staffing
+        return if (CivsRules.canSupplementCouriers(city)) staffing.filterKeys { city.building(it)?.type == BuildingType.WAREHOUSE }
+        else emptyMap()
+    }
     fun productionReviewDue(cityId: UUID, now: Long): Boolean {
         checkOwner()
         val board = cities[cityId]?.production ?: return true
@@ -674,10 +687,11 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
         return count.takeIf { it >= stack || it == available } ?: 0L
     }
     var checks = 0
-    fun checkBudget() {
+    fun withinBudget(): Boolean {
         if (cancelled.get()) throw CancellationException("Supply calculation retired")
-        if (++checks > 100_000) throw CivSupplyBudget()
+        return ++checks <= 100_000
     }
+    fun checkBudget() { if (!withinBudget()) throw CivSupplyBudget() }
     fun deliveryTask(plan: CivCourierPlan): CivSupplyTask? = requests.keys.firstOrNull {
         (!plan.cargo.directInput || !it.construction || snapshot.constructionId != null &&
             stores[plan.destinationBuildingId]?.type == BuildingType.BUILDER_HUT) &&
@@ -707,15 +721,18 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
             (count - reserve).coerceAtLeast(0)
         }
     }
+    fun reserveRoom(target: UUID, material: String, amount: Long, carried: Boolean = false, redistribution: Boolean = false) {
+        val futureRoom = rooms[target].takeUnless { craftInput(target, material) }
+        for (room in listOfNotNull(actualRooms[target], futureRoom, outputRooms[target])) {
+            if (carried && room.fits(material) < amount) room.block()
+            else room.take(material, amount)
+            if (redistribution) room.reserveEmptySlot()
+        }
+    }
     fun reserve(worker: UUID, plan: CivCourierPlan, key: CivSupplyTask?, carried: Boolean = false) {
         assigned[worker] = plan
         val cargo = plan.cargo
-        val futureRoom = rooms[plan.destinationBuildingId].takeUnless { craftInput(plan.destinationBuildingId, cargo.material) }
-        for (room in listOfNotNull(actualRooms[plan.destinationBuildingId], futureRoom, outputRooms[plan.destinationBuildingId])) {
-            if (carried && room.fits(cargo.material) < cargo.amount) room.block()
-            else room.take(cargo.material, cargo.amount)
-            if (cargo.redistribution) room.reserveEmptySlot()
-        }
+        reserveRoom(plan.destinationBuildingId, cargo.material, cargo.amount, carried, cargo.redistribution)
         if (carried) return
         val quantities = if (cargo.sourceWorkerId != null) excess[cargo.sourceWorkerId] else stock[cargo.sourceBuildingId]
         quantities?.set(cargo.material, (quantities[cargo.material] ?: 0) - cargo.amount)
@@ -927,7 +944,7 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
             building.type == BuildingType.WAREHOUSE && (occupied[building.id] ?: 0) in 1 until CivsRules.slots(city, building)
         }.associate { it.id to CivsRules.slots(city, it) }
         val depotWork = assigned.values.groupingBy { it.cargo.warehouseId }.eachCount().toMutableMap()
-        val target = stores[tower]
+        val target = tower?.let(stores::get)
         val open = demand.filterKeys { it.target == tower && !it.construction }.toMutableMap()
         if (target != null) for ((key, needed) in open) {
             val material = key.material
@@ -947,7 +964,7 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
         }
         val extra = depotWork.filter { (id, count) -> count > (occupied[id] ?: 0) }.toMutableMap()
         val orders = (production ?: previousProduction)?.orders.orEmpty()
-        for (building in city.buildings) {
+        if (tower != null) for (building in city.buildings) {
             if (building.type != BuildingType.TOWN_HALL && building.type != BuildingType.BLACKSMITH) continue
             if (!CivsRules.productionAvailable(city, building)) continue
             val material = CivsProduction.material(building) ?: continue
@@ -967,6 +984,45 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
             if (seats > (occupied[building.id] ?: 0)) {
                 extra[building.id] = seats
                 open[key] = (open[key] ?: 0L) - seats
+            }
+        }
+        // Forecast only real, still-uncovered deliveries from busy depots. No extra plan, item or
+        // production order is issued here. The next capture must dispatch the newly assigned adult.
+        if (!CivsRules.canSupplementCouriers(city)) return@let extra
+        val busyDepots = depotSlots.filterKeys { id -> city.workers.none { it.assignment == id && it.id !in assigned } }
+        // A depot whose couriers are all carrying has no free courier in the capture. Resolve
+        // its construction hut once on the planner thread, using the same reach as a real trip.
+        val order = city.construction
+        val reliefHuts = if (order == null || demand.none { (key, units) -> key.construction && units > 0L })
+            emptyMap() else busyDepots.keys.associateWith { id ->
+            snapshot.constructionTargets[id] ?: stores[id]?.let { depot ->
+                CivsLogistics.constructionDestination(city, order.buildingId, depot.control)?.id
+            }
+        }
+        relief@ for ((key, needed) in demand) {
+            if (needed <= 0L || key.target == tower) continue
+            var remaining = needed
+            for ((id, slots) in busyDepots) {
+                if (!withinBudget()) break@relief
+                val busy = depotWork[id] ?: 0
+                if (busy >= slots) continue
+                val depot = stores[id] ?: continue
+                val destination = stores[if (key.construction) reliefHuts[id] ?: continue else key.target] ?: continue
+                val material = key.material
+                if (depot.id == destination.id || depot.capacity.virtualRoom != null || destination.capacity.virtualRoom != null ||
+                    !CivsLogistics.withinRoute(snapshot.maximumTransferDistance, depot.control, destination.control) ||
+                    CivSupplyTrip(id, null, destination.id, material) in blockedTrips) continue
+                val local = stock.getValue(id)
+                val available = minOf(remaining, local[material] ?: 0L, roomFor(destination.id, material, key.construction))
+                if (available <= 0L) continue
+                val amount = minOf(available, CivsLogistics.MAX_CARGO * (slots - busy))
+                val trips = ((amount - 1) / CivsLogistics.MAX_CARGO + 1).toInt()
+                extra[id] = busy + trips
+                depotWork[id] = busy + trips
+                local[material] = local.getValue(material) - amount
+                reserveRoom(destination.id, material, amount)
+                remaining -= amount
+                if (remaining == 0L) break
             }
         }
         extra

@@ -87,6 +87,7 @@ internal class CitizenActor(val cityId: UUID, val workerId: UUID, val worldId: U
     var turnSinceTick = 0L
     var turnAmount = 0f
     var workHandoff: CitizenWorkHandoff? = null
+    var foresterWait: CitizenForesterWait? = null
     var autonomousVisualSession: CivAutonomousVisualSession? = null
     var reportedFailure = false
     var damageAfter = 0L

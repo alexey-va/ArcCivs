@@ -246,6 +246,139 @@ class CivsRoadMaintenanceTest : FunSpec({
         Gson().toJson(city to network) shouldBe before
     }
 
+    val reports = listOf(Material.AIR, Material.WATER, Material.CHEST, Material.DIRT_PATH).map { it to false } +
+        (Material.AIR to true)
+    for ((surface, prepared) in reports)
+    test("a reported $surface on the paid road earns only the ordinary native repair, prepared=$prepared") {
+        MockBukkitTestRuntime.open().use { paper ->
+            val world = CivsWorksiteWorldFixture("road-report").also(paper.server::addWorld)
+            for (x in -1..2) for (z in -1..1) world.loadChunk(x, z)
+            val base = upkeepCity().copy(worldId = world.uid, stock = Stock(), inventory = CivInventory(CivStorageMode.PHYSICAL))
+            val (city, saved) = if (prepared) upkeepReportedCentre(base) else upkeepReportedRoad(base)
+            val network = CivsRoadMaintenance.prepare(city, listOf(saved))
+            for (target in network.targets) with(target.floor) {
+                world.getBlockAt(x, y, z).blockData = Bukkit.createBlockData(target.after)
+            }
+            val missing = if (prepared) network.targets.single { it.preparedCentre } else network.targets.last()
+            missing.requirePreparedCap shouldBe false
+            (network.targets.indexOf(missing) >= 8) shouldBe true
+            val floor = missing.floor.let { world.getBlockAt(it.x, it.y, it.z) }.also { it.type = surface }
+            val worker = city.workers.single()
+            val plugin = paper.createSimplePlugin("RoadReport")
+            LifecycleTaskScope(BukkitTaskScheduler(plugin)).use { tasks ->
+                CivsWorld(plugin, tasks, { 0L }) { listOf(city) }.use { native ->
+                    val maintenance = CivsRoadMaintenance(native, currentTick = { 0 })
+                    maintenance.publish(city, network)
+                    maintenance.reportMissingSurface(city, missing.floor)
+                    maintenance.requirements(city) shouldBe emptyMap()
+                    val work = maintenance.plan(city, worker)
+                    floor.type shouldBe surface
+                    if (surface == Material.AIR) {
+                        val captured = requireNotNull(work)
+                        captured.upkeep?.floor shouldBe missing.floor
+                        captured.changes shouldBe listOf(CivPlanBlock(missing.floor, "minecraft:air", missing.after))
+                        captured.inputs shouldBe mapOf("COBBLESTONE" to 1L)
+                        captured.outputs shouldBe emptyMap()
+                        native.validateRoadUpkeep(city, captured)
+                        shouldThrow<IllegalArgumentException> { CivsRoadMaintenance.complete(city, captured, 3_000) }
+                        val equipped = CivsEquipment.replace(worker, MutableList<CivResidentItem?>(CivsEquipment.SLOTS) { null }
+                            .also { it[CivsEquipment.BAG] = CivResidentItem("COBBLESTONE", 1) })
+                        val completed = CivsRoadMaintenance.complete(city.copy(workers = listOf(equipped)), captured, 3_000)
+                        CivsEquipment.usableCount(completed.workers.single(), "COBBLESTONE") shouldBe 0
+                        completed.workers.single().skills shouldBe worker.skills
+                    } else {
+                        work shouldBe null
+                        maintenance.requirements(city) shouldBe emptyMap()
+                    }
+                }
+            }
+        }
+    }
+
+    test("road reports share the ordinary quota, deduplicate and leave the cursor moving") {
+        val (city, saved) = upkeepReportedRoad(upkeepCity())
+        val network = CivsRoadMaintenance.prepare(city, listOf(saved))
+        val floors = network.targets.map { it.floor }
+        val worker = city.workers.single()
+        var tick = 0
+        val probes = mutableListOf<CivPosition>()
+        val native = mockk<CivsWorld>()
+        every { native.captureRoadUpkeep(any(), any(), any()) } answers {
+            probes += thirdArg<CivRoadUpkeep>().floor
+            null
+        }
+        val maintenance = CivsRoadMaintenance(native, currentTick = { tick })
+        maintenance.publish(city, network)
+        maintenance.reportMissingSurface(city, floors[24].copy(y = floors[24].y + 1))
+        repeat(5) { maintenance.reportMissingSurface(city, floors[24]) }
+        maintenance.reportMissingSurface(city, floors[31])
+        probes shouldBe emptyList()
+
+        fun planAt(at: Int): List<CivPosition> {
+            tick = at
+            probes.clear()
+            maintenance.plan(city, worker) shouldBe null
+            return probes.toList()
+        }
+
+        planAt(0) shouldBe listOf(floors[0], floors[24]) + floors.subList(1, 7)
+        maintenance.reportMissingSurface(city, floors[24])
+        maintenance.reportMissingSurface(city, floors[31])
+        planAt(1) shouldBe floors.subList(7, 15)
+
+        tick = 500
+        maintenance.reportMissingSurface(city, floors[24])
+        // A newly prepared network replaces the observation, even if its layout is equal.
+        maintenance.publish(city, CivsRoadMaintenance.prepare(city, listOf(saved)))
+        planAt(500) shouldBe floors.subList(15, 23)
+
+        maintenance.reportMissingSurface(city, floors[31])
+        planAt(1_000) shouldBe floors.subList(23, 31)
+
+        tick = 1_001
+        maintenance.reportMissingSurface(city, floors[0])
+        planAt(1_001) shouldBe listOf(floors[31]) + floors.subList(0, 7)
+    }
+
+    for (adjacent in listOf(false, true))
+    test("waiting towns check road reports with one probe each, adjacent=$adjacent") {
+        var tick = 0
+        val native = mockk<CivsWorld>()
+        val probes = mutableListOf<Triple<Int, UUID, CivPosition>>()
+        every { native.captureRoadUpkeep(any(), any(), any()) } answers {
+            probes += Triple(tick, firstArg<Settlement>().id, thirdArg<CivRoadUpkeep>().floor)
+            null
+        }
+        val maintenance = CivsRoadMaintenance(native, currentTick = { tick })
+        val towns = (0L..1L).map { index ->
+            val base = upkeepCity()
+            val (city, saved) = upkeepReportedRoad(base.copy(id = UUID(82, index), worldId = UUID(83, index),
+                workers = listOf(base.workers.single().copy(id = UUID(84, index)))))
+            val network = CivsRoadMaintenance.prepare(city, listOf(saved))
+            maintenance.publish(city, network)
+            city to network.targets.map { it.floor }
+        }
+        towns.forEach { (city, _) -> maintenance.plan(city, city.workers.single()) shouldBe null }
+        val warmProbes = probes.groupingBy { it.second }.eachCount()
+        warmProbes shouldBe mapOf(towns.first().first.id to 8)
+        probes.clear()
+        for ((city, floors) in towns) {
+            val ordinary = warmProbes[city.id] ?: 0
+            maintenance.reportMissingSurface(city, floors[if (adjacent) ordinary + 1 else 24])
+        }
+        for (frame in 1..3) {
+            tick = frame
+            towns.forEach { (city, _) -> maintenance.plan(city, city.workers.single()) shouldBe null }
+        }
+        probes.groupingBy { it.first }.eachCount() shouldBe mapOf(1 to 2, 2 to 2, 3 to 2)
+        for ((city, floors) in towns) {
+            val ordinary = warmProbes[city.id] ?: 0
+            val expected = if (adjacent) floors.subList(ordinary, ordinary + 3)
+                else listOf(floors[ordinary], floors[24], floors[ordinary + 1])
+            probes.filter { it.second == city.id }.map { it.third } shouldBe expected
+        }
+    }
+
     test("a cleanup receipt keeps pending cleanup ahead of drained healthy and transient checks while grades retry first") {
         val (city, plans) = upkeepGradeCleanupFixture()
         val network = CivsRoadMaintenance.prepare(city, plans)
@@ -1622,6 +1755,27 @@ private fun upkeepCity(): Settlement {
     return CivsRules.validate(Settlement(UUID(0, 10), UUID(0, 11), "Upkeep", UUID(0, 12), CivPosition(0, 64, 0), 96,
         "caledonia", Stock(1_000, 1_000, 1_000), listOf(hall, builder, road),
         listOf(CivWorker(UUID(0, 13), "Builder", builder.id, nextDeliveryAt = 1)), autonomy = CivAutonomy()))
+}
+
+private fun upkeepReportedRoad(base: Settlement): Pair<Settlement, CivPlacementPlan> {
+    val road = base.buildings.last().copy(bounds = CivBox(CivPosition(0, 63, 0), CivPosition(31, 65, 0)),
+        transit = (0..31).map { CivPosition(it, 64, 0) })
+    val city = CivsRules.validate(base.copy(buildings = base.buildings.dropLast(1) + road))
+    val saved = CivPlacementPlan(road.id, city.id, city.worldId, road, road.transit.orEmpty().map {
+        CivPlanBlock(it.copy(y = it.y - 1), "minecraft:stone", "minecraft:cobblestone")
+    })
+    return city to saved
+}
+
+private fun upkeepReportedCentre(base: Settlement): Pair<Settlement, CivPlacementPlan> {
+    val route = (0..31).map { CivPosition(it, 64, 0) }
+    val futureDoor = base.buildings.last().copy(type = BuildingType.HOUSE, anchor = CivPosition(33, 63, 0),
+        bounds = CivBox(CivPosition(32, 63, -2), CivPosition(35, 68, 2)), entrance = route.last(),
+        schematicId = "fixture/house", transit = null)
+    val city = CivsRules.validate(base.copy(buildings = base.buildings.dropLast(1) + futureDoor))
+    val plan = upkeepApproach(city, futureDoor, route)
+    val centre = CivPlanBlock(CivPosition(1, 63, 0), CivsEntrancePath.GRASS, "minecraft:coarse_dirt")
+    return city to plan.copy(capturedSha256 = "a".repeat(64), terrain = requireNotNull(plan.terrain).copy(blocks = listOf(centre)))
 }
 
 /** Auto1's exact four-neighbour crossing, translated horizontally; full valid routes remain the proof. */
