@@ -16,6 +16,20 @@ import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.arc.civs.CivsAutonomousTerraform.Node
 
 class CivsAutonomousTerraformTest : FunSpec({
+    test("road columns retain insertion order and choose the lower shoulder across a turn at zero") {
+        val route = listOf(CivPosition(-1, 65, 0), CivPosition(0, 65, 0), CivPosition(0, 64, 1))
+        val profile = CivsAutonomousTerraform.roadProfile(route)
+        val order = (-2..1).flatMap { x -> (-1..1).map { z -> civsTerrainKey(x, z) } } +
+            (-1..1).map { x -> civsTerrainKey(x, 2) }
+        profile.keys.toList() shouldBe order
+        profile.values.map { civsTerrainKey(it.x, it.z) } shouldBe order
+        profile[0L] shouldBe CivPosition(0, 64, 0)
+        profile[civsTerrainKey(-1, 1)] shouldBe CivPosition(-1, 63, 1)
+        profile[civsTerrainKey(-1, -1)] shouldBe CivPosition(-1, 64, -1)
+        CivsSettlementLayout.turnFloors(route) shouldBe setOf(CivPosition(0, 64, 0))
+        for (size in 0..2) CivsSettlementLayout.turnFloors(route.take(size)) shouldBe emptySet()
+    }
+
     test("a new side approach follows its paid route grade across the reserved apron") {
         val city = terraceCity()
         val building = terraceBuilder(city, ground = 65)

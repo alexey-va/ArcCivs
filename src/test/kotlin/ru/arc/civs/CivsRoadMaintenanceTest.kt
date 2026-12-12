@@ -971,7 +971,8 @@ class CivsRoadMaintenanceTest : FunSpec({
                         val before = cover.blockData.asString
                         val work = requireNotNull(native.captureRoadUpkeep(city, city.workers.single(), target))
                         work.changes shouldBe listOf(CivPlanBlock(p.copy(y = p.y + 1), before, "minecraft:air"))
-                        verify(exactly = 1) { CivsRoadMaintenance.ownedPavement(city, target) }
+                        verify(exactly = 1) { CivsRoadMaintenance.validateChanges(city, target, work.changes) }
+                        verify(exactly = 0) { CivsRoadMaintenance.ownedPavement(city, target) }
                         cover.blockData.asString shouldBe before
                     } finally { unmockkObject(CivsRoadMaintenance.Companion) }
                 }

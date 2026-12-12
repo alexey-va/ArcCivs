@@ -1191,11 +1191,12 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                 change.position == upkeep.floor.copy(y = upkeep.floor.y - 1) && change.after == "minecraft:dirt" &&
                     path?.bedding(upkeep.floor, change.before, city.style) == true
             } == true
+            // Repeat the same natural-cover check as capture before reconstructing paid pavement.
+            val paid by lazy(LazyThreadSafetyMode.NONE) { ownedPavement(city, upkeep) }
             if (foundation.isNotEmpty()) {
                 require(city.inventory?.mode == CivStorageMode.PHYSICAL && upkeep.route != null &&
                     (upkeep.routeOverride == null || upkeep.routeOverride.runs().any(upkeep.routeOverride::terrace)))
                 require(foundation.size < CivsAutonomousTerraform.MAXIMUM_CHANGE)
-                val paid = ownedPavement(city, upkeep)
                 if (!bedding) foundation.forEachIndexed { index, change ->
                     require(change.position == upkeep.floor.copy(y = upkeep.floor.y - foundation.size + index) &&
                         (air(change.before) || change.before in paid[change.position].orEmpty()) &&
@@ -1215,9 +1216,10 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                 CivsEntrancePath.from(upkeep.source, upkeep.route)?.oldTurn == upkeep.floor)
                 require(floor.before == "minecraft:${CivsSettlementLayout.wood(city.style)}_planks")
             val cover = column.filter { it.position != upkeep.floor }
-            val expected = covers(upkeep.floor, (1..MAX_CLEARANCE).map { dy ->
+            val clearance = (1..MAX_CLEARANCE).map { dy ->
                 cover.firstOrNull { it.position == upkeep.floor.copy(y = upkeep.floor.y + dy) }?.before ?: "minecraft:air"
-            }, ownedPavement(city, upkeep))
+            }
+            val expected = covers(upkeep.floor, clearance) ?: covers(upkeep.floor, clearance, paid)
             require(expected != null && column == listOfNotNull(floor) + expected)
         }
 

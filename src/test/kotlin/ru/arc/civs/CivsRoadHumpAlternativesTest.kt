@@ -1,8 +1,12 @@
 package ru.arc.civs
 
 import com.google.gson.Gson
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
+import io.mockk.verify
 import org.bukkit.Bukkit
 import org.bukkit.Material
 import ru.arc.core.BukkitTaskScheduler
@@ -11,6 +15,36 @@ import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.util.UUID
 
 class CivsRoadHumpAlternativesTest : FunSpec({
+    test("simple repairs skip the old profile while a covered stair still needs exact pavement ownership") {
+        val (city, plans) = foresterHumpTown()
+        val target = CivsRoadMaintenance.prepare(city, plans).targets.single {
+            it.floor == SECOND_HUMP && it.routeOverride != null
+        }
+        val floor = CivPlanBlock(target.floor, "minecraft:dirt", target.after)
+        val above = target.floor.copy(y = target.floor.y + 1)
+        val stair = CivsRoadMaintenance.ownedPavement(city, target).getValue(above)
+            .first { it.startsWith("minecraft:cobblestone_stairs[") }
+        fun checkColumn(cover: String) = CivsRoadMaintenance.validateChanges(city, target,
+            listOf(floor, CivPlanBlock(above, cover, "minecraft:air")))
+        mockkObject(CivsRoadMaintenance.Companion)
+        try {
+            CivsRoadMaintenance.validateChanges(city, target, listOf(floor))
+            checkColumn("minecraft:stone")
+            checkColumn("minecraft:short_grass")
+            verify(exactly = 0) { CivsRoadMaintenance.ownedPavement(any(), any()) }
+            checkColumn(stair)
+            verify(exactly = 1) { CivsRoadMaintenance.ownedPavement(city, target) }
+            shouldThrow<IllegalArgumentException> {
+                CivsRoadMaintenance.validateChanges(city, target,
+                    listOf(floor, CivPlanBlock(above.copy(y = above.y + 1), stair, "minecraft:air")))
+            }
+            shouldThrow<IllegalArgumentException> { checkColumn("minecraft:barrel") }
+            shouldThrow<IllegalArgumentException> { checkColumn("minecraft:tall_grass[half=lower]") }
+        } finally {
+            unmockkObject(CivsRoadMaintenance.Companion)
+        }
+    }
+
     test("the actual shared guard corner agrees after the later hill replacement") {
         val (city, plans) = foresterHumpTown()
         val before = Gson().toJson(plans)

@@ -2,6 +2,7 @@ package ru.arc.civs
 
 import it.unimi.dsi.fastutil.HashCommon
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap
@@ -733,7 +734,8 @@ internal object CivsAutonomousTerraform {
 
     /** Three-wide road surface. Equal-distance shoulders use the lower grade, never a raised curb. */
     fun roadProfile(route: List<CivPosition>): Map<Long, CivPosition> {
-        val owners = linkedMapOf<Long, CivPosition>()
+        // Keep first-seen order. A straight route adds three columns after the first nine.
+        val owners = Long2ObjectLinkedOpenHashMap<CivPosition>(3 * route.size.coerceAtMost(MAXIMUM_ROUTE_LENGTH) + 6)
         for (point in route) for (dx in -1..1) for (dz in -1..1) {
             val x = point.x + dx; val z = point.z + dz
             val key = civsTerrainKey(x, z)
@@ -743,7 +745,12 @@ internal object CivsAutonomousTerraform {
             if (previous == null || distance < requireNotNull(previousDistance) ||
                 distance == previousDistance && point.y < previous.y) owners[key] = point
         }
-        owners.replaceAll { key, point -> CivPosition((key shr 32).toInt(), point.y - 1, key.toInt()) }
+        val columns = owners.long2ObjectEntrySet().fastIterator()
+        while (columns.hasNext()) {
+            val column = columns.next()
+            val key = column.longKey
+            column.setValue(CivPosition((key shr 32).toInt(), column.value.y - 1, key.toInt()))
+        }
         return owners
     }
 

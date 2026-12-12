@@ -925,9 +925,18 @@ internal object CivsSettlementLayout {
         return visited.size == walks.size && proofs.all { proof -> proof.wallEndPorts.all { port -> port.floor.all { it in visited } } }
     }
 
-    internal fun turnFloors(route: List<CivPosition>): Set<CivPosition> = route.windowed(3)
-        .filter { (before, _, after) -> before.x != after.x && before.z != after.z }
-        .mapTo(hashSetOf()) { (_, at, _) -> at.copy(y = at.y - 1) }
+    internal fun turnFloors(route: List<CivPosition>): Set<CivPosition> {
+        val turns = hashSetOf<CivPosition>()
+        for (i in 1 until route.lastIndex) {
+            val before = route[i - 1]
+            val after = route[i + 1]
+            if (before.x != after.x && before.z != after.z) {
+                val at = route[i]
+                turns.add(at.copy(y = at.y - 1))
+            }
+        }
+        return turns
+    }
 
     internal fun routeDownhill(floor: CivPosition, route: List<CivPosition>): CivPosition? {
         val index = route.indexOf(floor.copy(y = floor.y + 1))
