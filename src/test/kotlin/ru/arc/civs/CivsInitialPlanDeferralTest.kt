@@ -381,7 +381,7 @@ internal class InitialPlanHarness : AutoCloseable {
     val development = CivsAutonomousDevelopment(plugin, tasks, world, blueprints, placement, Executor(Runnable::run),
         { if (present) mapOf(city.id to city) else emptyMap() }, mutableSetOf(), emptySet(), { false }, { true }, { false },
         { CompletableFuture.completedFuture(emptyList()) }, { true }, { _, action -> action() }, mutation, mutation,
-        { current, design ->
+        { current, design, _ ->
             current shouldBe city
             commits++
             world.captureAutonomousSite(current.id, current.owner, current.worldId, design.blueprint.building,

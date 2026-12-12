@@ -68,7 +68,8 @@ class CivsService(
     private val workstations = CivsWorkstations(blueprints::workstations, plugin.logger)
     private val roadMaintenance = CivsRoadMaintenance(world,
         registerSurface = { cityId, position -> footTraffic.registerSurface(cityId, position) },
-        paymentPossible = ::roadUpkeepPaymentPossible, constructionSite = { city, order -> construction.site(city, order) })
+        paymentPossible = ::roadUpkeepPaymentPossible, constructionSite = { city, order -> construction.site(city, order) },
+        clock = clock)
     private val layoutDebug = CivsLayoutDebug(plugin.dataFolder.toPath(), tasks, executor, { id ->
         store.loadPlan(id).whenComplete { _, failure ->
             if (failure != null) plugin.logger.log(Level.WARNING, "ArcCivs layout export could not read plan=$id", failure)
@@ -81,12 +82,16 @@ class CivsService(
         { city -> cityPlans.loadAutonomousPlans(city) }, ::settlementActive, { id, action -> afterCityAvailable(id, action) },
         { id, transform -> mutate(id, transform = transform) },
         { id, transform -> afterCityAvailable(id) { mutate(id, transform = transform) } },
-        { city, design -> admitRoadDevelopment(city) { buildingRequests.commitAutonomousDesign(city, design) } }, { construction.pulse() }, clock,
+        { city, design, reservedPlot -> admitRoadDevelopment(city, reservedPlot = reservedPlot) {
+            buildingRequests.commitAutonomousDesign(city, design)
+        } }, { construction.pulse() }, clock,
         developmentFinished = roadMaintenance::developmentFinished,
         storagePriority = ::storagePriority,
         developmentAdmission = roadMaintenance::admitDevelopment,
-        planningAdmission = { city, requireGradePass ->
-            roadMaintenance.admitPlanning(city, requireGradePass) { citizens.canReassign(city.id, it) }
+        planningAdmission = { city, reservedPlot ->
+            !inventoryJournal.pending(city.id) && roadMaintenance.admitPlanning(city, reservedPlot != null, reservedPlot) {
+                citizens.canReassign(city.id, it)
+            }
         },
         acceleratedCity = { labGrowth.cityId()?.let(cities::get)?.takeIf(::labGrowthActive)?.id })
     private val physics = CivsPhysics(plugin, tasks)
@@ -814,14 +819,14 @@ class CivsService(
         return null
     }
 
-    private fun admitQueuedConstruction(city: Settlement, prioritySite: UUID?, action: () -> CompletableFuture<Unit>): CompletableFuture<Unit> =
-        if (inventoryJournal.pending(city.id))
-            CompletableFuture.failedFuture(CivsRejection("city-busy", mapOf("stage" to "inventory-journal")))
-        else admitRoadDevelopment(city, prioritySite, action)
+    private fun admitQueuedConstruction(city: Settlement, prioritySite: UUID?, action: () -> CompletableFuture<Unit>) =
+        admitRoadDevelopment(city, prioritySite = prioritySite, action = action)
 
-    private fun admitRoadDevelopment(city: Settlement, prioritySite: UUID? = null,
+    private fun admitRoadDevelopment(city: Settlement, prioritySite: UUID? = null, reservedPlot: UUID? = null,
         action: () -> CompletableFuture<Unit>): CompletableFuture<Unit> {
-        if (!roadMaintenance.admitDevelopment(city, prioritySite))
+        if (inventoryJournal.pending(city.id))
+            return CompletableFuture.failedFuture(CivsRejection("city-busy", mapOf("stage" to "inventory-journal")))
+        if (!roadMaintenance.admitDevelopment(city, prioritySite, reservedPlot))
             return CompletableFuture.failedFuture(CivsRejection("city-busy", mapOf("stage" to "road-maintenance")))
         val result = runCatching(action).getOrElse {
             roadMaintenance.developmentFinished(city.id)

@@ -96,14 +96,14 @@ internal class CivsAutonomousDevelopment(
     private val afterCityAvailable: (UUID, () -> CompletableFuture<Unit>) -> CompletableFuture<Unit>,
     private val mutate: (UUID, (Settlement) -> Settlement) -> CompletableFuture<Settlement>,
     private val mutateWhenAvailable: (UUID, (Settlement) -> Settlement) -> CompletableFuture<Settlement>,
-    private val commitAutonomousDesign: (Settlement, CivAutonomousDesign) -> CompletableFuture<Unit>,
+    private val commitAutonomousDesign: (Settlement, CivAutonomousDesign, UUID?) -> CompletableFuture<Unit>,
     private val pulseConstruction: () -> Unit,
     private val clock: () -> Long,
     private val developmentFinished: (UUID) -> Unit = {},
     private val storagePriority: (Settlement) -> BuildingType? = { null },
     private val developmentAdmission: (Settlement) -> Boolean = { true },
     private val acceleratedCity: () -> UUID? = { null },
-    private val planningAdmission: (city: Settlement, requireGradePass: Boolean) -> Boolean = { city, _ -> developmentAdmission(city) },
+    private val planningAdmission: (city: Settlement, reservedPlot: UUID?) -> Boolean = { city, _ -> developmentAdmission(city) },
 ) {
     private val cities get() = settlements()
     private val closed get() = isClosed()
@@ -390,7 +390,7 @@ internal class CivsAutonomousDevelopment(
             (adopted == null || reservedPlot == null && CivsSettlementPlans.needsExtension(city))
         if (extendPlan && now() < (autonomyPlanRetryAt[city.id] ?: 0L) && city.id !in deferredInitialPlans) return
         if (extendPlan && now() >= (autonomyPlanRetryAt[city.id] ?: 0L)) {
-            if (!planningAdmission(city, false)) {
+            if (!planningAdmission(city, null)) {
                 autonomyFailed(city.id, goal, CivsRejection("city-busy"))
                 return
             }
@@ -491,7 +491,7 @@ internal class CivsAutonomousDevelopment(
         }
         if (recovery != null && now() < (autonomyPlanRetryAt[city.id] ?: 0L)) return
         // A reserved plot needs a fresh native height field and route once it can enter construction.
-        if (!planningAdmission(city, reservedPlot != null)) {
+        if (!planningAdmission(city, reservedPlot?.building?.id)) {
             autonomyFailed(city.id, goal, CivsRejection("city-busy"))
             return
         }
@@ -591,13 +591,17 @@ internal class CivsAutonomousDevelopment(
                         ?: CivsAutonomy.nextGoal(current, blueprints::maximumLevel)
                 rejectIf(infrastructure && (current.owner != city.owner ||
                     civsPlanBoardLayoutKey(current) != civsPlanBoardLayoutKey(city)), "stale-development")
+                rejectIf(reservedLayoutKey != null && (current.owner != city.owner || current.worldId != city.worldId ||
+                    civsPlanBoardLayoutKey(current) != reservedLayoutKey), "stale-development")
                 rejectIf(infrastructure && latest?.ready != true, "not-enough-resources")
                 rejectIf(autonomyRequests[city.id] != request || current.autonomy?.paused != false ||
                     current.construction != null || current.constructionQueue.orEmpty().isNotEmpty() ||
                     current.pendingControls.orEmpty().isNotEmpty() || latest?.let {
                         it.type == goal.type && it.targetLevel == goal.targetLevel && it.buildingId == goal.buildingId && it.ready
                     } != true || !settlementActive(current), "stale-development")
-                commitAutonomousDesign(current, requireNotNull(blueprint))
+                // All same-type fallbacks belong to this one survey. The actual design still needs
+                // its own fresh volume and payment, even if a different plot opened the road turn.
+                commitAutonomousDesign(current, requireNotNull(blueprint), reservedPlot?.building?.id)
             } }.onSuccess { committed -> committed.whenCompleteSync(tasks) { _, commitFailure ->
                 if (autonomyRequests[city.id] == request) {
                     autonomyRequests.remove(city.id)
@@ -846,7 +850,7 @@ internal class CivsAutonomousDevelopment(
                 rejectIf(!ready() || autonomyRequests[city.id] != request || current.autonomy?.paused != false ||
                     civsPlanBoardLayoutKey(current) != layout || current.construction != null ||
                     current.constructionQueue.orEmpty().isNotEmpty() || !settlementActive(current), "stale-development")
-                commitAutonomousDesign(current, requireNotNull(design))
+                commitAutonomousDesign(current, requireNotNull(design), null)
             } }.onSuccess { it.whenCompleteSync(tasks) { _, error -> finished(error) } }.onFailure(::finished)
         }
         return true
@@ -901,7 +905,7 @@ internal class CivsAutonomousDevelopment(
                         current.autonomy.plan != city.autonomy.plan ||
                         current.constructionQueue.orEmpty().isNotEmpty() || !settlementActive(current), "stale-development")
                     rejectIf(CivsAutonomy.legacyStock(current) && !current.stock.covers(price), "not-enough-resources")
-                    commitAutonomousDesign(current, design)
+                    commitAutonomousDesign(current, design, null)
                 }
             }.getOrElse { CompletableFuture.failedFuture<Unit>(it) }.whenCompleteSync(tasks) { _, commitFailure ->
                 if (autonomyRequests.remove(city.id, request)) {

@@ -354,7 +354,7 @@ private class OptionalPlanHarness(newPlot: Boolean = false, noOrdinary: Boolean 
     val development = CivsAutonomousDevelopment(plugin, tasks, world, blueprints, placement, Executor(Runnable::run),
         { mapOf(city.id to city) }, mutableSetOf(), emptySet(), { false }, { true }, { false },
         { CompletableFuture.completedFuture(emptyList()) }, { true }, { _, action -> action() }, mutation, mutation,
-        { current, design ->
+        { current, design, _ ->
             finalAdmissionChecks++
             val failure = captureFailure
             if (!finalAdmitted) CompletableFuture.failedFuture(CivsRejection("city-busy"))

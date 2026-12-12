@@ -32,6 +32,7 @@ class CivsAutonomousPlanHandoffTest : FunSpec({
                 s.subject.pulse(); s.scheduler.tick()
             }
             s.reservedSurfaces shouldBe 0
+            s.requestedRoadPass shouldBe s.oldTarget.id
             s.constructionAdmissions shouldBe 0
             s.city shouldBe s.before
             s.subject.progress(s.city.id)?.reason shouldBe "city-busy"
@@ -860,6 +861,7 @@ private class InitialRecoveryScenario(val paper: MockBukkitTestRuntime, private 
     var constructionAdmissions = 0
     var developmentWaiting = false
     var roadGradesReady = true
+    var requestedRoadPass: UUID? = null
     var reservedSurfaces = 0
     var reservedCaptures = 0
     var unreservedSurfaces = 0
@@ -916,7 +918,7 @@ private class InitialRecoveryScenario(val paper: MockBukkitTestRuntime, private 
             synchronousHandoffFailure?.let { throw it }
             save(transform)
         },
-        commitAutonomousDesign = { actual, design ->
+        commitAutonomousDesign = { actual, design, _ ->
             constructionAdmissions++
             world.captureAutonomousSite(actual.id, actual.owner, actual.worldId,
                 design.blueprint.building, design.blueprint.cells, design.terrain).thenCompose {
@@ -925,7 +927,11 @@ private class InitialRecoveryScenario(val paper: MockBukkitTestRuntime, private 
         },
         pulseConstruction = {}, clock = { time }, developmentFinished = { developmentWaiting = false },
         developmentAdmission = { developmentWaiting = true; roadGradesReady },
-        planningAdmission = { _, requireGradePass -> developmentWaiting = true; !requireGradePass || roadGradesReady })
+        planningAdmission = { _, reservedPlot ->
+            requestedRoadPass = reservedPlot
+            developmentWaiting = true
+            reservedPlot == null || roadGradesReady
+        })
 
     init {
         if (targetType == BuildingType.FARM) {

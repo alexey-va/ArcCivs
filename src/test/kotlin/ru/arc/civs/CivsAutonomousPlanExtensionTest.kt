@@ -158,7 +158,7 @@ private class ExtensionHarness(old: Settlement) : AutoCloseable {
     val development = CivsAutonomousDevelopment(plugin, tasks, mockk(), blueprints, placement, Executor(Runnable::run),
         { mapOf(city.id to city) }, mutableSetOf(), emptySet(), { false }, { true }, { false },
         { CompletableFuture.completedFuture(emptyList()) }, { true }, { _, action -> action() }, mutation, mutation,
-        { _, _ -> error("A detached plan cannot commit a construction design") }, {}, { time }, developmentAdmission = { admit })
+        { _, _, _ -> error("A detached plan cannot commit a construction design") }, {}, { time }, developmentAdmission = { admit })
 
     fun startExtension() {
         CivsRules.validate(city)

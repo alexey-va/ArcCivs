@@ -108,7 +108,7 @@ class CivsAutonomousParkTest : FunSpec({
                     { mapOf(city.id to city) }, emptySet(), emptySet(), { false }, { true }, { false },
                     { CompletableFuture.completedFuture(emptyList()) }, { true }, { _, action -> action() },
                     { _, _ -> error("unexpected mutation") }, { _, _ -> error("unexpected replan") },
-                    { current, design ->
+                    { current, design, _ ->
                         committed += design
                         val building = design.blueprint.building
                         city = CivsRules.enqueue(CivsRules.placeSite(current, current.owner, building), current.owner, building.id)

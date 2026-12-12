@@ -8,6 +8,132 @@ import io.mockk.verify
 import java.util.UUID
 
 class CivsRoadAdmissionTest : FunSpec({
+    test("a stale road pass can refresh the reservation but cannot authorize a build") {
+        val (city, plans) = reservedRoadHill()
+        val plot = requireNotNull(city.autonomy?.plan).plots.first().building.id
+        val native = mockk<CivsWorld>()
+        var now = 0L
+        val roads = CivsRoadMaintenance(native, clock = { now }) { 0 }
+        val old = CivsRoadMaintenance.prepare(city, plans)
+        roads.publish(city, old)
+        val changed = city.copy(buildings = city.buildings.mapIndexed { i, b ->
+            if (i == 0) b.copy(level = b.level + 1) else b
+        })
+        fun survey() = roads.admitPlanning(changed, true, plot) { true }
+        fun commit() = roads.admitDevelopment(changed, null, plot)
+        // A structural change strands the old grade cursor. Only the survey can publish its successor.
+        survey() shouldBe true
+        now += 60_000
+        commit() shouldBe false
+        roads.awaitGradeNetwork(changed)
+        survey() shouldBe false
+        commit() shouldBe false
+        val fresh = CivsRoadMaintenance.prepare(changed, plans)
+        roads.publish(changed, fresh)
+        survey() shouldBe false
+        now += 30_000
+        survey() shouldBe true
+        commit() shouldBe true
+        // A signed repair still carries its source production. A selection change must refresh that
+        // witness before a builder consumes the old grade, even with identical entrances.
+        val switched = changed.copy(buildings = changed.buildings.mapIndexed { i, b ->
+            if (i == 0) b.copy(production = "BOOK") else b
+        })
+        roads.admitDevelopment(switched, null, plot) shouldBe false
+        roads.admitPlanning(switched, true, plot) { true } shouldBe true
+        roads.admitDevelopment(switched, null, plot) shouldBe false
+        roads.publish(switched, CivsRoadMaintenance.prepare(switched, plans))
+        roads.admitPlanning(switched, true, plot) { true } shouldBe false
+        verify(exactly = 0) { native.captureRoadUpkeep(any(), any(), any(), any()) }
+    }
+
+    test("only the same unbuilt reservation can survey and commit after thirty seconds of pending grades") {
+        val (city, plans) = reservedRoadHill()
+        val adopted = requireNotNull(city.autonomy?.plan)
+        val (first, second) = adopted.plots.map { it.building.id }
+        val native = mockk<CivsWorld>()
+        var now = 5_000L
+        val maintenance = CivsRoadMaintenance(native, clock = { now }) { 0 }
+        val network = CivsRoadMaintenance.prepare(city, plans)
+        maintenance.publish(city, network)
+        fun plan(id: UUID, current: Settlement = city) = maintenance.admitPlanning(current, true, id) { true }
+        fun commit(id: UUID) = maintenance.admitDevelopment(city, null, id)
+
+        plan(first) shouldBe false
+        now += 29_999
+        plan(first) shouldBe false
+        now++
+        maintenance.awaitGradeNetwork(city)
+        plan(first) shouldBe false
+        commit(first) shouldBe false
+        maintenance.publish(city, network)
+        plan(first) shouldBe true
+        commit(first) shouldBe true
+        // Even a ready reservation gives no credit to a different adopted parcel.
+        commit(second) shouldBe false
+        now += 30_000
+        plan(second) shouldBe true
+        commit(second) shouldBe true
+        maintenance.developmentFinished(city.id)
+        plan(second) shouldBe false
+        now += 30_000
+        plan(second, city.copy(pendingControls = listOf(CivControlPlacement(city.buildings.first().id,
+            city.center, "minecraft:air")))) shouldBe false
+        plan(second) shouldBe false
+        now += 30_000
+        plan(second, city.copy(constructionQueue = listOf(city.buildings.first().id))) shouldBe false
+        plan(second) shouldBe false
+        now += 30_000
+        plan(second, city.copy(autonomy = city.autonomy.copy(plan = adopted.copy(revision = 2)))) shouldBe false
+        commit(UUID(0, 567)) shouldBe false
+        now += 30_000
+        commit(UUID(0, 567)) shouldBe false
+        maintenance.admitDevelopment(city) shouldBe false
+        val built = city.copy(buildings = city.buildings + adopted.plots.first().building.copy(phase = BuildingPhase.ACTIVE))
+        maintenance.publish(built, CivsRoadMaintenance.prepare(built, plans))
+        plan(first, built) shouldBe false
+        now += 30_000
+        plan(first, built) shouldBe false
+        maintenance.requirements(city) shouldBe emptyMap()
+        verify(exactly = 0) { native.captureRoadUpkeep(any(), any(), any(), any()) }
+    }
+
+    test("a waiting reservation lets the admitted cut finish but cannot lose the next turn to another grade") {
+        val (city, plans) = reservedRoadHill()
+        val id = requireNotNull(city.autonomy?.plan).plots.first().building.id
+        val native = mockk<CivsWorld>()
+        every { native.captureRoadUpkeep(any(), any(), any(), any()) } answers { roadAdmissionWork(firstArg(), thirdArg()) }
+        var now = 1_000L
+        var tick = 0
+        val maintenance = CivsRoadMaintenance(native, clock = { now }) { tick }
+        maintenance.publish(city, CivsRoadMaintenance.prepare(city, plans))
+        val builder = city.workers.single()
+        val repair = requireNotNull(maintenance.plan(city, builder))
+        maintenance.admitPlanning(city, true, id) { true } shouldBe false
+        now += 30_000
+        tick++
+        maintenance.admitPlanning(city, true, id) { true } shouldBe false
+        maintenance.admitDevelopment(city, null, id) shouldBe false
+        maintenance.plan(city, builder) shouldBe repair
+        maintenance.requirements(city) shouldBe mapOf(builder.id to mapOf("COBBLESTONE" to 1L))
+        CivsEquipment.usableCount(builder, "COBBLESTONE") shouldBe 64
+
+        val after = CivsRoadMaintenance.complete(city, repair, now)
+        maintenance.upkeepRetired(after, requireNotNull(repair.upkeep))
+        maintenance.awaitGradeNetwork(after)
+        maintenance.admitDevelopment(after, null, id) shouldBe false
+        maintenance.publish(after, CivsRoadMaintenance.prepare(after, plans))
+        tick++
+        maintenance.backfillSurfaces(after)
+        maintenance.plan(after, after.workers.single()) shouldBe null
+        maintenance.admitPlanning(after, true, id) { true } shouldBe true
+        maintenance.admitDevelopment(after, null, id) shouldBe true
+        CivsEquipment.usableCount(after.workers.single(), "COBBLESTONE") shouldBe 63
+        maintenance.developmentFinished(after.id)
+        tick++
+        requireNotNull(maintenance.plan(after, after.workers.single())).cycle shouldBe builder.completedCycles + 1
+    }
+
     for (selected in listOf(false, true))
     test("a retained forester retries native admission while a road grade waits, selected=$selected") {
         serviceScenario { h ->
@@ -400,6 +526,21 @@ private fun roadPlanningCity(): Settlement {
     return CivsRules.validate(base.copy(buildings = base.buildings.map {
         if (it.type == BuildingType.BUILDER_HUT || it.type == BuildingType.TOWN_HALL) it.copy(level = 2) else it
     }, workers = listOf(other, builder)))
+}
+
+private fun reservedRoadHill(): Pair<Settlement, List<CivPlacementPlan>> {
+    val (city, plans) = roadAdmissionHill()
+    val plots = listOf(16, 26).map { x ->
+        val anchor = CivPosition(x, 63, 24)
+        val bounds = CivBox(anchor, CivPosition(x + 5, 70, 29))
+        val building = city.buildings.last().copy(id = UUID(0, x.toLong()), anchor = anchor, bounds = bounds,
+            entrance = CivPosition(x + 2, 64, 23), phase = BuildingPhase.SITE)
+        CivSettlementPlot(building, bounds)
+    }
+    val gate = CivBox(CivPosition(0, 63, -48), CivPosition(4, 70, -47))
+    val plan = CivSettlementPlan(CivsSettlementPlans.VERSION, 1, 48, plots, emptyMap(), emptyList(), listOf(gate), listOf(0))
+    CivsSettlementPlans.validate(city, plan)
+    return CivsRules.validate(city.copy(autonomy = requireNotNull(city.autonomy).copy(plan = plan))) to plans
 }
 
 private fun roadAdmissionHill(): Pair<Settlement, List<CivPlacementPlan>> {

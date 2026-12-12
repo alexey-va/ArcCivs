@@ -39,7 +39,7 @@ class CivsIncrementalDevelopmentTest : FunSpec({
         val development = CivsAutonomousDevelopment(plugin, tasks, mockk(), blueprints, placement, Executor(Runnable::run),
             { mapOf(city.id to city) }, mutableSetOf(), emptySet(), { false }, { true }, { false },
             { CompletableFuture.completedFuture(emptyList()) }, { true }, { _, action -> action() }, mutation, mutation,
-            { current, design ->
+            { current, design, _ ->
                 current shouldBe city
                 commits++
                 city = CivsRules.enqueue(CivsRules.placeSite(current, current.owner, design.blueprint.building),

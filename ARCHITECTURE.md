@@ -1298,6 +1298,11 @@ turn may attempt ordinary admission without finishing the grade backlog first.
 The inventory journal, in-flight work, network publication and live site checks
 still gate admission. Repeated geometry failures back off for up to a minute,
 including when temporary world contention occurs between attempts.
+Before SITE, a reserved parcel can be waiting on the same road pass. After
+30 seconds the current repair can finish, then a new grade check yields to
+that reservation. A stale network permits a new survey only. Admission checks
+the published network again before committing the design. A same-type fallback
+within this survey keeps the original turn. A changed plan invalidates it.
 
 Building and city removal first persist a deletion intent in the city snapshot.
 The service loads only the exact control chunks asynchronously, then revalidates

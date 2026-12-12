@@ -319,7 +319,7 @@ private class InfrastructureStarvationHarness(hallLevel: Int = 1) : AutoCloseabl
     val development = CivsAutonomousDevelopment(plugin, tasks, mockk(), blueprints, placement, Executor(Runnable::run),
         { mapOf(city.id to city) }, mutableSetOf(), emptySet(), { false }, { true }, { false },
         { CompletableFuture.completedFuture(emptyList()) }, { true }, { _, action -> action() }, mutation, mutation,
-        { current, design ->
+        { current, design, _ ->
             val building = design.blueprint.building
             city = CivsRules.enqueue(CivsRules.placeSite(current, current.owner, building), current.owner, building.id)
             committed += building.id

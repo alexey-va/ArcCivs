@@ -239,7 +239,7 @@ class CivsFarmExpansionTest : FunSpec({
             val development = CivsAutonomousDevelopment(plugin, tasks, world, blueprints, placement, Executor(Runnable::run),
                 { mapOf(city.id to city) }, mutableSetOf(), emptySet(), { false }, { true }, { false },
                 { CompletableFuture.completedFuture(plans) }, { true }, { _, action -> action() }, mutation, mutation,
-                { _, _ -> error("the wall design is still pending") }, {}, { now })
+                { _, _, _ -> error("the wall design is still pending") }, {}, { now })
             try {
                 development.pulseAccessRepair(); paper.performTicks(2)
                 development.pulse(); paper.performTicks(2)
@@ -290,7 +290,7 @@ class CivsFarmExpansionTest : FunSpec({
             val development = CivsAutonomousDevelopment(plugin, tasks, world, blueprints, placement, Executor(Runnable::run),
                 { mapOf(city.id to city) }, mutableSetOf(), emptySet(), { false }, { true }, { false },
                 { loads++; CompletableFuture.completedFuture(listOf(plan)) }, { true }, { _, action -> action() }, mutation, mutation,
-                { _, _ -> error("an accepted site must use its ordinary construction queue") }, {}, { time })
+                { _, _, _ -> error("an accepted site must use its ordinary construction queue") }, {}, { time })
             try {
                 development.pulseAccessRepair(); paper.performTicks(2)
                 development.accessReady(city) shouldBe true

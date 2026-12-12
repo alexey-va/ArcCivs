@@ -28,6 +28,7 @@ class CivsReservedPlotFallbackTest : FunSpec({
             h.start()
             h.attempted shouldBe h.plots.take(2).map { it.building.id }
             h.committed shouldBe listOf(h.plots[1].building.id)
+            h.committedTurn shouldBe h.plots[0].building.id
             withClue("Reserved $type: progress=${h.development.progress(h.city.id)}; debug=${h.development.debug(h.city.id)}; " +
                 "attempted=${h.attempted}; committed=${h.committed}; queue=${h.city.constructionQueue}; target=${h.plots[1].building}; " +
                 "route=${plan.routes[h.plots[1].building.id.toString()]}; sources=" +
@@ -75,6 +76,19 @@ class CivsReservedPlotFallbackTest : FunSpec({
             h.city shouldBe current
             h.committed shouldBe emptyList()
             h.recoveries shouldBe 0
+            h.development.progress(h.city.id)?.reason shouldBe "stale-development"
+        }
+    }
+
+    test("a replacement plan invalidates a surveyed fallback while the city write lane is occupied") {
+        ReservedFallbackHarness(base, plan, BuildingType.FORESTER).use { h ->
+            h.replies[h.plots.first().building.id] = CompletableFuture.failedFuture(CivsRejection("autonomy-no-site"))
+            h.beforeCommit = {
+                h.city = h.city.copy(autonomy = h.city.autonomy!!.copy(plan = plan.copy(revision = plan.revision + 1)))
+            }
+            h.start()
+            h.attempted shouldBe h.plots.take(2).map { it.building.id }
+            h.committed shouldBe emptyList()
             h.development.progress(h.city.id)?.reason shouldBe "stale-development"
         }
     }
@@ -274,10 +288,13 @@ private class ReservedFallbackHarness(base: Settlement, plan: CivSettlementPlan,
         }
         every { placement.debug(any()) } returns emptyMap()
     }
+    var committedTurn: UUID? = null
+    var beforeCommit: () -> Unit = {}
     val development = CivsAutonomousDevelopment(plugin, tasks, mockk(), blueprints, placement, Executor(Runnable::run),
         { mapOf(city.id to city) }, mutableSetOf(), emptySet(), { false }, { true }, { closed },
-        { CompletableFuture.completedFuture(paidPlans) }, { true }, { _, action -> action() }, mutation, mutation,
-        { current, design ->
+        { CompletableFuture.completedFuture(paidPlans) }, { true }, { _, action -> beforeCommit(); action() }, mutation, mutation,
+        { current, design, surveyPlot ->
+            committedTurn = surveyPlot
             val building = design.blueprint.building
             committed += building.id
             city = CivsRules.enqueue(CivsRules.placeSite(current, current.owner, building), current.owner, building.id)
