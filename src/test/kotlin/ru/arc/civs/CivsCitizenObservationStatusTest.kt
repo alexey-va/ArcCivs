@@ -106,6 +106,10 @@ class CivsCitizenObservationStatusTest : FunSpec({
         citizenObservedTravelStatus(travel, route) shouldBe "route-unreachable"
         every { route.preparationRetryAt } returns 5_000L
         citizenObservedTravelStatus(travel, route) shouldBe "route-unreachable"
+        every { motion.failure } returns "capture-budget"
+        citizenObservedTravelStatus(travel, route) shouldBe "route-preparing"
+        every { route.preparationRetryAt } returns null
+        citizenObservedTravelStatus(travel, route) shouldBe "route-unreachable"
     }
 
     test("work pauses and pending native receipts retain priority over travel observation") {
@@ -214,8 +218,8 @@ class CivsCitizenObservationStatusTest : FunSpec({
     test("public captions retain route causes and travel purposes in both languages") {
         val text = CivsText.fromYaml(civsLocaleSource())
         for ((locale, waiting, wandering, guarding, working) in listOf(
-            listOf("ru", "Ждёт", "Гуляет без дела", "На посту", "Работает"),
-            listOf("en", "Waiting", "Wandering idly", "On watch", "Working"),
+            listOf("ru", "Ждёт", "Прогуливается", "На посту", "Работает"),
+            listOf("en", "Waiting", "Taking a stroll", "On watch", "Working"),
         )) {
             for (state in listOf("route-preparing", "route-searching", "route-blocked", "route-stopped",
                 "searching-work", "workstation-unavailable", "mine-waiting", "paused", "no-research", "research-unfunded",

@@ -61,6 +61,7 @@ internal class CivRouteTerritory(city: Settlement, previous: CivRouteTerritory?)
     private val chunks = Long2ObjectOpenHashMap<MutableList<Plot>>()
     private val large = mutableListOf<Plot>()
     val controls = CitizenRouteControls(city)
+    val localStrolls by lazy { CivsCitizenStroll.places(buildings) }
     private val parks = buildings.mapNotNull { building ->
         if (building.type == BuildingType.DECORATION && building.phase == BuildingPhase.ACTIVE &&
             CivsParks.isPark(building.schematicId)) building.entrance.point() else null

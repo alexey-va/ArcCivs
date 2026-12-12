@@ -503,17 +503,26 @@ class CivsCitizens(
         val candidates = admission.candidates(nearby, background) { it.id !in actors && it.id !in pendingHarm }.map { (city, worker) ->
             val plan = plans.plan(city, worker)
             val origin = plan?.let { admission.origin(city, worker.id, it) }
-            AdmissionPlan(city, worker, plan, origin, origin != null && citizenHasViewer(city.worldId, origin.point(), viewers, viewerRange))
+            val visible = origin != null && citizenHasViewer(city.worldId, origin.point(), viewers, viewerRange)
+            // Only probe the home chunk early when it can turn an unseen admission into a watched one.
+            val watchedHomeOnly = if (visible || viewers.isEmpty() || plan == null) null else
+                admission.homeEntrance(city, worker, plan)?.takeIf { home ->
+                    citizenHasViewer(city.worldId, home.point(), viewers, viewerRange) &&
+                        plugin.server.getWorld(city.worldId)?.let { citizenChunkReady(it, home.x shr 4, home.z shr 4) } == true
+                }
+            AdmissionPlan(city, worker, plan, origin, visible || watchedHomeOnly != null, watchedHomeOnly)
         }.sortedWith(compareByDescending<AdmissionPlan> { it.visible }
+            // Retry blocked homes after fresh visible candidates, even when the blocked town has fewer active residents.
+            .thenBy { admission.lastHomeMiss(it.worker.id, it.watchedHomeOnly) }
             .thenBy { (activeCounts[it.city.id] ?: 0).toDouble() / it.city.workers.size }
             .thenBy { admission.lastCityTurn(it.city.id) }.thenBy { admission.lastWorkerTurn(it.worker.id) })
-        for ((city, worker, plan, origin, visible) in candidates) {
+        for ((city, worker, plan, origin, visible, watchedHomeOnly) in candidates) {
             val workerId = worker.id
             val world = plugin.server.getWorld(city.worldId)
             val reason = when {
                 plan == null -> "storage-unavailable"
                 world == null -> "world-unloaded"
-                !audience.activeAt(city.id, city.worldId, requireNotNull(origin).point(), viewers) -> "sleeping"
+                !audience.activeAt(city.id, city.worldId, (watchedHomeOnly ?: requireNotNull(origin)).point(), viewers) -> "sleeping"
                 !plan.chunksReady(world) -> "chunk-unloaded"
                 else -> null
             }
@@ -549,9 +558,19 @@ class CivsCitizens(
             try {
                 requireNotNull(plan)
                 val workerIndex = city.workers.indexOf(worker)
-                val search = admission.spawnPoint(city, requireNotNull(world), requireNotNull(origin), workerIndex, viewers, nowMillis)
+                // Only a free background slot may fall back from a watched home to an unseen depot.
+                val fallback = if (watchedHomeOnly == null || idleSlot == null && backgroundActive(city.id))
+                    requireNotNull(origin) else null
+                val search = admission.spawnPoint(city, requireNotNull(world), fallback, workerIndex, viewers, nowMillis,
+                    plan, viewerRange, watchedHomeOnly)
                 val point = search.point?.location(world)
                 if (point == null) {
+                    if (fallback == null) {
+                        // The failed home probe affects queue order only. The city got no slot and the depot was never tried.
+                        statuses[workerId] = if (idleSlot == null) "waiting" else "capacity"
+                        admission.record(city, worker, plan, world, "no-visible-home-spawn", nowMillis, retry, search)
+                        continue
+                    }
                     admission.failed(workerId, plan, retry, nowMillis)
                     statuses[workerId] = "route-unreachable"
                     admission.record(city, worker, plan, world, "no-safe-spawn", nowMillis, retry, search)
@@ -609,7 +628,7 @@ class CivsCitizens(
     }
 
     private data class AdmissionPlan(val city: Settlement, val worker: CivWorker, val plan: CitizenPlan?,
-        val origin: CivPosition?, val visible: Boolean)
+        val origin: CivPosition?, val visible: Boolean, val watchedHomeOnly: CivPosition?)
 
     /** Keep observed actors and accepted episodes. A fair turn retires only an unseen idle resident, after a safe spawn was found. */
     private fun replacement(city: Settlement, visible: Boolean, usefulWork: Boolean, workers: Map<UUID, Pair<Settlement, CivWorker>>,

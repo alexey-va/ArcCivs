@@ -3,11 +3,89 @@ package ru.arc.civs
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
 import java.util.UUID
 
 class CivsCitizenWanderExitTest : FunSpec({
+    test("a miner outside the post may clear a trailing heel but may not turn back into the plot") {
+        residentRuntime { h ->
+            val door = CivPosition(14, 64, 10)
+            val quarry = h.city.buildings.single().copy(id = UUID(0, 509), type = BuildingType.QUARRY,
+                anchor = door, entrance = door, bounds = CivBox(CivPosition(12, 61, 6), CivPosition(16, 71, 9)))
+            val city = h.city.copy(buildings = h.city.buildings + quarry)
+            val walk = CitizenWanderWalk(quarry, true, CivRouteTerritory(city), h.actor().plan.token, 1_000L, 4,
+                null, door, CivsPaths.RetainedRoads.EMPTY)
+            val start = CitizenPoint(14.5, 64.0, 10.14)
+            val out = door.point()
+            walk.permitsStep(start, out, .3) shouldBe true
+            walk.permitsStep(start, start.copy(z = 10.12), .3) shouldBe false
+            walk.permitsStep(start, start.copy(x = 14.6), .3) shouldBe false
+            walk.permitsStep(out, start, .3) shouldBe false
+            walk.permitsStep(out, start.copy(z = 9.5), .3) shouldBe false
+        }
+    }
+
+    // Three packet locations observed at the south door of Auto1. The public path is 1/16
+    // below the upper tread of the first descending stair. The northern plot ends at z=9646.
+    for (z in listOf(9647.14, 9647.16, 9647.19)) test("Auto1 clears the hall before lifting onto the street at $z") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            h.background = true
+            val center = CivPosition(12258, 69, 9646)
+            val hall = h.city.buildings.single().copy(anchor = center, entrance = CivPosition(12257, 69, 9647),
+                control = CivPosition(12262, 69, 9636), bounds = CivBox(CivPosition(12240, 66, 9618), CivPosition(12269, 94, 9646)))
+            h.city = h.city.copy(center = center, buildings = listOf(hall), radius = 150)
+            for (cx in 765..767) for (cz in 601..604) h.world.loadChunk(cx, cz)
+            h.paper.server.onlinePlayers.single().teleport(Location(h.world, 12260.37, 69.0, 9645.69))
+            val steps = Bukkit.createBlockData("minecraft:spruce_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]")
+            for (x in 12257..12259) {
+                for (row in 9645..9647) h.world.getBlockAt(x, 68, row).type = Material.DIRT_PATH
+                h.world.getBlockAt(x, 68, 9648).blockData = steps
+                h.world.getBlockAt(x, 67, 9649).blockData = steps
+                for (row in 9650..9661) h.world.getBlockAt(x, 66, row).type = Material.DIRT_PATH
+            }
+            val street = (9647..9660).map { row -> CivPosition(12257, when (row) {
+                9647, 9648 -> 69
+                9649 -> 68
+                else -> 67
+            }, row) }
+            val roads = CivsPaths.RetainedRoads.from(h.city, CivAutonomousAccess(routes = mapOf(hall.id to street)))
+            val frame = CivSettlementWorkFrame(h.city, CivResidentReadFrame(), CivSettlementSupplyRead.EMPTY, roads, CivRouteTerritory(h.city))
+            h.owner.settlementFrames = { frame }
+            val actor = h.actor()
+            val start = Location(h.world, 12257.5, 68.9375, z, 0f, 0f)
+            actor.npc.teleport(start)
+            h.navigationNow = 2_000
+            val routes = h.owner.javaClass.getDeclaredField("routes").run {
+                isAccessible = true
+                get(h.owner) as CivsCitizenRoutes
+            }
+            val before = h.world.chunkSnapshotCaptures
+            routes.startWander(actor, h.city, hall, false, 2_000L, false)
+            val walk = requireNotNull(actor.route?.wanderWalk)
+            walk.allowedBuildings shouldBe emptySet()
+            walk.permitsStep(start.point(), start.point().copy(z = z - .05), .3) shouldBe false
+            for (tick in 1..60) {
+                val motion = requireNotNull(actor.route).motion
+                val at = actor.npc.location
+                h.navigate()
+                val next = actor.npc.location
+                withClue("tick=$tick from=${at.point()} to=${next.point()}") {
+                    motion.failure shouldBe null
+                    (next.z >= at.z && next.z - at.z <= .119) shouldBe true
+                    if (next.y > start.y) (next.z >= 9647.30) shouldBe true
+                    citizenPacketBodyClear(h.world, next.point(), false) shouldBe true
+                }
+                if (next.z >= 9650.5) break
+            }
+            (actor.npc.location.z >= 9650.5) shouldBe true
+            h.world.chunkSnapshotCaptures shouldBe before
+            h.pendingNavigationWorkers shouldBe 0
+            h.steps shouldBe emptyList()
+        }
+    }
+
     test("the Auto3 crusher clears the tavern threshold after the food errand ends") {
         residentRuntime(workerId = UUID.fromString("75b6e318-70e7-49e4-9a69-c45244a3e6f3")) { h ->
             val start = CitizenPoint(12951.28603643758, 78.0, 9323.5)

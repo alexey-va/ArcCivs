@@ -747,22 +747,41 @@ on waking. Support and standing headroom are rechecked during sleep. If the head
 is blocked, the shared recovery budget can select a clear spot in the same home
 through a clear swept sleeping envelope; without room the low pose is retained
 without work or travel. A cramped shelter does not start a sleeping pose.
-Idle residents start at their current feet and favour public paths. On a free
-walk they aim for 24–64 steps, choosing reachable sections with a bounded local
-search. While following one section they can prepare the next from its endpoint.
+An unassigned adult with an active home can first appear on a safe public
+cell next to that home. An explicit admission point takes priority. The depot
+remains the fallback within the same 117-candidate cap. Residents already
+present start walks at their current feet.
+
+When watched, free adults can choose different destinations around town,
+including the plan board, park, tavern, bakery, library and residential streets.
+An outing keeps its destination across short sections. On arrival the resident
+looks towards the entrance and pauses for 2–6.5 seconds before choosing again.
+Contact can interrupt the pause to clear a passage. The worker preparing
+retained streets builds at most 12 shared distance tables of 4096 grades each.
+Smaller settlements and streets without a retained connection can use a
+local direction. A route hint never grants access to a plot or replaces the
+live floor and body checks. The local search keeps its 40-cell, 96-edge limit
+and uses no global navigation job for sightseeing. An outing changes course
+after 18 steps without improving its approach or after 112 planned steps.
+The next short section can be prepared from the previous section's endpoint.
 Residents start at individually staggered times. A resident inside
 a building can use its exit and continue outdoors.
 If a resident stops with only the edge of a foot on a raised block, the walk
 can start by stepping down to a reachable floor in the same column.
+At a private boundary a departing resident first clears the plot on the
+public path before lifting onto a stair. A small drop beside irrigation waits
+until the heels have cleared the water and requires a solid landing.
+Two failed handoffs without movement end the outing with the usual retry delay.
 Residents already inside the shared town hall can move around furniture while idle.
 Workers waiting at a required post still return to their workplace entrance.
 An idle resident can set up a temporary chair on a free spot. Entrance cells
 stay clear and other residents respect the chair even with body collisions disabled.
-Idle walks use 0.55 of base motion speed. Base motion is
-0.215 blocks per tick; productive journeys use 0.8 of that, or 3.44 blocks/second
-at 20 TPS before the current Trails surface multiplier. Idle and combat movement
-retain their existing factors. Routes avoid horizontal footprints
-of foreign buildings and farm fields.
+Walking starts at 0.55 of base speed. On a level street a watched resident
+eases into an individual pace between 0.44 and 0.55, with a small variation
+per outing. Changes of grade, short cargo handoffs and clearing a passage keep
+the 0.55 factor. Base speed is 0.215 blocks per tick. Productive journeys use
+0.8 of that, or 3.44 blocks/second at 20 TPS before the current Trails surface
+multiplier. Routes avoid horizontal footprints of foreign buildings and fields.
 Each active resident receives one ordinary update every 20 ticks. Updates are
 spread over the 16 ticks between the five-tick work handoffs. Small settlements
 keep their first four residents a quarter-second apart. Each update reads the
@@ -770,10 +789,15 @@ current city and worker before planning or applying equipment. Walks and social
 searches share the same budgets across the entire interval.
 Unassigned adults share a bounded five-tick handoff (four actors, existing eight-target
 budget per coarse pulse) instead of waiting for the coarse city timer. Successful
-unassigned leisure trips can start immediately after arrival. If no local step is
+local walks without a stop can continue immediately after arrival. If no local step is
 available, the resident retries after 2.5–4s.
 The walking label requires a ready unblocked route; other unassigned actors use a
-neutral label. Leisure still grants no work cycle or resource.
+neutral label. A withheld navigation frame suspends the walking clock and the
+progress watchdog. Waiting for readiness, retrying preparation and waiting
+for a clear passage have separate observed states. Only a terminal route
+failure reports an unreachable destination. A failed idle handoff resumes
+the idle cycle after backoff. An interrupted or failed lesson releases only
+the route owned by that lesson. Leisure still grants no work cycle or resource.
 Assigned producers retain their 2–6.5s successful rest so asynchronous courier
 allocation can validate the same stationary meeting, including the fast farm lane.
 Turning reduces accumulated yaw before choosing the shortest bounded turn,

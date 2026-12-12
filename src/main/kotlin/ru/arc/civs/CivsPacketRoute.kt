@@ -127,6 +127,9 @@ internal class CitizenPacketRoute(
     var forwardProgress = 0.0
         private set
     val navigating: Boolean get() = searching || failure == null && !finished
+    internal fun isLevelWalkAt(y: Double): Boolean = path.peekFirst()?.let {
+        it.action == CitizenRouteAction.WALK && it.point.y == y
+    } == true
     val destination: Location? get() = path.firstOrNull()?.point?.let { Location(world, it.x, it.y, it.z) }
     val nodeCount: Int get() = visited
     val endpoint: CitizenPoint? get() = if (searching) null else path.lastOrNull()?.point
@@ -989,12 +992,15 @@ internal class CitizenPacketRoute(
     /** Clip gravity against the swept feet, then validate the actual packet chord above. */
     private fun fall(from: Location, candidate: Location): Location? {
         val floors = mutableListOf<BoundingBox>()
+        var liquidEdge = false
         for (x in floor(min(from.x, candidate.x) - .299).toInt()..floor(max(from.x, candidate.x) + .299).toInt())
             for (z in floor(min(from.z, candidate.z) - .299).toInt()..floor(max(from.z, candidate.z) + .299).toInt()) {
                 if (!citizenChunkReady(world, x shr 4, z shr 4)) return null
                 for (y in floor(candidate.y).toInt() - 1..floor(from.y).toInt()) {
                     if (y !in minimumY until maximumY) return null
-                    floors += citizenCollisionSnapshot(world, x, y, z).boxes.filter {
+                    val state = citizenCollisionSnapshot(world, x, y, z)
+                    if (state.liquid && y + 1.0 == from.y) liquidEdge = true
+                    floors += state.boxes.filter {
                         it.maxY <= from.y + .000001 && it.maxY >= candidate.y
                     }
                 }
@@ -1007,6 +1013,11 @@ internal class CitizenPacketRoute(
         val horizontalTo = org.bukkit.util.Vector(candidate.x, .5, candidate.z)
         val direction = horizontalTo.clone().subtract(horizontalFrom)
         val distance = direction.length()
+        // The heel can still overlap irrigation when the centre reaches a lower crop bed.
+        // Delay the small drop only over a real landing. Liquid itself never supplies support.
+        if (liquidEdge && distance > .0000001 && from.y - candidate.y <= .13 &&
+            floors.any { it.maxY == candidate.y && it.contains(candidate.x, candidate.y - .001, candidate.z) })
+            candidate.y = from.y
         for (floor in floors) {
             val footprint = BoundingBox(floor.minX - .299 + .0000001, 0.0, floor.minZ - .299 + .0000001,
                 floor.maxX + .299 - .0000001, 1.0, floor.maxZ + .299 - .0000001)

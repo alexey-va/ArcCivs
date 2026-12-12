@@ -146,6 +146,7 @@ internal class CivsCitizenWork(
         if (actor.residentYield != null) { actor.cycle.deferWork(now); return }
         if (!couriers.trackCourierSource(actor, city, now)) return
         val cycle = actor.cycle
+        if (cycle.phase == CitizenPhase.PAUSED) cycle.retryIdle(now)
         if (actor.sheltering) {
             leaveShelter(actor, now)
             return
@@ -369,9 +370,9 @@ internal class CivsCitizenWork(
             purposefulDetour = actor.mineVisit != null || actor.outputReturn != null || actor.foodSource != null || actor.workDetour != null ||
                 actor.mealVisit != null || actor.plan.type == BuildingType.BUILDER_HUT && actor.plan.idleReason == "waiting-materials"))
 
+    // The motion owner decides when a stall is terminal. A blocked or withheld frame is not a failed search.
     fun navigationFailed(actor: CitizenActor): Boolean = actor.route?.let {
-        it.motion.failure != null || it.completion?.cancelReason != null ||
-            it.motion.navigating && !it.motion.searching && runtime.navigationTick - it.progressTick >= 40
+        (it.motion.failure != null || it.completion?.cancelReason != null) && !it.awaitingRouteRetry()
     } == true
 
     /** Reconcile only observed bag contents and assignment; retry expiry does not end a full-store pause. */

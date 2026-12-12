@@ -69,8 +69,22 @@ internal class CivsCitizenAdmissions(
     fun lastWorkerTurn(workerId: UUID): Long = workerTurn[workerId] ?: Long.MIN_VALUE
     fun lastCityTurn(cityId: UUID): Long = cityTurn[cityId] ?: Long.MIN_VALUE
 
+    /** A budget wait preserves the previous probe. A different home or a visible depot starts fresh. */
+    fun lastHomeMiss(workerId: UUID, watchedHomeOnly: CivPosition?): Long {
+        if (watchedHomeOnly == null) return Long.MIN_VALUE
+        return admissions[workerId]?.spawn?.takeIf { it.missedHome == watchedHomeOnly }?.at ?: Long.MIN_VALUE
+    }
+
     fun origin(city: Settlement, workerId: UUID, plan: CitizenPlan): CivPosition =
         admissionOrigins[workerId]?.takeIf { it.first == city.id }?.second ?: plan.spawnOrigin
+
+    /** The sleep fallback can also return the hall or an unassigned bed. Neither is the resident's own home. */
+    fun homeEntrance(city: Settlement, worker: CivWorker, plan: CitizenPlan): CivPosition? {
+        if (plan.idleReason != "unassigned" || worker.assignment != null || CivsResidents.isChild(worker) ||
+            worker.cargo != null || worker.pendingStock != null || worker.hasCollectedItems == true ||
+            admissionOrigins[worker.id]?.first == city.id) return null
+        return worker.homeId?.let(city::building)?.takeIf { it.phase == BuildingPhase.ACTIVE && it.type.isResidence }?.entrance
+    }
 
     fun requestAt(cityId: UUID, workerId: UUID, point: CivPosition) {
         admissionOrigins[workerId] = cityId to point
@@ -145,14 +159,29 @@ internal class CivsCitizenAdmissions(
             record(city, worker, null, null, reason, at)
     }
 
-    fun spawnPoint(city: Settlement, world: World, storage: CivPosition, ordinal: Int,
-                           viewers: List<CitizenViewer>, at: Long): CitizenSpawnSearch {
+    fun spawnPoint(city: Settlement, world: World, storage: CivPosition?, ordinal: Int,
+                   viewers: List<CitizenViewer>, at: Long, plan: CitizenPlan? = null, viewerRange: Int = 96,
+                   watchedHomeOnly: CivPosition? = null): CitizenSpawnSearch {
         val samples = mutableListOf<CitizenSpawnSample>()
         val rejections = linkedMapOf<String, Int>()
         var inspected = 0
+        val entrance = watchedHomeOnly ?: plan?.let { current ->
+            city.workers.getOrNull(ordinal)?.let { homeEntrance(city, it, current) }
+        }
+        val homeCells = if (entrance != null && (watchedHomeOnly != null ||
+                citizenChunkReady(world, entrance.x shr 4, entrance.z shr 4))) {
+            // A background ticket must not turn a viewer's priority slot into an unseen resident.
+            val visible = watchedHomeOnly != null || storage != null && citizenHasViewer(city.worldId, storage.point(), viewers, viewerRange)
+            citizenSpawnCandidates(entrance, ordinal).takeWhile { it.y == entrance.y }.filter { point ->
+                point != entrance && (!visible || citizenHasViewer(city.worldId, point.point(), viewers, viewerRange)) &&
+                    citizenRouteCellAllowed(city, emptySet(), point.x, point.z)
+            }.toSet()
+        } else emptySet()
         // Two admissions per pulse share at most 234 candidate checks and 26 loaded heightmap reads.
-        val nearby = citizenSpawnCandidates(storage, ordinal)
         val candidates = sequence {
+            yieldAll(homeCells)
+            if (storage == null) return@sequence
+            val nearby = citizenSpawnCandidates(storage, ordinal)
             val originalFloor = nearby.takeWhile { it.y == storage.y }.toList()
             yieldAll(originalFloor)
             // A buried camp can be more than four blocks below its actual outdoor footing.
@@ -175,6 +204,8 @@ internal class CivsCitizenAdmissions(
                 !city.contains(point.x, point.z) -> "outside-city"
                 !citizenControlClear(city, point) -> "control-obstructed"
                 !citizenStandable(world, point) -> "not-standable"
+                entrance != null && point in homeCells &&
+                    !citizenSafeIdlePosition(world, entrance, point.point(), city.buildings) -> "unsafe-footing"
                 !activeAt(city.id, world.uid, point.point(), viewers) -> "sleeping"
                 else -> {
                     val body = citizenStandingBounds(location, 1.0)
@@ -191,7 +222,7 @@ internal class CivsCitizenAdmissions(
             if (reason == null) return CitizenSpawnSearch(point, at, inspected, rejections, samples)
             rejections[reason] = (rejections[reason] ?: 0) + 1
         }
-        return CitizenSpawnSearch(null, at, inspected, rejections, samples)
+        return CitizenSpawnSearch(null, at, inspected, rejections, samples, missedHome = if (storage == null) watchedHomeOnly else null)
     }
 
     companion object {
@@ -206,7 +237,7 @@ private data class CitizenAdmission(val cityId: UUID, val workerId: UUID, val pl
 internal data class CitizenSpawnSample(val point: CivPosition, val reason: String, val loadLevel: Chunk.LoadLevel?,
     val support: String?, val feet: String?, val head: String?)
 internal data class CitizenSpawnSearch(val point: CivPosition?, val at: Long, val inspected: Int,
-    val rejections: Map<String, Int>, val samples: List<CitizenSpawnSample>)
+    val rejections: Map<String, Int>, val samples: List<CitizenSpawnSample>, val missedHome: CivPosition? = null)
 
 internal fun citizenHasViewer(worldId: UUID, point: CitizenPoint, viewers: List<CitizenViewer>, range: Int): Boolean =
     viewers.any { it.worldId == worldId && it.point.distanceSquared(point) <= range.toDouble() * range }

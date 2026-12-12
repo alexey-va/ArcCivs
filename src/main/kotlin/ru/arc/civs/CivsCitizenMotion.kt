@@ -163,8 +163,15 @@ internal class CivsCitizenMotion(
             if (route == null || routes.navigationHeld(actor) || !npc.isValid ||
                 !canAdvance(actor, route, viewers) ||
                 route.demandChunks?.let { chunks.ready(npc.world, it) } == false) {
+                route?.awaitingReadiness = true
+                route?.timing?.holdWalking(now)
                 actor.footsteps.reset()
                 continue
+            }
+            if (route.awaitingReadiness) {
+                route.awaitingReadiness = false
+                route.timing.resumeWalking(now)
+                route.progressTick = runtime.navigationTick
             }
             val city = runtime.cityById(actor.cityId) ?: continue
             val walk = route.wanderWalk
@@ -529,19 +536,26 @@ internal class CivsCitizenMotion(
             else -> null
         }
         val waited = motion.finished || failure != null
-        if (failure != null && !walk.continuous) {
+        // A live sweep can reject the same locally valid edge every tick. Two new approaches
+        // without a stride are enough. Release the handoff budget and use the normal rest delay.
+        if (failure != null && !walk.canRetryStep) {
             routes.finishWander(actor, city, walk, now, failure)
             return false
         }
         if (!waited) {
             val before = npc.location
             actor.collisionResident = null
-            val speed = motion.passingSpeed(pedestrians, actor.workerId, before, .55)
+            // Only a watched free stroll can ease off. Keep the ordinary stride on steps and while making way.
+            val strolling = walk.continuous && !parking && !actor.wander.clearingPassage(runtime.navigationTick) &&
+                motion.isLevelWalkAt(before.y)
+            val speed = motion.passingSpeed(pedestrians, actor.workerId, before, if (strolling) walk.pace else .55)
             val next = motion.move(before, speed, { from, to -> collisions.routeMoveAllowed(actor, from, to) }) { true }
             val from = before.point()
             val actual = next?.let { applyMove(npc, motion, before, it) } ?: from
             val moved = actual.distanceSquared(from)
             if (moved > .000001) {
+                walk.failedHandoffs = 0
+                if (strolling && walk.legs > 0) walk.settlePace(actor.workerId)
                 actor.arrivalWait = null
                 if (route.bodyContactTick != runtime.navigationTick) collisions.observeWalkAfterContact(actor, from, actual)
                 actor.yieldProgress = minOf(2.0, actor.yieldProgress + kotlin.math.sqrt(moved))
@@ -560,7 +574,7 @@ internal class CivsCitizenMotion(
             // Spend only the shared handoff admission here. The next leg moves on
             // the next tick, without an extra stationary tick or a second stride.
         }
-        if (walk.legs >= walk.legLimit && !walk.continuous) {
+        if (walk.legs >= walk.legLimit && (!walk.continuous || walk.endOfStroll)) {
             routes.finishWander(actor, city, walk, now, null)
             return false
         }
@@ -576,7 +590,10 @@ internal class CivsCitizenMotion(
             return false
         }
         citizenRotateAfterAdmission(runtime.actors, actor.workerId)
-        if (failure != null) walk.remaining.clear()
+        if (failure != null) {
+            walk.failedHandoffs++
+            walk.remaining.clear()
+        }
         if (!routes.nextWanderLeg(actor, city, walk, now)) {
             routes.finishWander(actor, city, walk, now, failure ?: "target-unavailable")
         } else if (waited) {
@@ -585,6 +602,14 @@ internal class CivsCitizenMotion(
             if (canAdvance(actor, nextRoute, viewers)) advanceWander(actor, city, nextRoute, walk, now, viewers, pedestrians, canContinue = false)
         }
         return true
+    }
+
+    /** Clear the first cell briskly, then settle once per outing, even across route handoffs. */
+    private fun CitizenWanderWalk.settlePace(workerId: UUID) {
+        val id = workerId.hashCode()
+        val usual = Math.floorMod(id * 7, 15)
+        val outing = Math.floorMod(id + startedAt.hashCode(), 9)
+        pace = maxOf(.55 - (usual + outing) * .005, pace - .012)
     }
 
     private fun applyMove(npc: PacketPlayerNpc, motion: CitizenPacketRoute, before: Location, next: Location): CitizenPoint {

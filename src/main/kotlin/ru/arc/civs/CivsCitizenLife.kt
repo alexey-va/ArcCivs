@@ -477,7 +477,7 @@ internal class CivsCitizenLife(
         lifeRequests.tick({ runtime.actors[it]?.instanceId }) { completion ->
             val actor = runtime.actors.getValue(completion.workerId)
             stopMeal(actor)
-            actor.mentorVisit = null
+            stopMentor(actor)
             val error = (completion.error as? CompletionException)?.cause ?: completion.error
             if (completion.payload) actor.mealOutcome =
                 (if (error == null) "accepted" else (error as? CivsRejection)?.reason ?: "failed") to now
@@ -488,15 +488,30 @@ internal class CivsCitizenLife(
         }
     }
 
+    private fun stopMentor(actor: CitizenActor, retryAt: Long? = null): Boolean {
+        val visit = actor.mentorVisit ?: return false
+        actor.mentorVisit = null
+        if (actor.route?.let(visit::owns) ?: (actor.pendingChunkTarget === visit.target)) routes.cancelRoute(actor)
+        if (retryAt != null) actor.lifeRetryAt = retryAt
+        return false
+    }
+
     /** A child follows one nearby experienced resident; no work or inventory is credited. */
     fun mentor(actor: CitizenActor, city: Settlement, child: CivWorker, world: World, now: Long): Boolean {
-        if (!runtime.residentLifeEnabled || now < actor.lifeRetryAt || residentLifePending(actor) ||
-            child.life?.education.orEmpty().values.sum() >= CivsResidentLife.MAX_EDUCATION_XP) return false
-        val age = child.childMinutes ?: return false
+        // The outstanding lesson still needs its observed visit for the commit-time proof.
+        if (residentLifePending(actor)) return false
+        if (!runtime.residentLifeEnabled || now < actor.lifeRetryAt ||
+            child.life?.education.orEmpty().values.sum() >= CivsResidentLife.MAX_EDUCATION_XP) return stopMentor(actor)
+        val age = child.childMinutes ?: return stopMentor(actor)
         val interval = if (CivsResidentLife.needs(city, child).happiness >= 70) 3 else 5
-        if (age == 0 || age % interval != 0 || child.life?.lastLessonAge == age) return false
-        var session = actor.mentorVisit
-        val teacher = session?.teacherId?.let(runtime.actors::get)?.takeIf(::lifeActorReady) ?: runtime.actors.values.firstOrNull { other ->
+        if (age == 0 || age % interval != 0 || child.life?.lastLessonAge == age) return stopMentor(actor)
+        val session = actor.mentorVisit
+        val current = actor.route
+        if (session != null && (session.age != age || current != null && !session.owns(current))) return stopMentor(actor)
+        if (session == null && current != null && current.wanderWalk == null) return false
+        val teacher = if (session != null) {
+            runtime.actors[session.teacherId]?.takeIf { it.cityId == city.id && lifeActorReady(it) } ?: return stopMentor(actor)
+        } else runtime.actors.values.firstOrNull { other ->
             if (other === actor || other.cityId != city.id || !lifeActorReady(other) ||
                 other.npc.location.distanceSquared(actor.npc.location) > 24.0 * 24.0) return@firstOrNull false
             val worker = city.workers.firstOrNull { it.id == other.workerId } ?: return@firstOrNull false
@@ -509,8 +524,8 @@ internal class CivsCitizenLife(
             }
             !CivsResidents.isChild(worker) && peacefulPlace &&
                 CivsResidents.skillExperience(worker, CivsRules.effectiveWorkType(city, building).name) >= 10
-        } ?: run { actor.mentorVisit = null; return false }
-        if (session?.teacherId != teacher.workerId || session.age != age) {
+        } ?: return false
+        val visit = session ?: run {
             if (runtime.campBudget == 0) return false
             runtime.campBudget--
             val at = teacher.npc.location
@@ -519,16 +534,16 @@ internal class CivsCitizenLife(
             }.firstOrNull { citizenStandable(world, it) && collisions.idleDestinationFree(actor, it.location(world)) && citizenControlClear(city, it) }
                 ?: return false
             routes.cancelRoute(actor)
-            session = CitizenMentorVisit(teacher.workerId, age, target, now)
-            actor.mentorVisit = session
+            CitizenMentorVisit(teacher.workerId, age, target, now).also { actor.mentorVisit = it }
         }
-        val visit = requireNotNull(session)
-        if (now - visit.startedAt > 30_000 || teacher.npc.location.distanceSquared(visit.target.location(world)) > 16) {
-            actor.mentorVisit = null; routes.cancelRoute(actor); actor.lifeRetryAt = now + 5_000; return false
-        }
-        if (!citizenArrived(actor.npc.location, visit.target.location(world))) {
+        val target = visit.target.location(world)
+        if (now - visit.startedAt > 30_000 || teacher.npc.location.distanceSquared(target) > 16)
+            return stopMentor(actor, now + 5_000)
+        if (!citizenArrived(actor.npc.location, target)) {
             visit.arrivedAt = null
-            if (actor.route == null) routes.startRoute(actor, world, visit.target, now, idleAnchor = visit.target)
+            if (actor.route?.let { it.completion != null || it.timedOut(now) } == true ||
+                actor.route == null && !routes.startRoute(actor, world, visit.target, now, idleAnchor = visit.target))
+                return stopMentor(actor, now + 5_000)
             runtime.statuses[child.id] = "learning"
             return true
         }
@@ -536,8 +551,9 @@ internal class CivsCitizenLife(
         visit.observedAt = now
         runtime.statuses[child.id] = "learning"
         if (now - requireNotNull(visit.arrivedAt) >= 4_000) {
-            val teacherWorker = city.workers.first { it.id == teacher.workerId }
-            val profession = teacherWorker.assignment?.let(city::building)?.let { CivsRules.effectiveWorkType(city, it) } ?: return false
+            val teacherWorker = city.workers.firstOrNull { it.id == teacher.workerId }
+            val profession = teacherWorker?.assignment?.let(city::building)?.let { CivsRules.effectiveWorkType(city, it) }
+                ?: return stopMentor(actor)
             val proof = CivResidentLessonProof(city.revision, child.id, teacher.workerId, profession, age,
                 child.life?.awakeMinutes ?: 0, actor.npc.location.let { CivPosition(it.blockX, it.blockY, it.blockZ) },
                 teacher.npc.location.let { CivPosition(it.blockX, it.blockY, it.blockZ) })
@@ -611,4 +627,7 @@ internal data class CitizenMealVisit(var plan: CivResidentMeal, val target: CivP
         ?: citizenArrived(at, target.location(requireNotNull(at.world)))
 }
 internal data class CitizenMentorVisit(val teacherId: UUID, val age: Int, val target: CivPosition, val startedAt: Long,
-    var arrivedAt: Long? = null, var observedAt: Long = 0)
+    var arrivedAt: Long? = null, var observedAt: Long = 0) {
+    // Each visit creates its own anchor. Continuation legs retain that object even if the route changes.
+    fun owns(route: CitizenRoute) = route.idleAnchor === target && route.authored == target && route.wanderWalk == null
+}

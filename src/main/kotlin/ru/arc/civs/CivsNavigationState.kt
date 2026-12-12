@@ -47,6 +47,7 @@ internal class CitizenRouteTiming(private val startedAt: Long, private val timeo
     private var walkingSince: Long? = null
     private var walkedMillis = 0L
     private var observedElapsed = 0L
+    private var walkingHeld = false
 
     fun ready(now: Long) {
         if (walkingSince == null) walkingSince = now
@@ -54,11 +55,26 @@ internal class CitizenRouteTiming(private val startedAt: Long, private val timeo
 
     fun prepare(now: Long) {
         walkedMillis = elapsed(now)
+        walkingHeld = false
         walkingSince = null
         preparingSince = now
     }
 
+    /** Unavailable terrain can hold a ready route without starting another search. */
+    fun holdWalking(now: Long) {
+        if (walkingSince == null || walkingHeld) return
+        walkedMillis = elapsed(now)
+        walkingHeld = true
+    }
+
+    fun resumeWalking(now: Long) {
+        if (!walkingHeld) return
+        walkingSince = now
+        walkingHeld = false
+    }
+
     fun elapsed(now: Long): Long {
+        if (walkingHeld) return walkedMillis
         val current = walkedMillis + (walkingSince?.let { (now - it).coerceAtLeast(0) } ?: 0L)
         observedElapsed = maxOf(observedElapsed, current)
         return observedElapsed

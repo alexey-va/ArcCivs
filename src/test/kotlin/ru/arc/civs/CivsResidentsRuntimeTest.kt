@@ -4251,7 +4251,7 @@ class CivsResidentsRuntimeTest : FunSpec({
             for (reason in listOf("unassigned", "no-research", "storage-surplus", "waiting-growth", "waiting-tool")) {
                 walker.plan = walker.plan.copy(idleReason = reason)
                 h.owner.status(h.workerId) shouldBe "workers.status.wandering"
-                caption() shouldBe "Гуляет без дела"
+                caption() shouldBe "Прогуливается"
             }
             // The same leisure route must show its observed movement state, not its idle reason.
             val moving = route.motion

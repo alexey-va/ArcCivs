@@ -196,6 +196,10 @@ internal class CitizenCycle(val token: CitizenToken, private val workMillis: Lon
         resumePhase = when {
             retainWork -> CitizenPhase.READY
             phase == CitizenPhase.RETURNING -> CitizenPhase.RETURNING
+            // A failed leisure handoff has no production leg to start or receipt to retry.
+            reason == "route-unreachable" && (phase == CitizenPhase.IDLE ||
+                phase == CitizenPhase.PAUSED && resumePhase == CitizenPhase.IDLE) &&
+                !pickupAtWorkplace && !hasCargo && !pendingStockDelivery -> CitizenPhase.IDLE
             else -> travelStart()
         }
         ticket = null
@@ -206,6 +210,9 @@ internal class CitizenCycle(val token: CitizenToken, private val workMillis: Lon
     }
     fun retry(now: Long) {
         if (phase == CitizenPhase.PAUSED && (deliveryRetryAt?.let { now >= it } ?: retries.ready(now))) resume()
+    }
+    fun retryIdle(now: Long) {
+        if (resumePhase == CitizenPhase.IDLE) retry(now)
     }
     fun resume() {
         if (phase != CitizenPhase.PAUSED) return
@@ -531,6 +538,7 @@ internal class CitizenRoute(val from: CitizenPoint, val target: Location, val ch
     var progressSinceObservation = 0.0
     var progressSinceReplan = 0.0
     var progressTick = 0L
+    var awaitingReadiness = false
     val timing = CitizenRouteTiming(startedAt, timeoutMillis)
     private val walkTimeoutMillis = timeoutMillis
     val timeoutMillis: Long get() = walkTimeoutMillis + motion.traversalMillis

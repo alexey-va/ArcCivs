@@ -14,13 +14,31 @@ import kotlin.math.roundToInt
 internal class CitizenWander(workerId: UUID) {
     private val random = Random(workerId.mostSignificantBits xor java.lang.Long.rotateLeft(workerId.leastSignificantBits, 23))
     private val recentStarts = ArrayDeque<CitizenPoint>()
+    private var nextPlace = workerId.hashCode()
+    private var previousPlace: UUID? = null
+    private var sightseeing = false
+    fun destination(places: List<CitizenStrollPlace>, at: CitizenPoint): CitizenStrollPlace? =
+        CivsCitizenStroll.choose(places, at, previousPlace, nextPlace)
+
+    fun departed(place: CitizenStrollPlace?) {
+        previousPlace = place?.building?.id
+        if (place != null) nextPlace = random.nextInt()
+        sightseeing = false
+    }
+
+    fun lookingAround(now: Long): Boolean = sightseeing && now < (nextAt ?: 0L)
+    fun interruptStop() { sightseeing = false }
     // Only the current directed exit borrows the outing’s floor and plot permissions.
     var exitWalk: CitizenWanderWalk? = null
     // When bodies are solid, a parked resident may be blocking a real journey.
     private var clearPassageUntil = 0L
-    fun makeWay(tick: Long) { clearPassageUntil = tick + 80L }
+    fun makeWay(tick: Long) {
+        clearPassageUntil = tick + 80L
+        if (sightseeing) { sightseeing = false; nextAt = 0L }
+    }
+    fun clearingPassage(tick: Long): Boolean = tick < clearPassageUntil
     fun needed(actor: CitizenActor, viewers: List<CitizenViewer>, tick: Long): Boolean =
-        tick < clearPassageUntil || citizenHasViewer(actor, viewers)
+        clearingPassage(tick) || citizenHasViewer(actor, viewers)
 
     private var nextAt: Long? = null
     fun ready(now: Long, returning: Boolean = false, spreadStarts: Boolean = false): Boolean {
@@ -52,7 +70,8 @@ internal class CitizenWander(workerId: UUID) {
     fun separation(at: CitizenPoint): Int =
         recentStarts.minOfOrNull { it.distanceSquared(at) }?.coerceAtMost(25.0)?.toInt() ?: 0
 
-    fun finish(now: Long, arrived: Boolean, resumeImmediately: Boolean = false) {
+    fun finish(now: Long, arrived: Boolean, resumeImmediately: Boolean = false, atLandmark: Boolean = false) {
+        sightseeing = atLandmark
         // A live bag offer retains its stationary window for asynchronous courier dispatch.
         schedule(now, if (!arrived) 2_500L + random.nextInt(1_501) else if (resumeImmediately) 0L
             else 2_000L + random.nextInt(4_501))
@@ -69,11 +88,43 @@ internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean
     var outingLimit = legLimit
     val continuous get() = outingLimit == Int.MAX_VALUE
     var blockedAhead = false
-    val canExtend get() = !blockedAhead && legLimit < outingLimit
+    var destination: CitizenStrollPlace? = null
+        set(value) {
+            if (value !== field) {
+                closestRoad = Int.MAX_VALUE
+                closestDirect = Int.MAX_VALUE
+                improvedAt = legs
+            }
+            field = value
+        }
+    var endOfStroll = false
+        private set
+    private var closestRoad = Int.MAX_VALUE
+    private var closestDirect = Int.MAX_VALUE
+    private var improvedAt = 0
+    val canExtend get() = !blockedAhead && !endOfStroll && legLimit < outingLimit
+
+    /** A closed lane cannot turn an outing into an endless shuttle past the same doorstep. */
+    fun observeTail(end: CitizenPoint) {
+        val place = destination ?: return
+        val distance = place.roadSteps(end)
+        if (distance >= 0 && distance < closestRoad) {
+            closestRoad = distance
+            improvedAt = legLimit
+        } else if (closestRoad == Int.MAX_VALUE && place.direct(end) < closestDirect) {
+            closestDirect = place.direct(end)
+            improvedAt = legLimit
+        }
+        endOfStroll = place.nearby(end, distance) || legLimit - improvedAt >= 18 || legLimit >= 112
+    }
     val allowedBuildings = setOfNotNull(departureBuilding?.id)
     var leavingBuilding = false
     val mode get() = if (leavingBuilding) "building-exit" else "local"
     var legs = 0
+    var pace = .55
+    // A replacement packet route is still part of the same outing.
+    var failedHandoffs = 0
+    val canRetryStep get() = continuous && failedHandoffs < 2
     var reachedAt: Long? = null
     var maxHandoffMillis = 0L
 
@@ -114,9 +165,9 @@ internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean
         val y = floor(to.y + .001).toInt()
         for (x in floor(minOf(from.x, to.x) - halfWidth).toInt()..floor(maxOf(from.x, to.x) + halfWidth).toInt())
             for (z in floor(minOf(from.z, to.z) - halfWidth).toInt()..floor(maxOf(from.z, to.z) + halfWidth).toInt()) {
-                if (outsidePost && x in home.bounds.min.x..home.bounds.max.x && z in home.bounds.min.z..home.bounds.max.z)
-                    return false
-                if (!territory.allows(x, y, z, if (startedOnPlot) allowedBuildings else emptySet(), null) &&
+                val returnsToPost = outsidePost && x in home.bounds.min.x..home.bounds.max.x &&
+                    z in home.bounds.min.z..home.bounds.max.z
+                if ((returnsToPost || !territory.allows(x, y, z, if (startedOnPlot) allowedBuildings else emptySet(), null)) &&
                     !leavesTouchedColumn(x, z)) return false
             }
         return true
@@ -124,16 +175,18 @@ internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean
 }
 
 /** Inspect only the actual support grade. A covered path on another floor gives no preference. */
-private fun citizenStreetSupport(block: Block, roads: CivsPaths.RetainedRoads, territory: CivRouteTerritory): Boolean {
+private fun citizenStreetSupport(block: Block, roads: CivsPaths.RetainedRoads, territory: CivRouteTerritory): CivPosition? {
     val type = block.type
-    if (type.isAir || type in CivsTerrainPolicy.AUTONOMOUS_SOIL && type != Material.COARSE_DIRT) return false
+    if (type.isAir || type in CivsTerrainPolicy.AUTONOMOUS_SOIL && type != Material.COARSE_DIRT) return null
     val support = CivPosition(block.x, block.y, block.z)
-    return (type == Material.DIRT_PATH || support in roads &&
+    return if ((type == Material.DIRT_PATH || support in roads &&
         (type == Material.COARSE_DIRT || CivsRoadMaintenance.surface(block.blockData.asString))) &&
-        territory.allows(support, emptySet(), null)
+        territory.allows(support, emptySet(), null)) support else null
 }
 
-private data class WanderFloor(val feet: CitizenPoint, val plain: Boolean, val street: Boolean)
+private class WanderFloor(val feet: CitizenPoint, val plain: Boolean, val support: CivPosition?) {
+    val street get() = support != null
+}
 private class WanderNode(val floor: WanderFloor, val previous: WanderNode?, val depth: Int)
 private const val WANDER_CELLS = 40
 private const val WANDER_EDGES = 96
@@ -202,11 +255,14 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
     }
 
     val origin = floorAt(floor(start.x).toInt(), floor(start.z).toInt(), start.y)
-    val root = WanderNode(origin?.takeIf { it.feet == start } ?: WanderFloor(start, false, false), null, 0)
-    // A storage receipt can stop a step with only the edge of the feet still on a higher block.
-    // Descend to the real floor in this very column before considering the other streets.
-    val first = if (centerSupported) root else {
-        if (origin == null || origin.feet.y >= start.y || !citizenPacketBodyClear(world, start, false) ||
+    val root = WanderNode(origin?.takeIf { it.feet == start } ?: WanderFloor(start, false, origin?.support), null, 0)
+    // A door approach can end with the heels still on a private plot. A step onto a stair
+    // first lifts in place, which isn't an exit. Clear the boundary on the current floor first.
+    val clearEdge = centerSupported && origin != null && origin.feet != start && origin.feet.y == start.y &&
+        !walk.permitsStep(start, start, halfWidth)
+    val first = if (centerSupported && !clearEdge) root else {
+        // A storage receipt can also leave only the edge of the feet on a higher block.
+        if (origin == null || (!clearEdge && origin.feet.y >= start.y) || !citizenPacketBodyClear(world, start, false) ||
             !edge(root.floor, origin, false) || !firstStepFree(origin.feet)) return emptyList()
         WanderNode(origin, root, 1)
     }
@@ -222,7 +278,9 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
     val exit = walk.departureBuilding?.takeIf { walk.onDeparturePlot(floor(start.x).toInt(), floor(start.z).toInt()) }?.entrance?.point()
     var attempted = 0
     // Occasionally favour a nearby park entrance among already checked steps. Never route into its plot.
-    val park = if (shortHandoff || exit != null) null else
+    val place = if (exit == null) walk.destination else null
+    val fromRoad = place?.roadSteps(first.floor.support) ?: -1
+    val park = if (shortHandoff || exit != null || place != null) null else
         walk.territory.parkForWalk(start)?.takeIf { wander.targetVariation() < 5 }
     while (queue.isNotEmpty() && reached.size < WANDER_CELLS && attempted < edgeLimit) {
         val node = queue.removeFirst()
@@ -238,12 +296,14 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
             if (edge(node.floor, floor, dx != 0 && dz != 0) && (node !== root || firstStepFree(floor.feet))) {
                 next += floor
                 // Spend the same four or five handoff probes down an open lane or through the departure building.
-                if (shortHandoff && (floor.street || exit != null) && dx * heading.first + dz * heading.second >= 0) break
+                if (shortHandoff && (floor.street || exit != null) && dx * heading.first + dz * heading.second >= 0 &&
+                    (place == null || place.preference(at, place.roadSteps(node.floor.support), floor.feet,
+                        place.roadSteps(floor.support)) > 0)) break
             }
         }
         if (node === first) {
             val paved = next.filter { it.street }
-            leavingDeadEnd = first.floor.street && paved.size == 1 && next.size > 1 && paved.single().feet.let {
+            leavingDeadEnd = place == null && first.floor.street && paved.size == 1 && next.size > 1 && paved.single().feet.let {
                 (it.x - at.x) * heading.first + (it.z - at.z) * heading.second < 0
             }
             followStreet = paved.isNotEmpty() && !leavingDeadEnd
@@ -259,11 +319,12 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
             val forward = ((feet.x - start.x) * heading.first + (feet.z - start.z) * heading.second).toInt()
             val towardsExit = exit?.let { (start.distanceSquared(it) - feet.distanceSquared(it)).coerceIn(-32.0, 32.0).toInt() } ?: 0
             val towardsPark = park?.let { (start.distanceSquared(it) - feet.distanceSquared(it)).coerceIn(-36.0, 36.0).toInt() } ?: 0
+            val towardsPlace = place?.preference(start, fromRoad, feet, place.roadSteps(floor.support)) ?: 0
             // Prefer the outside and real paths, then spread short trips among new, forward cells.
-            val score = (if (exited) 512 else 0) + (if (floor.street && !leavingDeadEnd) 256 else 0) + towardsExit + towardsPark +
+            val score = (if (exited) 512 else 0) + (if (floor.street && !leavingDeadEnd) 256 else 0) + towardsExit + towardsPark + towardsPlace +
                 candidate.depth * 12 + forward * 5 + wander.separation(feet) * 3 + wander.targetVariation()
             // A short handoff keeps the checked continuation of its selected lane.
-            if (score > bestScore || shortHandoff && node === best) { best = candidate; bestScore = score }
+            if (score > bestScore || place == null && shortHandoff && node === best) { best = candidate; bestScore = score }
         }
     }
     val path = ArrayDeque<CitizenPoint>()

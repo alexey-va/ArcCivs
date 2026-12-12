@@ -15,6 +15,13 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
+private val PREPARATION_FAILURES = setOf("search-budget", "capture-budget", "preparation-budget", "planner-busy", "planner-error",
+    "chunk-unloaded", "cancelled", "broken-path", "passage-blocked")
+
+internal fun CitizenRoute.awaitingRouteRetry(): Boolean =
+    (preparationRetryAt != null && motion.failure in PREPARATION_FAILURES) ||
+        (motion.failure != null && wanderWalk?.canRetryStep == true)
+
 /** Route admission, progress recovery and cancellation share one typed actor route. */
 internal class CivsCitizenRoutes(
     private val runtime: CitizenRuntime,
@@ -362,7 +369,7 @@ internal class CivsCitizenRoutes(
     }
 
     fun startWander(actor: CitizenActor, city: Settlement, home: CivBuilding, outsideHome: Boolean, now: Long,
-                    shortHandoff: Boolean) {
+                    shortHandoff: Boolean, touring: Boolean = false) {
         if (actor.traversal != null) return
         val frame = workFrame(city.id)?.takeIf { it.territory.matches(city) } ?: return
         val from = actor.npc.location
@@ -373,6 +380,10 @@ internal class CivsCitizenRoutes(
             departure, CivPosition(from.blockX, from.blockY, from.blockZ), frame.roads)
         // A free resident can keep following the street until a real activity takes over.
         if (!short) walk.outingLimit = Int.MAX_VALUE
+        if (touring && !short) {
+            val places = frame.roads.strolls.ifEmpty { frame.territory.localStrolls }
+            if (places.size >= 2) walk.destination = actor.wander.destination(places, from.point())
+        }
         walk.remaining.addAll(citizenWanderPath(world, from.point(), walk, city.buildings, actor.wander,
             actor.npc.bodyYaw, .3 * actor.npc.scale, shortHandoff = shortHandoff) { feet ->
             val to = Location(world, feet.x, feet.y, feet.z)
@@ -382,10 +393,15 @@ internal class CivsCitizenRoutes(
         // A failed short search leaves recovery and its ordinary retry window to a full admission.
         if (shortHandoff && goal == null) return
         walk.legLimit = walk.remaining.size
+        if (goal != null) walk.observeTail(goal)
         if (goal != null && nextWanderLeg(actor, city, walk, now)) {
+            actor.wander.departed(walk.destination)
+            actor.lookYaw = null
             walk.leavingBuilding = departure != null && !walk.onDeparturePlot(floor(goal.x).toInt(), floor(goal.z).toInt())
             CivsDiagnostics.event("citizen_wander", "city" to city.id, "worker" to actor.workerId,
                 "mode" to walk.mode, "outcome" to "started", "admission" to if (shortHandoff) "short" else "group",
+                "place" to walk.destination?.building?.id, "intent" to walk.destination?.status,
+                "from" to from.point().coordinates(),
                 "target" to CivPosition(floor(goal.x).toInt(), floor(goal.y).toInt(), floor(goal.z).toInt()))
         } else {
             val rescued = goal == null && collisions.recoverDryPit(actor, city, now)
@@ -393,21 +409,34 @@ internal class CivsCitizenRoutes(
         }
     }
 
-    fun refreshWanderLayout(walk: CitizenWanderWalk, city: Settlement): Boolean {
-        if (walk.territory.matches(city)) return true
-        if (!civsSameBuildingGeometry(walk.home, city.building(walk.home.id)) || walk.departureBuilding?.let {
+    fun refreshWanderLayout(walk: CitizenWanderWalk, city: Settlement, extending: Boolean = false): Boolean {
+        val same = walk.territory.matches(city)
+        // A road override can replace the street network without touching any plot.
+        // Consult the shared publication only when choosing more steps or after a plot change.
+        if (same && !extending) return true
+        if (!same && (!civsSameBuildingGeometry(walk.home, city.building(walk.home.id)) || walk.departureBuilding?.let {
                 !civsSameBuildingGeometry(it, city.building(it.id)) || city.construction?.buildingId == it.id
-            } == true) return false
+            } == true)) return false
         val frame = workFrame(city.id)?.takeIf { it.territory.matches(city) } ?: return false
+        if (same && frame.roads === walk.streets) return true
+        val destination = walk.destination?.let { old ->
+            frame.roads.strolls.ifEmpty { frame.territory.localStrolls }
+                .firstOrNull { it.building.id == old.building.id && it.door == old.door } ?: return false
+        }
         // The current packet stride and each queued edge read these permissions before moving.
         walk.territory = frame.territory
         walk.streets = frame.roads
+        walk.destination = destination
         walk.blockedAhead = false
         return true
     }
 
     fun extendWander(actor: CitizenActor, city: Settlement, route: CitizenRoute, walk: CitizenWanderWalk, now: Long,
                      shortHandoff: Boolean = false) {
+        if (!refreshWanderLayout(walk, city, extending = true)) {
+            walk.blockedAhead = true
+            return
+        }
         val tail = walk.remaining
         val end = tail.lastOrNull() ?: route.target.point()
         val previous = tail.getOrNull(tail.size - 2) ?: if (tail.isEmpty()) route.motion.lastStepFrom else route.target.point()
@@ -419,6 +448,7 @@ internal class CivsCitizenRoutes(
         if (path.isEmpty()) walk.blockedAhead = true
         else {
             walk.legLimit += path.size
+            walk.observeTail(path.last())
             if (tail.isEmpty() && route.motion.appendWanderPath(path, actor.npc.location.point())) {
                 // Keep the accepted packet motion and the next step already under its feet.
                 installWanderRoute(actor, walk, route.motion, path.last(), now)
@@ -440,13 +470,14 @@ internal class CivsCitizenRoutes(
         }
         val first = walk.remaining.firstOrNull()
         if (first == null || walk.legs != 0 && !admit(from.point(), first)) {
-            if (!walk.continuous) return false
+            if (!walk.continuous || !refreshWanderLayout(walk, city, extending = true)) return false
             walk.remaining.clear()
             walk.remaining.addAll(citizenWanderPath(world, from.point(), walk, city.buildings, actor.wander, actor.npc.bodyYaw,
                 halfWidth, walk.outingLimit - walk.legs, shortHandoff = true) { admit(from.point(), it) })
             if (walk.remaining.isEmpty()) return false
             walk.blockedAhead = false
             walk.legLimit = walk.legs + walk.remaining.size
+            walk.observeTail(walk.remaining.last())
         }
         val end = walk.remaining.last()
         val to = Location(world, end.x, end.y, end.z)
@@ -491,11 +522,19 @@ internal class CivsCitizenRoutes(
     fun finishWander(actor: CitizenActor, city: Settlement, walk: CitizenWanderWalk, now: Long, reason: String?) {
         if (actor.route?.wanderWalk === walk) cancelRoute(actor)
         val offersCargo = reason == null && offersWanderCargo(actor, city)
-        actor.wander.finish(now, reason == null, resumeImmediately = !offersCargo)
+        val actual = actor.npc.location
+        val stop = walk.destination?.takeIf { reason == null && !offersCargo && walk.continuous &&
+            !actor.wander.clearingPassage(runtime.navigationTick) && it.nearby(actual.point()) }
+        actor.wander.finish(now, reason == null, resumeImmediately = !offersCargo && stop == null, atLandmark = stop != null)
+        if (stop != null) {
+            actor.lookYaw = Math.toDegrees(atan2(actual.x - stop.door.x, stop.door.z - actual.z)).toFloat()
+            actor.lookPitch = 0f
+        }
         CivsDiagnostics.event("citizen_wander", "city" to city.id, "worker" to actor.workerId,
-            "mode" to walk.mode, "outcome" to (reason ?: "arrived"), "legs" to walk.legs,
+            "mode" to walk.mode, "outcome" to (reason ?: if (walk.endOfStroll && stop == null) "changed-destination" else "arrived"),
+            "place" to walk.destination?.building?.id, "legs" to walk.legs,
             "max_handoff_ms" to walk.maxHandoffMillis, "elapsed_ms" to now - walk.startedAt,
-            "actual" to actor.npc.location.point().coordinates())
+            "actual" to actual.point().coordinates())
     }
 
     fun needsWanderStop(actor: CitizenActor, city: Settlement): Boolean =
@@ -1522,6 +1561,7 @@ internal class CivsCitizenRoutes(
         actor.route?.previousMotion?.cancel()
         actor.route = null
         actor.lookYaw = null
+        actor.wander.interruptStop()
         actor.footsteps.reset()
         shelter.wake(actor, wakeDestination)
     }
@@ -1549,6 +1589,4 @@ internal class CivsCitizenRoutes(
         val FOOD_TERRAIN_FAILURES = setOf("movement-blocked", "no-path")
         const val FOOD_CAPTURE_RETRY_PREPARATION_LIMIT = 120_000L
         const val LAB_CARGO_CAPTURE_REACH_SQUARED = 36.0
-        val PREPARATION_FAILURES = setOf("search-budget", "capture-budget", "preparation-budget", "planner-busy", "planner-error",
-            "chunk-unloaded", "cancelled", "broken-path", "passage-blocked")
     }}

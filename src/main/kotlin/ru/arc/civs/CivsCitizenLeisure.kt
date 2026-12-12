@@ -470,7 +470,10 @@ internal class CivsCitizenLeisure(
             runtime.wanderHandoffs--
         } else runtime.wanderBudget--
         citizenRotateAfterAdmission(runtime.actors, actor.workerId)
-        routes.startWander(actor, city, home, outsideHome, now, shortHandoff)
+        val touring = !outsideHome && !waitingAtWork && worker.cargo == null && worker.pendingStock == null &&
+            !CivsResidents.isChild(worker) && actor.cycle.phase == CitizenPhase.IDLE &&
+            actor.plan.idleReason in STROLL_REASONS && !actor.wander.clearingPassage(runtime.navigationTick)
+        routes.startWander(actor, city, home, outsideHome, now, shortHandoff, touring)
     }
 
     /** Use the actual entrance for an idle return across the village, then resume local roaming. */
@@ -506,6 +509,7 @@ internal class CivsCitizenLeisure(
         x in building.bounds.min.x..building.bounds.max.x && z in building.bounds.min.z..building.bounds.max.z
 
     private companion object {
+        val STROLL_REASONS = setOf("unassigned", "no-construction", "waiting-growth", "waiting-orders", "no-research")
         val MEETING_IDLE_REASONS = setOf("unassigned", "no-construction", "waiting-growth", "waiting-tool",
             "waiting-orders", "waiting-materials", "construction-paused")
     }

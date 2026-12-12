@@ -55,7 +55,8 @@ internal class CivsPaths(private val courierRoads: (Settlement) -> RetainedRoads
 
     /** Paid approach floors and public transit grades, detached from the existing receipts. */
     internal class RetainedRoads private constructor(private val supports: Set<CivPosition>,
-        private val guardApproaches: Map<UUID, List<CivPosition>> = emptyMap()) {
+        private val guardApproaches: Map<UUID, List<CivPosition>> = emptyMap(),
+        val strolls: List<CitizenStrollPlace> = emptyList()) {
         // Navigation cost identity depends on the support grades, independently of patrol order.
         private val signature = supports.hashCode()
         internal val index = CivsRoadGraph.Supports(supports)
@@ -91,7 +92,7 @@ internal class CivsPaths(private val courierRoads: (Settlement) -> RetainedRoads
                     }
                 }
                 if (supports.isEmpty()) return EMPTY
-                return RetainedRoads(supports, guardApproaches)
+                return RetainedRoads(supports, guardApproaches, CivsCitizenStroll.places(city.buildings, supports))
             }
         }
     }

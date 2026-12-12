@@ -9,6 +9,63 @@ import org.bukkit.Material
 import java.util.UUID
 
 class CivsCitizenWanderHandoffTest : FunSpec({
+    test("a rejected local stride reports preparation only while another approach is available") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            h.wanderCorridor(4)
+            val actor = h.actor()
+            val walk = h.readyLocalWalk(actor, 4.5, .5, legLimit = 3, continuous = true)
+            requireNotNull(actor.route).motion.standingExitObstructed()
+            h.owner.status(h.workerId) shouldBe "workers.status.route-preparing"
+            h.owner.hologramSnapshots().single().status shouldBe "workers.status.route-preparing"
+            walk.failedHandoffs = 2
+            h.owner.status(h.workerId) shouldBe "workers.status.route-unreachable"
+            h.owner.hologramSnapshots().single().status shouldBe "workers.status.route-unreachable"
+            h.requireNoWanderCredit()
+        }
+    }
+
+    test("an impossible visual step cannot buy a fresh handoff every tick without moving") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            h.wanderCorridor(4)
+            val actor = h.actor()
+            val walk = h.readyLocalWalk(actor, 4.5, .5, legLimit = 3, continuous = true)
+            val at = actor.npc.location.point()
+            // The complete edge is clear at admission, but a body blocks every short packet stride.
+            h.owner.residentStepAllowed = { _, from, to -> from.distanceSquared(to) !in .000001.. .25 }
+            h.navigate()
+            requireNotNull(actor.route).motion.waitingForCollision shouldBe true
+            repeat(3) { attempt ->
+                h.navigate()
+                if (attempt < 2) actor.route?.wanderWalk shouldBe walk
+                actor.npc.location.point() shouldBe at
+            }
+            actor.route shouldBe null
+            actor.wander.ready(requireNotNull(h.navigationNow) + 2_000L) shouldBe false
+            actor.wander.ready(requireNotNull(h.navigationNow) + 4_001L) shouldBe true
+            h.requireNoWanderCredit()
+        }
+    }
+
+    test("a failed idle handoff releases the resident without sending an empty cycle to storage") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            h.background = true
+            val actor = h.actor()
+            val viewer = h.paper.server.onlinePlayers.single()
+            viewer.teleport(Location(h.world, 200.5, 64.0, .5))
+            actor.plan.idleReason shouldBe "unassigned"
+            actor.cycle.pause("route-unreachable", 1_000, false)
+            h.owner.pulse(1_001)
+            actor.cycle.phase shouldBe CitizenPhase.PAUSED
+            h.owner.pulse(20_000)
+            h.actor() shouldBe actor
+            actor.cycle.phase shouldBe CitizenPhase.IDLE
+            actor.cycle.reason shouldBe null
+            actor.route shouldBe null
+            h.owner.status(h.workerId) shouldBe "workers.status.unassigned"
+            h.requireNoWanderCredit()
+        }
+    }
+
     test("a parked resident clears an occupied destination on real contact, then parks again") {
         residentRuntime(workerId = UUID(0, 42)) { h ->
             h.background = true
@@ -354,10 +411,15 @@ class CivsCitizenWanderHandoffTest : FunSpec({
                 return actor.npc.location.z - z
             }
             h.backgroundHydrating = true
-            withClue("first step during initial hydration") { advance() shouldBe 0.0 }
+            withClue("initial hydration outlasts the movement watchdog") {
+                repeat(45) { advance() shouldBe 0.0 }
+                h.owner.status(h.workerId) shouldBe "workers.status.route-preparing"
+                h.owner.hologramSnapshots().single().status shouldBe "workers.status.route-preparing"
+            }
             h.backgroundHydrating = false
             h.background = true
             advance() shouldBe (.11825 plusOrMinus 1e-6)
+            h.owner.status(h.workerId) shouldBe "workers.status.wandering"
             h.background = false
             h.backgroundHydrating = true
             h.city = h.city.copy(workers = h.city.workers + CivWorker(UUID(0, 99), "Neighbour", null))

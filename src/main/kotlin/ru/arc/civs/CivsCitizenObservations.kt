@@ -176,9 +176,12 @@ internal class CivsCitizenObservations(
         }
         if (actor.idleNap != null && actor.npc.isSeated) return "resting"
         if (workRuntime.navigationFailed(actor)) return "route-unreachable"
+        actor.mentorVisit?.let { return if (it.arrivedAt == null) "to-lesson" else "learning" }
         // The leisure owner identifies actual roaming; production reasons stay in the plan/debug.
         // The travel observer still exposes preparation, blocked motion and stopped segments.
-        if (actor.route?.wanderWalk != null) return "wandering"
+        actor.route?.wanderWalk?.let { return it.destination?.status ?: "wandering" }
+        if (actor.route == null && actor.cycle.phase == CitizenPhase.IDLE && actor.wander.lookingAround(runtime.residentObservedAt))
+            return "looking-around"
         if (actor.outputFullPause?.let { it.buildingId == worker.assignment } == true &&
             actor.cycle.phase !in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING)) return "storage-full"
         if (actor.supplyFailure?.second == "storage-full" && actor.supplyRetryAt > runtime.residentObservedAt) return "storage-full"
@@ -239,8 +242,11 @@ internal class CivsCitizenObservations(
                         if (workerId == null && walk != null) return@let mapOf(
                             "mode" to "local", "state" to it.motion.preparationPhase, "target" to it.target.point(),
                             "started_at" to it.startedAt, "navigating" to it.motion.navigating,
-                            "failure" to it.motion.failure, "legs" to walk.legs)
+                            "failure" to it.motion.failure, "legs" to walk.legs,
+                            "stroll_place" to walk.destination?.building?.id, "pace" to walk.pace)
                         mapOf("from" to it.from, "target" to it.target.point(), "authored" to it.authored,
+                        "stroll_place" to walk?.destination?.building?.id, "pace" to walk?.pace,
+                        "awaiting_readiness" to it.awaitingReadiness,
                         "started_at" to it.startedAt, "first_step_ms" to it.firstStepMillis, "intermediate" to it.intermediate,
                         "state" to it.motion.preparationPhase, "searching" to it.motion.searching, "navigating" to it.motion.navigating,
                         "continuation" to it.motion.continuation,
@@ -439,7 +445,8 @@ internal class CivsCitizenObservations(
                 status == "talking" -> actor.social.visit?.conversation?.bubble(resident.id, tick)
                 actor.sleeping || actor.sheltering -> null
                 else -> actor.transferRemark?.visible(tick) ?: actor.idleRemark?.visible(tick)?.takeIf {
-                    (intent == "wandering" || intent == actor.plan.idleReason) && citizenIdleForRemark(actor, resident)
+                    (intent == "wandering" || intent == actor.route?.wanderWalk?.destination?.status ||
+                        intent == actor.plan.idleReason) && citizenIdleForRemark(actor, resident)
                 }
             })
     }
@@ -460,8 +467,9 @@ internal fun citizenObservedTravelStatus(activity: String, route: CitizenRoute?,
     return when {
         motion.waitingForCollision || route.nativeCollisionTicks > 0 || route.bodyBlockedSince != null -> "route-blocked"
         motion.searching && motion.remainingNodes == 0 -> "route-searching"
+        route.awaitingRouteRetry() -> "route-preparing"
         motion.failure != null || route.completion?.cancelReason != null -> "route-unreachable"
-        route.preparationRetryAt != null -> "route-preparing"
+        route.awaitingReadiness || route.preparationRetryAt != null -> "route-preparing"
         route.completion != null || motion.finished ->
             if (route.intermediate || motion.continuation) "route-preparing" else "route-stopped"
         motion.turning -> "route-preparing"
@@ -473,5 +481,6 @@ internal fun citizenObservedTravelStatus(activity: String, route: CitizenRoute?,
 private val CITIZEN_TRAVEL_STATUSES = setOf(
     "to-work", "moving-to-work", "moving-to-storage", "moving-to-tavern", "moving-to-town-hall",
     "returning-output", "moving-to-pickup", "carrying-cargo", "to-store", "mine-descending", "mine-returning",
-    "collecting-items", "wandering", "meeting", "to-campfire", "to-meal", "to-shelter", "patrolling",
+    "collecting-items", "wandering", "meeting", "to-campfire", "to-meal", "to-shelter", "to-lesson", "patrolling",
+    "walk-park", "walk-board", "walk-bakery", "walk-tavern", "walk-library", "walk-university", "walk-neighbourhood",
 )
