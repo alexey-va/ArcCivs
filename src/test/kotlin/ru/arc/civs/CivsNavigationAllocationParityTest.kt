@@ -12,6 +12,51 @@ import kotlin.math.min
 import kotlin.random.Random
 
 class CivsNavigationAllocationParityTest : FunSpec({
+    test("a clear horizontal sweep checks each cell once and still observes hot, liquid and missing cells") {
+        val air = CitizenTerrainBlock(true, false, false, false, false, true, 1.0, emptyList())
+        val full = CitizenTerrainBox(0.0, 0.0, 0.0, 1.0, 1.0, 1.0)
+        val ground = air.copy(boxes = listOf(full))
+        val from = CitizenPoint(-.5, 64.0, -.5)
+        val to = CitizenSearchNode(0, 64.0, 0)
+        val side = CivPosition(-1, 64, 0)
+        fun expand(hazard: CitizenTerrainBlock?, clear: Boolean, checkReads: Boolean = false) {
+            val cells = buildMap {
+                for (x in -1..0) for (z in -1..0) for (y in 63..65)
+                    put(CivPosition(x, y, z), if (y == 63) ground else air)
+                if (hazard == null) remove(side) else put(side, hazard)
+            }
+            var reads = 0
+            val observed = object : Map<CivPosition, CitizenTerrainBlock> by cells {
+                override fun get(key: CivPosition): CitizenTerrainBlock? {
+                    if (side == key) reads++
+                    return cells[key]
+                }
+            }
+            val search = CitizenNavigationSearch(from, to.point(), -64, 320, emptyList())
+            val probe = search.advance(emptyList()).probes.single()
+            val result = search.advance(listOf(CitizenSearchCapture(probe, observed,
+                listOf(CitizenSearchEdge(to, CitizenRouteAction.WALK, true)))))
+            (result.path?.singleOrNull()?.point == to.point()) shouldBe clear
+            if (checkReads) reads shouldBe 1
+        }
+        expand(null, false)
+        expand(CitizenTerrainBlock.UNAVAILABLE, false)
+        expand(air.copy(hot = true), false)
+        expand(air.copy(liquid = true), false)
+        expand(air.copy(boxes = listOf(full)), false)
+        expand(air, true, checkReads = true)
+    }
+
+    test("a repeated ordinary edge shares only an equal result after checking its own direction") {
+        val node = CitizenSearchNode(4, 63.9375, -2)
+        val walk = node.edge(CitizenRouteAction.WALK, true)
+        node.edge(CitizenRouteAction.WALK, true) shouldBeSameInstanceAs walk
+        node.edge(CitizenRouteAction.WALK, false) shouldBe CitizenSearchEdge(node, CitizenRouteAction.WALK, false)
+        node.edge(CitizenRouteAction.STEP, true) shouldBe CitizenSearchEdge(node, CitizenRouteAction.STEP, true)
+        node.edge(CitizenRouteAction.WALK, true) shouldBeSameInstanceAs walk
+        com.google.gson.Gson().toJsonTree(node).asJsonObject.keySet() shouldBe setOf("x", "y", "z", "climbing", "initial")
+    }
+
     test("node points preserve exact coordinates and identity without adding cached fields to diagnostic JSON") {
         val gson = com.google.gson.Gson()
         for (x in listOf(Int.MIN_VALUE, -1, 0, Int.MAX_VALUE))
@@ -93,6 +138,14 @@ class CivsNavigationAllocationParityTest : FunSpec({
             add(CitizenPoint(-3.2, 64.0, 1.4) to CitizenPoint(2.1, 64.0, -4.3))
             add(CitizenPoint(.5, 63.5, .5) to CitizenPoint(1.5, 64.0, 1.5))
             add(CitizenPoint(.5, 64.0, .5) to CitizenPoint(4.5, 64.0, .5))
+            val random = Random(375)
+            for (base in listOf(-29_999_998.0, -1.0, .0, 29_999_998.0)) repeat(24) {
+                val start = CitizenPoint(base + random.nextDouble(), 64.0, base + random.nextDouble())
+                val end = start.copy(x = start.x + random.nextDouble(-.5, .5), z = start.z + random.nextDouble(-.5, .5))
+                add(start to end)
+                add(end to start)
+                add(start to start.copy(x = start.x - .5, z = start.z + .5))
+            }
         }
         for ((from, to) in segments) for (separateEndpoint in listOf(false, true)) for (failAt in -1..12) {
             fun trace(previous: Boolean): Pair<Boolean, List<Pair<String, CitizenPoint>>> {

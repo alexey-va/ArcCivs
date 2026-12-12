@@ -1,18 +1,24 @@
 package ru.arc.civs
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 
 /** Detached search preference shared by resident trips, courier returns and proposed building access. */
-internal class CitizenSearchCorridor(val columns: Set<Long>, val minimumY: Double, val maximumY: Double) {
+internal class CitizenSearchCorridor(columns: Set<Long>, val minimumY: Double, val maximumY: Double) {
+    private val mask = if (columns is LongOpenHashSet) columns else LongOpenHashSet(columns)
+    val columns: Set<Long> get() = mask
+
     fun contains(point: CitizenPoint): Boolean = point.y in minimumY..maximumY &&
-        civsTerrainKey(floor(point.x).toInt(), floor(point.z).toInt()) in columns
+        mask.contains(civsTerrainKey(floor(point.x).toInt(), floor(point.z).toInt()))
 
     private val snapshotChunks by lazy {
         buildSet {
-            for (column in columns) {
+            val iterator = mask.iterator()
+            while (iterator.hasNext()) {
+                val column = iterator.nextLong()
                 val x = (column shr 32).toInt()
                 val z = column.toInt()
                 for (cx in ((x - 1) shr 4)..((x + 1) shr 4))
@@ -27,7 +33,7 @@ internal class CitizenSearchCorridor(val columns: Set<Long>, val minimumY: Doubl
     private fun connects(from: CitizenPoint, to: CitizenPoint): Boolean {
         val start = civsTerrainKey(floor(from.x).toInt(), floor(from.z).toInt())
         val goal = civsTerrainKey(floor(to.x).toInt(), floor(to.z).toInt())
-        val remaining = columns.toMutableSet()
+        val remaining = mask.clone()
         val pending = ArrayDeque<Long>()
         pending += start
         remaining.remove(start)
@@ -66,8 +72,8 @@ internal class CitizenSearchCorridor(val columns: Set<Long>, val minimumY: Doubl
             val low = minOf(from.y, to.y, supports.minOf { it.y + 1.0 })
             val high = maxOf(from.y, to.y, supports.maxOf { it.y + 1.0 })
             if (high - low > 16) return null
-            val columns = hashSetOf<Long>()
-            supports.forEach { columns += civsTerrainKey(it.x, it.z) }
+            val columns = LongOpenHashSet(supports.size)
+            supports.forEach { columns.add(civsTerrainKey(it.x, it.z)) }
             fun connect(endpoint: CitizenPoint, anchor: CivPosition) {
                 val dx = anchor.x + .5 - endpoint.x
                 val dz = anchor.z + .5 - endpoint.z
@@ -76,7 +82,7 @@ internal class CitizenSearchCorridor(val columns: Set<Long>, val minimumY: Doubl
                     val fraction = step.toDouble() / steps
                     val x = floor(endpoint.x + dx * fraction).toInt()
                     val z = floor(endpoint.z + dz * fraction).toInt()
-                    for (ax in -2..2) for (az in -2..2) columns += civsTerrainKey(x + ax, z + az)
+                    for (ax in -2..2) for (az in -2..2) columns.add(civsTerrainKey(x + ax, z + az))
                 }
             }
             connect(from, start)

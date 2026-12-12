@@ -110,7 +110,7 @@ internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean
             for (z in floor(minOf(from.z, to.z) - halfWidth).toInt()..floor(maxOf(from.z, to.z) + halfWidth).toInt()) {
                 if (outsidePost && x in home.bounds.min.x..home.bounds.max.x && z in home.bounds.min.z..home.bounds.max.z)
                     return false
-                if (!territory.allows(CivPosition(x, y, z), if (startedOnPlot) allowedBuildings else emptySet(), null) &&
+                if (!territory.allows(x, y, z, if (startedOnPlot) allowedBuildings else emptySet(), null) &&
                     !leavesTouchedColumn(x, z)) return false
             }
         return true
@@ -147,7 +147,7 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
         if (cells.containsKey(key)) return cells[key]
         val by = citizenSupportY(fromY)
         if (by !in world.minHeight until world.maxHeight - 2 ||
-            !walk.territory.allows(CivPosition(x, by + 1, z), walk.allowedBuildings, null) ||
+            !walk.territory.allows(x, by + 1, z, walk.allowedBuildings, null) ||
             !citizenChunkReady(world, x shr 4, z shr 4)) return null
         val base = world.getBlockAt(x, by, z)
         // Two air rows above one full-width, level native top prove the short flat sweep.

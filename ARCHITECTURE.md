@@ -472,6 +472,20 @@ in the shared, owner-populated palette before requesting a missing shape.
 Context-dependent boxes stay per position. Movement checks the current
 block type on each step.
 
+Neighbourhoods share immutable cells within one search. A capture resolves
+support costs before publishing its dense array. Later costs replace cell
+references only in future captures. A standing node can reuse its first
+edge value after each direction has run its own permission check. Connected
+lookahead keeps its original order, including for a single frontier node.
+That order affects both early walking and which tied branches fit the budget.
+
+For level steps the worker can finish after a clear sweep covering every
+sample column. The live mover can do the same for a bounded native check
+with only clear space above the feet. Fire, liquid, a clipped bottom row,
+an interpolation rounding past the envelope, or a possible collision keeps
+the sample checks. Supplied geometry callbacks always retain their own reads.
+Native movement data lasts for one synchronous check.
+
 When the worker can build the next set of neighbours entirely from sections
 already supplied to the search, it can advance A* immediately. At the end
 of a work slice it queues further computation behind other residents on the

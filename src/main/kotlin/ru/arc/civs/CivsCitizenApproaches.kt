@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import org.bukkit.Bukkit
 import org.bukkit.FluidCollisionMode
 import org.bukkit.Location
@@ -12,6 +13,7 @@ import org.bukkit.util.Vector
 import ru.arc.paper.npc.PacketPlayerNpc
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.floor
 
 internal fun citizenControlBuilding(city: Settlement, point: CivPosition): CivBuilding? =
     civsProtectedBuildings(city).firstOrNull { it.control == point }
@@ -26,14 +28,31 @@ internal fun citizenControlStepClear(city: Settlement, from: CitizenPoint, to: C
 /** A route uses the exact controls of its admitted city geometry, including a planned building. */
 internal class CitizenRouteControls(city: Settlement) {
     private val controls = civsProtectedBuildings(city).mapNotNull(CivBuilding::control).toList()
+    // Include the resident's width on both sides of a chunk boundary. Most candidate
+    // steps stay within one chunk and need only its small, immutable set of controls.
+    private val byChunk = Long2ObjectOpenHashMap<MutableList<CivPosition>>()
+
+    init {
+        for (p in controls) for (x in chunk(p.x - .3)..chunk(p.x + 1.3))
+            for (z in chunk(p.z - .3)..chunk(p.z + 1.3)) {
+                val key = civsTerrainKey(x, z)
+                (byChunk[key] ?: arrayListOf<CivPosition>().also { byChunk.put(key, it) }).add(p)
+            }
+    }
+
+    private fun chunk(coordinate: Double) = floor(coordinate).toInt() shr 4
 
     fun clear(feet: CivPosition): Boolean {
-        for (index in controls.indices) if (citizenControlBlocksFeet(controls[index], feet)) return false
+        val local = byChunk[civsTerrainKey(feet.x shr 4, feet.z shr 4)] ?: return true
+        for (index in local.indices) if (citizenControlBlocksFeet(local[index], feet)) return false
         return true
     }
 
     fun stepClear(from: CitizenPoint, to: CitizenPoint): Boolean {
-        for (index in controls.indices) if (citizenControlBlocksStep(controls[index], from, to)) return false
+        val x = chunk(from.x)
+        val z = chunk(from.z)
+        val candidates = if (x == chunk(to.x) && z == chunk(to.z)) byChunk[civsTerrainKey(x, z)] ?: return true else controls
+        for (index in candidates.indices) if (citizenControlBlocksStep(candidates[index], from, to)) return false
         return true
     }
 }

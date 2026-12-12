@@ -762,8 +762,10 @@ class CivsResidentNavigationTest : FunSpec({
             for ((path, unique, repeated) in paths) {
                 val (from, to) = path
                 terrain.shapeReads = 0
+                terrain.blockReads = 0
                 citizenPacketStepClear(terrain.world, from, to, false) shouldBe true
                 terrain.shapeReads shouldBe unique
+                if (from.y == to.y) terrain.blockReads shouldBe unique
                 terrain.shapeReads = 0
                 citizenPacketStepClear(terrain.world, from, to, false) { x, y, z ->
                     citizenCollisionSnapshot(terrain.world, x, y, z)
@@ -856,6 +858,19 @@ class CivsResidentNavigationTest : FunSpec({
                 citizenCollisionSnapshot(terrain.world, x, y, z)
             } shouldBe true
             terrain.shapeReads shouldBe reads
+        }
+    }
+
+    test("a rounded level sample cannot enter an unchecked column at a chunk boundary") {
+        MockBukkitTestRuntime.open().use {
+            val terrain = ResidentRouteTerrain()
+            val from = CitizenPoint(.8, 64.0, .5)
+            val to = from.copy(x = .299)
+            // .8 + (.299 - .8) rounds down. The last body sample reaches the previous chunk.
+            citizenLevelSweepCoversSamples(from, to) shouldBe false
+            citizenPacketStepClear(terrain.world, from, to, false) shouldBe true
+            every { terrain.world.isChunkLoaded(-1, 0) } returns false
+            citizenPacketStepClear(terrain.world, from, to, false) shouldBe false
         }
     }
 

@@ -100,8 +100,10 @@ class CivsNavigationSearchTest : FunSpec({
 
     test("control broad phase preserves the original ray predicate at corners boundaries and occupied starts") {
         val random = Random(190)
-        for (control in listOf(CivPosition(0, 64, 0), CivPosition(-1814, 65, -2762), CivPosition(1226, 73, -3993))) {
+        for (control in listOf(CivPosition(0, 64, 0), CivPosition(-1814, 65, -2762), CivPosition(1226, 73, -3993),
+            CivPosition(-1, 64, 15), CivPosition(16, 64, -16))) {
             val city = controlSearchCity(control)
+            val indexed = CitizenRouteControls(city)
             fun point(x: Double, y: Double, z: Double) = CitizenPoint(control.x + x, control.y + y, control.z + z)
             val samples = buildList {
                 add(point(.5, 0.0, .5))
@@ -117,7 +119,9 @@ class CivsNavigationSearchTest : FunSpec({
             }
             fun compare(from: CitizenPoint, to: CitizenPoint) {
                 withClue("control=$control from=$from to=$to") {
-                    citizenControlStepClear(city, from, to) shouldBe originalControlStepClear(city, from, to)
+                    val expected = originalControlStepClear(city, from, to)
+                    citizenControlStepClear(city, from, to) shouldBe expected
+                    indexed.stepClear(from, to) shouldBe expected
                 }
             }
             for (from in samples) for (to in samples) compare(from, to)

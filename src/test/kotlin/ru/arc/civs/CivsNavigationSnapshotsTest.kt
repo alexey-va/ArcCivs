@@ -817,6 +817,46 @@ class CivsNavigationSnapshotsTest : FunSpec({
         }
     }
 
+    test("warm connected lookahead avoids early dead ends and settles tied branches within the node budget") {
+        MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use {
+            fun route(length: Int, limit: Int, early: Boolean, allowed: (Int, Int) -> Boolean): Pair<CitizenSearchResult, List<CitizenEarlyWalk>> {
+                val terrain = CitizenSnapshotTerrain()
+                for (cx in 0..4) {
+                    val part = flatSnapshotTerrain(cx, 0)
+                    terrain.chunks.putAll(part.chunks)
+                    terrain.states.putAll(part.states)
+                }
+                val policy = CitizenSnapshotPolicy({ point, _ -> point.y == 64 && allowed(point.x - 1, point.z - 7) },
+                    { _, _ -> true }, supportCost = { _, _ -> 1.0 }, earlyMovement = early)
+                val search = CitizenNavigationSearch(CitizenPoint(1.5, 64.0, 7.5), CitizenPoint(length + 1.5, 64.0, 7.5),
+                    -64, 320, emptyList(), CivsNavigationSettings(maximumNodes = limit), earlyMovement = early)
+                val offers = mutableListOf<CitizenEarlyWalk>()
+                var result = search.advance(emptyList())
+                while (result.probes.isNotEmpty()) {
+                    val cursor = CitizenSnapshotCapture(result.probes, terrain, policy, -64, 320, 32768, 256, true)
+                    val request = cursor.advance(CitizenSnapshotInput(), search::captured)
+                    result = search.advance(requireNotNull(request.captures))
+                    result.earlyWalk?.let(offers::add)
+                }
+                return result to offers
+            }
+            val (street, starts) = route(64, 4096, true) { x, z -> x in 0..64 && z == 0 }
+            val (detour, wrongTurns) = route(64, 4096, true) { x, z ->
+                z == 0 && x in 0..8 || z == 2 && x in 0..64 || z == 1 && (x == 0 || x == 64) || x == 64 && z == 0
+            }
+            val (fork, _) = route(63, 64, false) { x, z ->
+                z == 0 && (x in 0..20 || x == 63) || z == -1 && x in 21..62 || x == 21 && z == 1
+            }
+            starts.size shouldBe 0
+            requireNotNull(street.path).last().point shouldBe CitizenPoint(65.5, 64.0, 7.5)
+            wrongTurns.size shouldBe 0
+            requireNotNull(detour.path).first().point.z shouldBe 8.5
+            fork.nodes shouldBe 64
+            fork.continuation shouldBe false
+            requireNotNull(fork.path).last().point shouldBe CitizenPoint(64.5, 64.0, 7.5)
+        }
+    }
+
     test("reused queue slots preserve current prefetch bounds and capped tails across native input resumes") {
         MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use {
             data class Run(val captures: List<CitizenSearchCapture>, val cursor: CitizenNavigationDebugCursor,
@@ -1198,6 +1238,50 @@ class CivsNavigationSnapshotsTest : FunSpec({
             captures.first().blocks[newlyCosted.x, newlyCosted.y, newlyCosted.z]?.cost shouldBe 1.0
             requireNotNull(next.captures).first().blocks[newlyCosted.x, newlyCosted.y, newlyCosted.z]?.cost shouldBe
                 Double.POSITIVE_INFINITY
+        }
+    }
+
+    test("partial support replies publish once and following probes reuse only unchanged per-position prices") {
+        MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use {
+            val terrain = CitizenSnapshotTerrain()
+            for (x in 0..1) for (z in 0..1) {
+                val part = flatSnapshotTerrain(x, z)
+                terrain.chunks.putAll(part.chunks)
+                terrain.states.putAll(part.states)
+            }
+            // 100 disjoint footprints, each with eight distinct neighbour supports.
+            val probes = buildList {
+                for (x in 1..28 step 3) for (z in 1..28 step 3) {
+                    val node = CitizenSearchNode(x, 64.0, z)
+                    add(CitizenSearchProbe(node, node.point()))
+                }
+            }
+            val policy = CitizenSnapshotPolicy({ point, _ -> point.y == 64 }, { _, _ -> true })
+            val cursor = CitizenSnapshotCapture(probes, terrain, policy, -64, 320, 32768, probes.size, false)
+            val kept = CivPosition(0, 63, 0)
+            val changed = CivPosition(0, 63, 1)
+            val first = cursor.advance(CitizenSnapshotInput(costs = mapOf(kept to 2.25, changed to 4.5)))
+            first.captures shouldBe null
+            first.costs.size shouldBe 512
+            val second = cursor.advance(CitizenSnapshotInput(costs = first.costs.associateWith { 3.0 }))
+            second.captures shouldBe null
+            second.costs.size shouldBe 286
+            first.costs.intersect(second.costs) shouldBe emptySet()
+            val published = requireNotNull(cursor.advance(CitizenSnapshotInput(
+                costs = second.costs.associateWith { Double.POSITIVE_INFINITY })).captures)
+            val original = published.first().blocks
+            original.getValue(kept).cost shouldBe 2.25
+            original.getValue(changed).cost shouldBe 4.5
+            val byPoint = published.flatMap { it.blocks.entries }.associate { it.key to it.value.cost }
+            first.costs.all { byPoint[it] == 3.0 } shouldBe true
+            second.costs.all { byPoint[it] == Double.POSITIVE_INFINITY } shouldBe true
+            val next = cursor.following(listOf(probes.first().copy(incoming = true)))
+                .advance(CitizenSnapshotInput(costs = mapOf(changed to 1.0)))
+            val updated = requireNotNull(next.captures).single().blocks
+            updated.getValue(kept) shouldBeSameInstanceAs original.getValue(kept)
+            updated.getValue(changed) shouldBeSameInstanceAs terrain.blocks.getValue(changed)
+            original.getValue(changed).cost shouldBe 4.5
+            terrain.blocks.getValue(kept).cost shouldBe 1.0
         }
     }
 

@@ -65,6 +65,15 @@ internal data class CitizenSearchNode(val x: Int, val y: Double, val z: Int,
     val climbing: Boolean = false, val initial: Boolean = false) {
     @Transient private var position: CitizenPoint? = null
     fun point() = position ?: CitizenPoint(x + .5, y, z + .5).also { position = it }
+
+    // Several adjacent probes can reach the same job-local node. Each still runs its own
+    // directed permission check. Only the immutable edge value is shared.
+    @Transient private var firstEdge: CitizenSearchEdge? = null
+    fun edge(action: CitizenRouteAction, permitted: Boolean): CitizenSearchEdge {
+        val saved = firstEdge
+        if (saved != null && saved.action == action && saved.permitted == permitted) return saved
+        return CitizenSearchEdge(this, action, permitted).also { if (saved == null) firstEdge = it }
+    }
 }
 internal class CitizenSearchBounds private constructor(private val minimum: CitizenPoint, private val maximum: CitizenPoint) {
     fun containsColumn(point: CitizenPoint): Boolean = point.x in minimum.x..maximum.x && point.z in minimum.z..maximum.z
@@ -486,7 +495,8 @@ internal class CitizenNavigationSearch(
         val startPoint = start.point()
         val prone = specialTraversal && (previous.node in proneOnly || previous.node.initial && !terrain.bodyClear(from))
         val approach = pickupApproach?.takeIf { it.visible === previous }
-        for (edge in capture.edges) {
+        for (index in capture.edges.indices) {
+            val edge = capture.edges[index]
             if (cancelled.get()) return "cancelled"
             val next = edge.node
             if (!edge.permitted || next == previous.node) continue
@@ -538,11 +548,12 @@ internal class CitizenNavigationSearch(
     /** A failed route refreshes only a small physical frontier, never its whole explored zone.
      * This also discovers edits made by other plugins without a block-change event. */
     private fun rememberObstacles(blocks: Map<CivPosition, CitizenTerrainBlock>, fromY: Double, toY: Double) {
+        if (blockedPositions.size >= 64) return
         for ((point, block) in blocks) {
             if (blockedPositions.size >= 64) return
             if (!block.loaded || point.y >= max(fromY, toY) + 1.799) continue
             if (block.liquid && point.y + 1.0 > min(fromY, toY) + .001 ||
-                block.boxes.any { point.y + it.maxY > min(fromY, toY) + .001 }) blockedPositions += point
+                block.anyBox { point.y + it.maxY > min(fromY, toY) + .001 }) blockedPositions += point
         }
     }
 
@@ -603,7 +614,8 @@ internal class CitizenNavigationSearch(
         var distance = 2.0
         for ((point, groundBlock) in blocks) {
             if (groundBlock.liquid || groundBlock.door) continue
-            for (box in groundBlock.boxes) {
+            for (index in groundBlock.boxes.indices) {
+                val box = groundBlock.boxes[index]
                 if (box.maxY <= 0 || box.minX > .5 || box.maxX < .5 || box.minZ > .5 || box.maxZ < .5) continue
                 val node = CitizenSearchNode(point.x, point.y + box.maxY, point.z)
                 val candidate = node.point()
@@ -648,11 +660,18 @@ internal class CitizenNavigationSearch(
     }
 }
 
+// Air and cubes dominate these checks. Iterating singleton and array lists via Iterable
+// creates an iterator for every body sample on the worker.
+private inline fun CitizenTerrainBlock.anyBox(test: (CitizenTerrainBox) -> Boolean): Boolean {
+    for (index in boxes.indices) if (test(boxes[index])) return true
+    return false
+}
+
 /** Enumerate each candidate once, capturing its optional directed policy in the same order. */
 internal fun citizenSearchCandidates(probe: CitizenSearchProbe, blocks: Map<CivPosition, CitizenTerrainBlock>,
     minimumY: Int, maximumY: Int, stepAllowed: ((CitizenPoint, CitizenPoint) -> Boolean)? = null): List<CitizenSearchEdge> {
     val node = probe.node
-    val result = ArrayList<CitizenSearchEdge>(16)
+    val result = ArrayList<CitizenSearchEdge>(if (node.initial || node.climbing) 12 else 8)
     val base = floor(node.y).toInt()
     val onLadder = blocks[node.x, base, node.z]?.climbable == true
     fun add(x: Int, y: Double, z: Int, climbing: Boolean, first: Int) {
@@ -673,7 +692,7 @@ internal fun citizenSearchCandidates(probe: CitizenSearchProbe, blocks: Map<CivP
             val point = candidate.point()
             if (probe.incoming) allowed(point, probe.from) else allowed(probe.from, point)
         } ?: true
-        result += CitizenSearchEdge(candidate, action, permitted)
+        result += candidate.edge(action, permitted)
     }
     fun standing(x: Int, z: Int) {
         val first = result.size
@@ -684,7 +703,8 @@ internal fun citizenSearchCandidates(probe: CitizenSearchProbe, blocks: Map<CivP
             if (!block.loaded || block.liquid || block.door) continue
             if (block.climbable && block.allowed && citizenStepHeightAllowed(node.y, by.toDouble()))
                 add(x, by.toDouble(), z, true, first)
-            for (box in block.boxes) {
+            for (index in block.boxes.indices) {
+                val box = block.boxes[index]
                 if (box.maxY <= 0 || box.minX > .5 || box.maxX < .5 || box.minZ > .5 || box.maxZ < .5) continue
                 val height = by + box.maxY
                 if (!citizenStepHeightAllowed(node.y, height)) continue
@@ -694,7 +714,7 @@ internal fun citizenSearchCandidates(probe: CitizenSearchProbe, blocks: Map<CivP
                 val supportY = citizenSupportY(height)
                 if (!feet.climbable && supportY != by) {
                     val support = blocks[x, supportY, z] ?: continue
-                    if (!support.loaded || support.liquid || support.door || support.boxes.none {
+                    if (!support.loaded || support.liquid || support.door || !support.anyBox {
                             abs(supportY + it.maxY - height) <= .13 &&
                                 .5 in it.minX..it.maxX && .5 in it.minZ..it.maxZ
                         }) continue
@@ -722,14 +742,15 @@ internal fun citizenSearchCandidates(probe: CitizenSearchProbe, blocks: Map<CivP
             for (by in maxOf(minimumY, lowest)..minOf(maximumY - 2, highest)) {
                 val floor = blocks[x, by, z] ?: continue
                 if (!floor.loaded || floor.liquid || floor.door || floor.hot) continue
-                for (box in floor.boxes) {
+                for (index in floor.boxes.indices) {
+                    val box = floor.boxes[index]
                     if (.5 !in box.minX..box.maxX || .5 !in box.minZ..box.maxZ || box.maxY <= 0) continue
                     val height = by + box.maxY
                     val rise = height - node.y
                     if (citizenStepHeightAllowed(height, node.y) || abs(rise) > CITIZEN_GRAPPLE_MAX_RISE ||
                         rise > 0 && !up || rise < 0 && !down) continue
                     val feet = blocks[x, kotlin.math.floor(height + .001).toInt(), z] ?: continue
-                    if (!feet.loaded || !feet.allowed || feet.liquid || feet.door || feet.boxes.any {
+                    if (!feet.loaded || !feet.allowed || feet.liquid || feet.door || feet.anyBox {
                             it.minY <= .001 && .5 in it.minX..it.maxX && .5 in it.minZ..it.maxZ && kotlin.math.floor(height + .001) + it.maxY > height + .001
                         }) continue
                     val candidate = blocks.searchCandidateNode(x, height, z, false)
@@ -754,7 +775,7 @@ private fun CitizenTerrainBox.hookFace(dx: Int, dz: Int) =
     citizenHookFace(minX, minY, minZ, maxX, maxY, maxZ, dx, dz)
 
 private fun CitizenTerrainBlock?.wallFace(dx: Int, dz: Int): Boolean =
-    this != null && loaded && !door && !liquid && !hot && boxes.any { it.hookFace(dx, dz) }
+    this != null && loaded && !door && !liquid && !hot && anyBox { it.hookFace(dx, dz) }
 
 /** Prefetch also proposes supports buried inside floors. A hook can only start from standing feet. */
 private fun Map<CivPosition, CitizenTerrainBlock>.grappleStandingRoom(node: CitizenSearchNode): Boolean {
@@ -763,7 +784,7 @@ private fun Map<CivPosition, CitizenTerrainBlock>.grappleStandingRoom(node: Citi
     for (row in y - 1..floor(node.y + 1.799).toInt()) {
         val b = this[node.x, row, node.z] ?: return false
         if (!b.loaded || b.liquid && row + 1 > node.y + .001 ||
-            b.boxes.any { it.maxX > .201 && it.minX < .799 && it.maxZ > .201 && it.minZ < .799 &&
+            b.anyBox { it.maxX > .201 && it.minX < .799 && it.maxZ > .201 && it.minZ < .799 &&
                 row + it.maxY > node.y + .001 && row + it.minY < node.y + 1.799 }) return false
     }
     return true
@@ -779,9 +800,9 @@ private fun Map<CivPosition, CitizenTerrainBlock>.mayGrappleDown(node: CitizenSe
     val y = citizenSupportY(node.y)
     val shaft = this[node.x + dx, y, node.z + dz] ?: return false
     if (!shaft.loaded || !shaft.allowed || shaft.liquid || shaft.door ||
-        shaft.boxes.any { .5 in it.minX..it.maxX && .5 in it.minZ..it.maxZ }) return false
+        shaft.anyBox { .5 in it.minX..it.maxX && .5 in it.minZ..it.maxZ }) return false
     val below = this[node.x + dx, y - 1, node.z + dz] ?: return false
-    return below.loaded && !below.liquid && !below.door && below.boxes.none {
+    return below.loaded && !below.liquid && !below.door && !below.anyBox {
         .5 in it.minX..it.maxX && .5 in it.minZ..it.maxZ && citizenStepHeightAllowed(node.y, y - 1 + it.maxY)
     } && this[node.x, y, node.z].wallFace(-dx, -dz)
 }
@@ -869,7 +890,7 @@ private class CitizenSearchGeometry(
                     if (y >= maximumY || !block.loaded) return false
                     if (block.liquid && body.overlaps(obstacleScratch.resize(x.toDouble(), y.toDouble(), z.toDouble(),
                             x + 1.0, y + 1.0, z + 1.0))) return false
-                    if (block.boxes.any { body.overlaps(obstacleScratch.resize(it.minX + x, it.minY + y, it.minZ + z,
+                    if (block.anyBox { body.overlaps(obstacleScratch.resize(it.minX + x, it.minY + y, it.minZ + z,
                             it.maxX + x, it.maxY + y, it.maxZ + z)) }) return false
                 }
         return true
@@ -947,13 +968,14 @@ private class CitizenSearchGeometry(
         if (allowClimbable && feet.climbable) return true
         val by = citizenSupportY(point.y)
         val block = blocks[x, by, z]?.takeIf { it.loaded && !it.liquid && !it.door } ?: return false
-        return block.boxes.any {
+        return block.anyBox {
             abs(by + it.maxY - point.y) <= .13 && point.x - x in it.minX..it.maxX && point.z - z in it.minZ..it.maxZ
         }
     }
 
     private fun segmentClear(from: CitizenPoint, to: CitizenPoint, occupied: CitizenPoint, height: Double = 1.8): Boolean {
         var obstacleCount = 0
+        var hazard = false
         val feetRow = floor(min(from.y, to.y) + .001).toInt()
         if (feetRow < minimumY) return false
         for (x in floor(min(from.x, to.x) - .299).toInt()..floor(max(from.x, to.x) + .299).toInt())
@@ -961,6 +983,7 @@ private class CitizenSearchGeometry(
                 for (y in max(minimumY, feetRow - 1)..floor(max(from.y, to.y) + height - .001).toInt()) {
                     val block = blocks[x, y, z] ?: return false
                     if (y !in minimumY until maximumY || !block.loaded) return false
+                    if (block.hot || block.liquid) hazard = true
                     if (block.liquid) {
                         setSegmentObstacle(obstacleCount++, x.toDouble(), y.toDouble(), z.toDouble(), x + 1.0, y + 1.0, z + 1.0)
                     } else for (index in block.boxes.indices) {
@@ -979,6 +1002,10 @@ private class CitizenSearchGeometry(
             intersects = true
             break
         }
+        // The entire level sweep is known, including the row below the feet. Its expanded
+        // bounds contain every intermediate body. Keep sampling for hot/partly liquid cells,
+        // any possible contact, changes of height and the clipped bottom of the world.
+        if (!intersects && !hazard && feetRow > minimumY && citizenLevelSweepCoversSamples(from, to)) return true
         if (intersects && citizenSlideBody(Vector(from.x, from.y + .001, from.z), Vector(to.x, to.y + .001, to.z),
                 .299, height - .002, .299, segmentObstacles.subList(0, obstacleCount)) != null) return false
         val samples = ceil(sqrt(from.distanceSquared(to)) / .15).toInt().coerceIn(1, 16)

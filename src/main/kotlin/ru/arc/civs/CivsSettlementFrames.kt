@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import java.util.UUID
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -42,12 +43,12 @@ internal class CivRouteTerritory(city: Settlement, previous: CivRouteTerritory?)
         fun covers(x: Int, z: Int): Boolean = bounds.coversColumn(x, z) ||
             field?.coversColumn(x, z) == true && CivsWorksiteLayouts.isField(building, x, z)
 
-        fun blocks(point: CivPosition, allowed: Set<UUID>, mineBottom: Int?, wallCrossing: Boolean): Boolean =
-            building.id !in allowed && covers(point.x, point.z) &&
-                (!public || !civsPublicTransit(building, point.x, point.z)) &&
+        fun blocks(x: Int, y: Int, z: Int, allowed: Set<UUID>, mineBottom: Int?, wallCrossing: Boolean): Boolean =
+            building.id !in allowed && covers(x, z) &&
+                (!public || !civsPublicTransit(building, x, z)) &&
                 !(wallCrossing && building.type == BuildingType.WALL && building.phase == BuildingPhase.ACTIVE &&
-                    point.y.toLong() in bounds.min.y.toLong()..(bounds.max.y.toLong() + 2)) &&
-                (mineBottom == null || point.y >= mineBottom || !CivsMinePlan.belowFoundation(building, point.y, headroom = 1))
+                    y.toLong() in bounds.min.y.toLong()..(bounds.max.y.toLong() + 2)) &&
+                (mineBottom == null || y >= mineBottom || !CivsMinePlan.belowFoundation(building, y, headroom = 1))
     }
 
     private val world = city.worldId
@@ -57,7 +58,7 @@ internal class CivRouteTerritory(city: Settlement, previous: CivRouteTerritory?)
     // Publishing a worker change can detach an equal immutable list. Compare it once for all walkers.
     @Volatile private var equivalentBuildings = buildings
     private val planned = city.constructionFootprints()
-    private val chunks = hashMapOf<Long, MutableList<Plot>>()
+    private val chunks = Long2ObjectOpenHashMap<MutableList<Plot>>()
     private val large = mutableListOf<Plot>()
     val controls = CitizenRouteControls(city)
     private val parks = buildings.mapNotNull { building ->
@@ -89,7 +90,10 @@ internal class CivRouteTerritory(city: Settlement, previous: CivRouteTerritory?)
             if ((maxX.toLong() - minX + 1) * (maxZ.toLong() - minZ + 1) > 64) {
                 large += plot
             } else {
-                for (x in minX..maxX) for (z in minZ..maxZ) chunks.getOrPut(columnKey(x, z), ::mutableListOf) += plot
+                for (x in minX..maxX) for (z in minZ..maxZ) {
+                    val key = civsTerrainKey(x, z)
+                    (chunks[key] ?: arrayListOf<Plot>().also { chunks.put(key, it) }).add(plot)
+                }
             }
         }
     }
@@ -104,13 +108,19 @@ internal class CivRouteTerritory(city: Settlement, previous: CivRouteTerritory?)
     }
 
     fun onPlot(point: CivPosition): Boolean =
-        chunks[columnKey(point.x shr 4, point.z shr 4)]?.any { it.covers(point.x, point.z) } == true ||
+        chunks[civsTerrainKey(point.x shr 4, point.z shr 4)]?.any { it.covers(point.x, point.z) } == true ||
             large.any { it.covers(point.x, point.z) }
 
     fun allows(point: CivPosition, allowed: Set<UUID>, mineBottom: Int?, wallCrossing: Boolean = false): Boolean =
-        kotlin.math.abs(point.x.toLong() - center.x) <= radius && kotlin.math.abs(point.z.toLong() - center.z) <= radius &&
-            chunks[columnKey(point.x shr 4, point.z shr 4)]?.none { it.blocks(point, allowed, mineBottom, wallCrossing) } != false &&
-            large.none { it.blocks(point, allowed, mineBottom, wallCrossing) }
+        allows(point.x, point.y, point.z, allowed, mineBottom, wallCrossing)
+
+    fun allows(x: Int, y: Int, z: Int, allowed: Set<UUID>, mineBottom: Int?, wallCrossing: Boolean = false): Boolean {
+        if (kotlin.math.abs(x.toLong() - center.x) > radius || kotlin.math.abs(z.toLong() - center.z) > radius) return false
+        val local = chunks[civsTerrainKey(x shr 4, z shr 4)]
+        if (local != null) for (i in local.indices) if (local[i].blocks(x, y, z, allowed, mineBottom, wallCrossing)) return false
+        for (i in large.indices) if (large[i].blocks(x, y, z, allowed, mineBottom, wallCrossing)) return false
+        return true
+    }
 
     /** A crossing ends one cell beyond authored public transit, on the same side as the actual destination. */
     fun gateExits(from: CitizenPoint, target: CivPosition, reach: Double): List<GateExit> {
@@ -144,7 +154,6 @@ internal class CivRouteTerritory(city: Settlement, previous: CivRouteTerritory?)
 
     private companion object {
         fun CivBox.coversColumn(x: Int, z: Int): Boolean = x in min.x..max.x && z in min.z..max.z
-        fun columnKey(x: Int, z: Int): Long = (x.toLong() shl 32) or (z.toLong() and 0xffff_ffffL)
     }
 }
 
