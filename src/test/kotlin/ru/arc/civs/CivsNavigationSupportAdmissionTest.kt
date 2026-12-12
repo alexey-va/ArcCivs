@@ -121,6 +121,44 @@ class CivsNavigationSupportAdmissionTest : FunSpec({
         }
     }
 
+    test("shelter walk leaves the low side of a west stair onto diagonal grass with both side cells empty") {
+        supportAdmissionWorld { world ->
+            // Lab (12931, 69, 9354), translated to the fixture. The two edges border air.
+            world.getBlockAt(0, 69, 0).blockData = Bukkit.createBlockData(
+                "minecraft:oak_stairs[facing=west,half=bottom,shape=straight,waterlogged=false]")
+            world.getBlockAt(1, 69, 1).type = Material.GRASS_BLOCK
+            val grass = Location(world, 1.5, 70.0, 1.5)
+            val stair = Location(world, .5, 70.0, .5)
+            val observed = Location(world, .75809397513, 70.0, .75809397513)
+            for ((start, target) in listOf(observed to grass, grass to stair)) {
+                var at = start.clone()
+                val route = CitizenPacketRoute(world, at, target, { it.y == 70 && it.x in 0..1 && it.z in 0..1 },
+                    { _, _ -> true }, { 1.0 })
+                route.prepareSupportAdmission()
+                repeat(100) {
+                    route.move(at, .55) { true }?.let { next ->
+                        supportAdmissionFootContact(world, next) shouldBe true
+                        citizenPacketBodyClear(world, next.point(), false) shouldBe true
+                        (at.distance(next) <= .118251) shouldBe true
+                        at = next
+                    }
+                }
+                withClue("shelter walk from $start stopped at $at") {
+                    route.failure shouldBe null
+                    route.finished shouldBe true
+                    at.distanceSquared(target) shouldBe 0.0
+                }
+            }
+
+            val corner = Location(world, .827, 70.0, .827)
+            supportAdmissionFootContact(world, corner) shouldBe true
+            citizenWalkingSupported(world, corner.point()) shouldBe true
+            world.getBlockAt(1, 69, 1).type = Material.AIR
+            supportAdmissionFootContact(world, corner) shouldBe false
+            citizenWalkingSupported(world, corner.point()) shouldBe false
+        }
+    }
+
     test("ordinary slab stair and full block footholds remain traversable in both directions") {
         supportAdmissionWorld { world ->
             world.getBlockAt(0, 63, 0).blockData = Bukkit.createBlockData(

@@ -130,6 +130,40 @@ class CivsNightRouteResetTest : FunSpec({
         }
     }
 
+    test("an exhausted shelter route publishes its terminal failure once while waiting for the night reset") {
+        residentRuntime { h ->
+            h.beginDistantNightHome()
+            val actor = h.actor()
+            val route = requireNotNull(actor.route)
+            val origin = actor.npc.location.point()
+            repeat(3) { attempt ->
+                route.motion.searching shouldBe true
+                route.replanAttempts shouldBe attempt
+                route.motion.planningFailed("path-changed")
+                h.navigate(0)
+            }
+            val terminal = requireNotNull(route.completion)
+            terminal.cancelReason shouldBe "path-changed"
+            val suppressed = actor.navigationSuppressed
+            val nextReport = actor.navigationReportAfter
+            repeat(205) { h.navigate() } // Cross the diagnostic cooldown while the shelter is still reserved.
+            actor.route shouldBe route
+            (route.completion === terminal) shouldBe true
+            actor.navigationSuppressed shouldBe suppressed
+            actor.navigationReportAfter shouldBe nextReport
+
+            // A recent rescue keeps instant relocation on cooldown, but not the ordinary stance rotation.
+            actor.nextRecoveryAt = 60_000L
+            h.owner.pulse(31_999)
+            actor.route shouldBe route
+            h.owner.pulse(32_000)
+            actor.route shouldBe null
+            actor.npc.location.point() shouldBe origin
+            h.owner.pulse(33_000)
+            (requireNotNull(actor.route) === route) shouldBe false
+        }
+    }
+
     test("a blocked night route is released after thirty seconds then a fresh route physically reaches home") {
         residentRuntime { h ->
             val home = h.beginDistantNightHome()

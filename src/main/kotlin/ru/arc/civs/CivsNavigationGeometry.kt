@@ -190,8 +190,15 @@ internal inline fun citizenWalkingSupported(point: CitizenPoint, supported: (Cit
     // Require the lower tread too: an unsupported gap beside a ledge is not a stair.
     if (!supported(point.copy(y = point.y - .5), false)) return false
     val foot = .298
-    return supported(point.copy(x = point.x - foot), false) || supported(point.copy(x = point.x + foot), false) ||
-        supported(point.copy(z = point.z - foot), false) || supported(point.copy(z = point.z + foot), false)
+    if (supported(point.copy(x = point.x - foot), false) || supported(point.copy(x = point.x + foot), false) ||
+        supported(point.copy(z = point.z - foot), false) || supported(point.copy(z = point.z + foot), false)) return true
+    // At a stair corner the sole can reach the diagonal block while both side cells are air.
+    // Only one corner can cross both cell boundaries, and the low tread is still required.
+    val x = floor(point.x)
+    val z = floor(point.z)
+    val cornerX = point.x + if (point.x - x < .5) -foot else foot
+    val cornerZ = point.z + if (point.z - z < .5) -foot else foot
+    return floor(cornerX) != x && floor(cornerZ) != z && supported(point.copy(x = cornerX, z = cornerZ), false)
 }
 
 internal fun citizenWalkingSupported(world: World, point: CitizenPoint): Boolean =

@@ -277,6 +277,9 @@ internal class CivsCitizenMotion(
             if ((motion.failure != null || route.completion != null || route.timedOut(now)) &&
                 routes.recoverNavigation(actor, route.target, now, timedOnly = true)) continue
             if (motion.failure != null) {
+                // The owner can retain an exhausted route until its next retry window.
+                // Keep timed recovery above, but publish the same terminal failure only once.
+                if (route.replanAttempts >= 2 && route.completion?.cancelReason == motion.failure) continue
                 if (routes.replanNavigation(actor, route, requireNotNull(motion.failure), now)) continue
                 routes.navigationDiagnostic(actor, requireNotNull(motion.failure), route.target, now, terminal = true)
                 route.completion = CitizenNavigationCompletion(motion.failure)
