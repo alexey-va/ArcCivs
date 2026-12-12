@@ -18,6 +18,8 @@ data class CivBlueprint(
     val materials: Map<String, Long> = emptyMap(),
 )
 
+private fun isStructureVoid(state: String) = state == "minecraft:structure_void" || state.startsWith("minecraft:structure_void[")
+
 /** Curated families share one ground pivot, one south-facing front and identical level bounds. */
 internal object CivsBlueprintGeometry {
     data class Entry(val position: ArcSchematicPoint, val facing: Int)
@@ -26,7 +28,7 @@ internal object CivsBlueprintGeometry {
     fun controlMarker(snapshot: ArcSchematicSnapshot): ArcSchematicPoint {
         var marker: ArcSchematicPoint? = null
         snapshot.blocks().forEach { cell ->
-            if (cell.blockData.substringBefore('[') == "minecraft:structure_void") {
+            if (isStructureVoid(cell.blockData)) {
                 if (marker != null) throw CivsRejection("control-marker-ambiguous")
                 marker = cell.position
             }
@@ -578,28 +580,57 @@ class CivsBlueprints(
         internal fun hasAuthoredControl(building: CivBuilding): Boolean = building.control != null && building.control != building.anchor
 
         internal fun verifyCapturedPlan(plan: CivPlacementPlan, snapshot: ArcSchematicSnapshot) {
-            if (hasAuthoredControl(plan.building)) {
-                val marker = CivsBlueprintGeometry.controlMarker(snapshot)
-                if (CivPosition(marker.x + plan.building.anchor.x, marker.y + plan.building.anchor.y,
-                        marker.z + plan.building.anchor.z) != plan.building.control) throw CivsRejection("invalid-plan")
+            val building = plan.building
+            val anchor = building.anchor
+            val authored = hasAuthoredControl(building)
+            val decoration = building.type == BuildingType.DECORATION
+            val min = snapshot.minimum
+            val max = snapshot.maximum
+            fun index(x: Int, y: Int, z: Int): Int {
+                if (x !in min.x..max.x || y !in min.y..max.y || z !in min.z..max.z) return -1
+                return ((y - min.y) * snapshot.sizeX + (x - min.x)) * snapshot.sizeZ + (z - min.z)
             }
-            val cells = worldCells(snapshot, plan.building.anchor).map { cell ->
-                if (plan.building.type == BuildingType.DECORATION && cell.blockData.substringBefore('[') == "minecraft:structure_void")
-                    cell.copy(blockData = "minecraft:air") else cell
-            }.filterNot { it.isBarrier ||
-                CivPosition(it.position.x, it.position.y, it.position.z) == plan.building.control &&
-                it.blockData.substringBefore('[') == "minecraft:structure_void" }
-            val expected = plan.blocks.associateBy { it.position }
-            if (cells.size != plan.blocks.size || expected.size != cells.size || cells.any {
-                expected[CivPosition(it.position.x, it.position.y, it.position.z)]?.after != it.blockData
-            }) throw CivsRejection("invalid-plan")
-            val anchor = plan.building.anchor
+
+            // Core's dense block view decodes a cell on each read. Retain only state references for this check.
+            val cells = snapshot.blocks()
+            val states = arrayOfNulls<String>(cells.size)
+            var marker: CivPosition? = null
+            var invalid = false
+            var count = 0
+            for (cell in cells) {
+                val point = cell.position
+                val isMarker = isStructureVoid(cell.blockData)
+                if (isMarker) {
+                    val at = CivPosition(anchor.x + point.x, anchor.y + point.y, anchor.z + point.z)
+                    if (authored) {
+                        if (marker != null) throw CivsRejection("control-marker-ambiguous")
+                        marker = at
+                    }
+                    if (!decoration && at == building.control) continue
+                }
+                if (cell.isBarrier) continue
+                val slot = index(point.x, point.y, point.z)
+                if (slot !in states.indices || states[slot] != null) invalid = true
+                else states[slot] = if (decoration && isMarker) "minecraft:air" else cell.blockData
+                count++
+            }
+            if (authored && marker == null) throw CivsRejection("control-marker-missing")
+            if (authored && marker != building.control || invalid || count != plan.blocks.size) throw CivsRejection("invalid-plan")
+
+            // The journal can be reordered. Consume each matching position once to reject duplicates.
+            for (block in plan.blocks) {
+                val at = block.position
+                val slot = index(at.x - anchor.x, at.y - anchor.y, at.z - anchor.z)
+                val state = states.getOrNull(slot) ?: throw CivsRejection("invalid-plan")
+                if (state != block.after) throw CivsRejection("invalid-plan")
+                states[slot] = null
+            }
             val actualBounds = CivBox(
-                CivPosition(anchor.x + snapshot.minimum.x, anchor.y + snapshot.minimum.y, anchor.z + snapshot.minimum.z),
-                CivPosition(anchor.x + snapshot.maximum.x, anchor.y + snapshot.maximum.y, anchor.z + snapshot.maximum.z),
+                CivPosition(anchor.x + min.x, anchor.y + min.y, anchor.z + min.z),
+                CivPosition(anchor.x + max.x, anchor.y + max.y, anchor.z + max.z),
             )
-            if (actualBounds != plan.building.bounds) throw CivsRejection("invalid-plan")
-            if (hasAuthoredControl(plan.building) && plan.building.control?.let { actualBounds.contains(it.x, it.y, it.z) } != true)
+            if (actualBounds != building.bounds) throw CivsRejection("invalid-plan")
+            if (authored && building.control?.let { actualBounds.contains(it.x, it.y, it.z) } != true)
                 throw CivsRejection("invalid-plan")
         }
 

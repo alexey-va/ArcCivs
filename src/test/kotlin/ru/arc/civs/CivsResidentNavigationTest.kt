@@ -744,6 +744,9 @@ class CivsResidentNavigationTest : FunSpec({
             terrain.boxes[point] = listOf(BoundingBox(0.0, 0.0, 0.0, 1.0, .5, 1.0))
             citizenCollisionSnapshot(terrain.world, 0, 64, 0).boxes.single().maxY shouldBe 64.5
             terrain.shapeReads shouldBe 1
+            terrain.blockReads = 0
+            citizenPacketSupported(terrain.world, CitizenPoint(.5, 64.5, .5)) shouldBe true
+            terrain.blockReads shouldBe 1
         }
     }
 
@@ -765,7 +768,7 @@ class CivsResidentNavigationTest : FunSpec({
                 terrain.blockReads = 0
                 citizenPacketStepClear(terrain.world, from, to, false) shouldBe true
                 terrain.shapeReads shouldBe unique
-                if (from.y == to.y) terrain.blockReads shouldBe unique
+                terrain.blockReads shouldBe unique
                 terrain.shapeReads = 0
                 citizenPacketStepClear(terrain.world, from, to, false) { x, y, z ->
                     citizenCollisionSnapshot(terrain.world, x, y, z)
@@ -784,6 +787,39 @@ class CivsResidentNavigationTest : FunSpec({
             citizenPacketStepClear(terrain.world, from, to, false) shouldBe false
             terrain.shapeReads shouldBe 0
             terrain.blockReads shouldBe 0
+        }
+    }
+
+    test("native columns check each chunk once and reject an unloaded diagonal before reading its blocks") {
+        MockBukkitTestRuntime.open().use {
+            val terrain = ResidentRouteTerrain()
+            for ((at, chunks) in listOf(-1.1 to 1, -.1 to 4, .8 to 1, 15.8 to 4)) {
+                val point = CitizenPoint(at, 64.0, at)
+                terrain.chunkChecks = 0
+                citizenPacketBodyClear(terrain.world, point, false) shouldBe true
+                terrain.chunkChecks shouldBe chunks
+                terrain.chunkChecks = 0
+                citizenPacketStepClear(terrain.world, point, point.copy(x = at + .1, z = at + .1), false) shouldBe true
+                terrain.chunkChecks shouldBe chunks
+            }
+            every { terrain.world.isChunkLoaded(1, 1) } returns false
+            terrain.blockReads = 0
+            citizenPacketBodyClear(terrain.world, CitizenPoint(15.8, 64.0, 15.8), false) shouldBe false
+            terrain.blockReads shouldBe 9
+        }
+    }
+
+    test("vertical sweeps keep the heat row and headroom inside world bounds") {
+        MockBukkitTestRuntime.open().use {
+            val terrain = ResidentRouteTerrain()
+            val world = terrain.world
+            every { world.minHeight } returns 64
+            val start = CitizenPoint(.5, 64.5, .5)
+            citizenPacketSegmentClear(world, start, start.copy(y = 64.0), false, start, null) shouldBe false
+            citizenPacketSegmentClear(world, start, start.copy(y = 64.002), false, start, null) shouldBe true
+            val high = start.copy(y = 254.0)
+            citizenPacketSegmentClear(world, high, high.copy(y = 254.2), false, high, null) shouldBe true
+            citizenPacketSegmentClear(world, high, high.copy(y = 254.202), false, high, null) shouldBe false
         }
     }
 
@@ -2604,6 +2640,7 @@ private class ResidentRouteTerrain(private val aboveGround: Material = Material.
     val blocks = mutableMapOf<CivPosition, Material>()
     val boxes = mutableMapOf<CivPosition, List<BoundingBox>>()
     var loaded = true
+    var chunkChecks = 0
     var blockReads = 0
     var shapeReads = 0
     val world = mockk<World>()
@@ -2614,7 +2651,7 @@ private class ResidentRouteTerrain(private val aboveGround: Material = Material.
         every { world.uid } returns UUID.randomUUID()
         every { world.minHeight } returns 0
         every { world.maxHeight } returns 256
-        every { world.isChunkLoaded(any<Int>(), any<Int>()) } answers { loaded }
+        every { world.isChunkLoaded(any<Int>(), any<Int>()) } answers { chunkChecks++; loaded }
         every { world.getChunkAt(any<Int>(), any<Int>(), false) } returns chunk
         every { chunk.loadLevel } returns Chunk.LoadLevel.ENTITY_TICKING
         every { world.getBlockAt(any<Int>(), any<Int>(), any<Int>()) } answers {

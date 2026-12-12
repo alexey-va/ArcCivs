@@ -10,6 +10,7 @@ import io.mockk.every
 import io.mockk.mockkConstructor
 import io.mockk.verify
 import ru.arc.paper.testing.MockBukkitTestRuntime
+import ru.arc.persistence.AtomicFileStore
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.Path
@@ -27,6 +28,32 @@ class CivsStoreTest : FreeSpec({
 
     afterEach {
         root.toFile().deleteRecursively()
+    }
+
+    "one atomic city write parses identical bytes once and still validates the disk readback" {
+        var parses = 0
+        val validated = mutableListOf<String>()
+        val file = AtomicFileStore(
+            root, Path.of("readback.json"), 256L, encode = { value: String -> value.toByteArray() },
+            decode = civsWriteDecoder { bytes -> parses++; bytes.decodeToString(throwOnInvalidSequence = true) },
+            validate = { validated += it },
+        )
+        val text = """{"name":"Лесное"}"""
+        file.write(text) shouldBe text
+        parses shouldBe 1
+        validated shouldBe listOf(text, text, text)
+        repeat(2) { file.loadOrNull() shouldBe text }
+        parses shouldBe 3
+    }
+
+    "a different or corrupt committed document never receives the preflight result" {
+        fun decoder() = civsWriteDecoder { bytes -> bytes.decodeToString(throwOnInvalidSequence = true) }
+        val changed = decoder()
+        changed("old".toByteArray()) shouldBe "old"
+        changed("new".toByteArray()) shouldBe "new"
+        val corrupt = decoder()
+        corrupt("ok".toByteArray()) shouldBe "ok"
+        shouldThrow<java.nio.charset.CharacterCodingException> { corrupt(byteArrayOf(0xc3.toByte(), 0x28)) }
     }
 
     "atomically roundtrips validated cities and captured placement plans" {

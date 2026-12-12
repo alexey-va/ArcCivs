@@ -24,10 +24,7 @@ data class CivGateSharedApproach(
             sourceCapture.id == CivsWarehouseRefit.retainedPlanId(source) &&
             donorCapture.id == CivsWarehouseRefit.retainedPlanId(donor))
         for (route in listOf(before, after, donorRoute, donorTravel)) {
-            require(route.size in 4..CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH &&
-                route.all { city.contains(it.x, it.z) && it.y in -4093..4094 } &&
-                route.distinctBy { it.x to it.z }.size == route.size && route.zipWithNext().all { (a, b) ->
-                    abs(a.x.toLong() - b.x) + abs(a.z.toLong() - b.z) == 1L && abs(a.y.toLong() - b.y) <= 1L })
+            validateRoadWalk(city, route, minimum = 4)
         }
         require(before.last() == source.entrance && donorRoute.last() == donor.entrance &&
             donorTravel.first() == donorRoute.first() && donorTravel.last() == donorRoute.last())
@@ -39,12 +36,8 @@ data class CivGateSharedApproach(
             for (branches in listOf(witness.branches, witness.crossings.orEmpty())) {
                 require(branches.size <= CivsRules.MAX_SITES && branches.distinctBy { it.owner }.size == branches.size)
                 for (branch in branches) {
-                    require(CivPerimeterCapture(branch.plan, branch.routeSha256).valid() &&
-                        branch.prefix.size in 2..CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH &&
-                        branch.prefix.all { city.contains(it.x, it.z) && it.y in -4093..4094 } &&
-                        branch.prefix.distinctBy { it.x to it.z }.size == branch.prefix.size &&
-                        branch.prefix.zipWithNext().all { (a, b) -> abs(a.x.toLong() - b.x) + abs(a.z.toLong() - b.z) == 1L &&
-                            abs(a.y.toLong() - b.y) <= 1L })
+                    require(CivPerimeterCapture(branch.plan, branch.routeSha256).valid())
+                    validateRoadWalk(city, branch.prefix, minimum = 2)
                 }
             }
         }

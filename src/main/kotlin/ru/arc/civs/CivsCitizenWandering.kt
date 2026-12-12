@@ -16,6 +16,12 @@ internal class CitizenWander(workerId: UUID) {
     private val recentStarts = ArrayDeque<CitizenPoint>()
     // Only the current directed exit borrows the outing’s floor and plot permissions.
     var exitWalk: CitizenWanderWalk? = null
+    // When bodies are solid, a parked resident may be blocking a real journey.
+    private var clearPassageUntil = 0L
+    fun makeWay(tick: Long) { clearPassageUntil = tick + 80L }
+    fun needed(actor: CitizenActor, viewers: List<CitizenViewer>, tick: Long): Boolean =
+        tick < clearPassageUntil || citizenHasViewer(actor, viewers)
+
     private var nextAt: Long? = null
     fun ready(now: Long, returning: Boolean = false, spreadStarts: Boolean = false): Boolean {
         if (nextAt == null) schedule(now, if (returning) 0L else 100L + random.nextInt(if (spreadStarts) 2_401 else 301))

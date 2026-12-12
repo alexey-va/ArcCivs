@@ -163,6 +163,10 @@ internal class CivsCitizenCollisions(
     private fun markBodyContact(actor: CitizenActor, blocked: Boolean = true) {
         actor.bodyContact = CitizenBodyContact(actor.plan.token, actor.npc.location.point())
         actor.route?.let { route ->
+            if (blocked && route.wanderWalk == null) {
+                val other = actor.collisionResident?.let(runtime.actors::get)
+                if (other != null && other.route == null) other.wander.makeWay(runtime.navigationTick)
+            }
             if (blocked && route.bodyBlockedSince == null) route.bodyBlockedSince = runtime.navigationTick
             route.bodyContactTick = runtime.navigationTick
         }

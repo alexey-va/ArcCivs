@@ -1,16 +1,42 @@
 package ru.arc.civs
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import java.util.UUID
 import kotlin.math.abs
 import org.bukkit.Bukkit
 import org.bukkit.block.data.BlockData
 import org.bukkit.block.data.type.Stairs
 
+/** Validate one stored walk without building a list of boxed columns or adjacent pairs. */
+internal fun validateRoadWalk(city: Settlement, route: List<CivPosition>, minimum: Int) {
+    require(route.size in minimum..CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH)
+    val columns = LongOpenHashSet(route.size)
+    var previous: CivPosition? = null
+    for (point in route) {
+        require(city.contains(point.x, point.z) && point.y in -4_093..4_094 &&
+            columns.add(civsTerrainKey(point.x, point.z)))
+        previous?.let { prior ->
+            require(abs(prior.x.toLong() - point.x) + abs(prior.z.toLong() - point.z) == 1L &&
+                abs(prior.y.toLong() - point.y) <= 1L)
+        }
+        previous = point
+    }
+}
+
 /** Bounded local cuts, each checked against the immutable accepted route. */
 data class CivRoadRouteOverride(val originalRoute: List<CivPosition>, val route: List<CivPosition>,
     val gateDetours: List<CivGateRouteDetour>? = null) {
-    internal fun detached() = copy(originalRoute = originalRoute.toList(), route = route.toList(),
-        gateDetours = gateDetours?.map { it.detached() })
+    // A plain grade depends only on the two walks, the town boundary and the entrance.
+    // The points are immutable. Never trust a caller's mutable list or persist a validation result.
+    private class CheckedGrade(val center: CivPosition, val radius: Int, val walks: CivRoadRouteOverride)
+    @Transient @Volatile private var checkedGrade: CheckedGrade? = null
+
+    internal fun detached(): CivRoadRouteOverride {
+        checkedGrade?.let { if (it.walks == this) return it.walks }
+        return copy(originalRoute = java.util.List.copyOf(originalRoute), route = java.util.List.copyOf(route),
+            gateDetours = gateDetours?.map { it.detached() })
+    }
+
     internal fun changed(): List<Int> {
         // Gate detours are not road-grade repairs. Their validated tail follows every old vertical cut,
         // so the existing upkeep owner keeps those cuts and their indices unchanged.
@@ -52,23 +78,35 @@ data class CivRoadRouteOverride(val originalRoute: List<CivPosition>, val route:
     internal fun validated(city: Settlement, source: CivBuilding) {
         // Gates and walls can share an accepted approach; authored ROAD transit keeps its own grade.
         require(source.type != BuildingType.ROAD)
-        for (points in listOf(originalRoute, route)) {
-            require(points.size in 4..CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH && points.last() == source.entrance)
-            require(points.all { city.contains(it.x, it.z) && it.y in -4_093..4_094 } &&
-                points.map { civsTerrainKey(it.x, it.z) }.distinct().size == points.size)
-            require(points.zipWithNext().all { (a, b) -> abs(a.x.toLong() - b.x) + abs(a.z.toLong() - b.z) == 1L &&
-                abs(a.y.toLong() - b.y) <= 1L })
-        }
+        require(originalRoute.size in 4..CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH &&
+            route.size in 4..CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH)
+        require(originalRoute.last() == source.entrance && route.last() == source.entrance)
         if (gateDetours != null) {
+            // Detours also depend on current gates and shared owners. Always check them against this city.
+            validateRoadWalk(city, originalRoute, minimum = 4)
+            validateRoadWalk(city, route, minimum = 4)
             require(route.first() == originalRoute.first())
             val base = CivsGateRoutes.base(city, source, this)
             if (base != originalRoute) CivRoadRouteOverride(originalRoute, base).validated(city, source)
             return
         }
+        val known = checkedGrade
+        if (known != null && known.center == city.center && known.radius == city.radius && known.walks == this) return
+        val frozen = detached()
+        frozen.validateGrade(city)
+        val checked = CheckedGrade(city.center, city.radius, frozen)
+        frozen.checkedGrade = checked
+        checkedGrade = checked
+    }
+
+    private fun validateGrade(city: Settlement) {
+        validateRoadWalk(city, originalRoute, minimum = 4)
+        validateRoadWalk(city, route, minimum = 4)
         require(route.size == originalRoute.size && route.first() == originalRoute.first() &&
-            route.zip(originalRoute).all { (a, b) -> a.x == b.x && a.z == b.z })
-        require(changed().isNotEmpty())
-        runs().forEach { run ->
+            route.indices.all { route[it].x == originalRoute[it].x && route[it].z == originalRoute[it].z })
+        val cuts = runs()
+        require(cuts.isNotEmpty())
+        for (run in cuts) {
             require(run.first > 0 && run.last < route.lastIndex)
             val at = run.first
             val turn = run.count() <= 2 && run.all { route[it].y == originalRoute[it].y - 1 } &&
@@ -101,11 +139,8 @@ data class CivRoadJunction(val repairOwner: UUID, val repair: CivRoadRouteOverri
         owners.forEach { owner ->
             val building = owner.source
             require(city.building(building.id) == building && building.phase == BuildingPhase.ACTIVE && !building.type.isInfrastructure)
-            require(owner.route.size in 4..CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH && owner.route.last() == building.entrance)
-            require(owner.route.all { city.contains(it.x, it.z) && it.y in -4_093..4_094 } &&
-                owner.route.map { civsTerrainKey(it.x, it.z) }.distinct().size == owner.route.size)
-            require(owner.route.zipWithNext().all { (a, b) -> abs(a.x.toLong() - b.x) + abs(a.z.toLong() - b.z) == 1L &&
-                abs(a.y.toLong() - b.y) <= 1L })
+            validateRoadWalk(city, owner.route, minimum = 4)
+            require(owner.route.last() == building.entrance)
             city.roadRouteOverrides?.get(building.id.toString())?.let { current ->
                 require(current.route == owner.route || building.id == repairOwner && current == repair)
             }
@@ -266,13 +301,9 @@ data class CivRoadUpkeep(
                         CivsRoadMaintenance.landing(after) &&
                             after == CivsSettlementLayout.pathPavement(floor, profile, city.style, atTurn = true)))
         } else {
-            require(!source.type.isInfrastructure && route.size in 1..CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH &&
-                route.last() == source.entrance)
-            require(route.all { city.contains(it.x, it.z) && it.y in -4_093..4_094 } &&
-                route.map { civsTerrainKey(it.x, it.z) }.distinct().size == route.size)
-            require(route.zipWithNext().all { (a, b) ->
-                abs(a.x.toLong() - b.x) + abs(a.z.toLong() - b.z) == 1L && abs(a.y.toLong() - b.y) <= 1L
-            })
+            require(!source.type.isInfrastructure)
+            validateRoadWalk(city, route, minimum = 1)
+            require(route.last() == source.entrance)
             // A new signature licenses only its paired floor and finish. Other receipts retain the original proof below.
             if (forecourt || preferred || terraceBank) return
             require(CivsAutonomousTerraform.roadProfileContains(route, floor) ||

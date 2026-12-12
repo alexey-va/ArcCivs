@@ -210,6 +210,12 @@ internal data class CitizenSpawnSearch(val point: CivPosition?, val at: Long, va
 
 internal fun citizenHasViewer(worldId: UUID, point: CitizenPoint, viewers: List<CitizenViewer>, range: Int): Boolean =
     viewers.any { it.worldId == worldId && it.point.distanceSquared(point) <= range.toDouble() * range }
+
+/** A background ticket keeps the simulation running but cannot see a packet NPC. */
+internal fun citizenHasViewer(actor: CitizenActor, viewers: List<CitizenViewer>): Boolean =
+    viewers.isNotEmpty() && actor.npc.isValid &&
+        citizenHasViewer(actor.worldId, actor.npc.location.point(), viewers, actor.npc.viewRange.toInt())
+
 internal fun citizenSpawnBudget(active: Int, maximum: Int): Int =
     (maximum.coerceIn(0, CivsSettings.MAXIMUM_NPCS) - active).coerceIn(0, 2)
 

@@ -38,6 +38,25 @@ internal class CivsCheckpointFailure(val failures: Map<UUID, Throwable>) :
 internal enum class CivsCheckpointReason { EXPLICIT_SAVE, PERIODIC, BEFORE_NATIVE, RELOAD, DRAIN }
 internal data class CivsCheckpointStats(val dirtyCities: Int, val fullCityWrites: Map<CivsCheckpointReason, Long>)
 
+/**
+ * One AtomicFileStore.write parses before the rename and then reads the committed file.
+ * Reuse the private parse only for a byte-for-byte identical readback in that same write.
+ * Both validations, the disk read and the normal decoder on any difference remain in place.
+ */
+internal fun <T : Any> civsWriteDecoder(parse: (ByteArray) -> T): (ByteArray) -> T {
+    var preflight = true
+    var prepared: Pair<ByteArray, T>? = null
+    return { bytes ->
+        val first = prepared
+        prepared = null
+        if (preflight) {
+            preflight = false
+            parse(bytes).also { prepared = bytes to it }
+        } else if (first != null && bytes.contentEquals(first.first)) first.second
+        else parse(bytes)
+    }
+}
+
 /** Owned RAM state with bounded durable checkpoints. Explicit load rescans disk; IO stays on storage/SQL workers. */
 class CivsStore(
     root: Path,
@@ -391,7 +410,8 @@ class CivsStore(
     private fun writeCity(root: Path, snapshot: Settlement, reason: CivsCheckpointReason = CivsCheckpointReason.EXPLICIT_SAVE): Settlement {
         val saved = try {
             consumedItems.flush(root)
-            requireNotNull(cityStore(root, snapshot.id).write(CityDocument(SCHEMA_VERSION, snapshot)).city).also {
+            val file = cityStore(root, snapshot.id, civsWriteDecoder(::decodeCity))
+            requireNotNull(file.write(CityDocument(SCHEMA_VERSION, snapshot)).city).also {
                 // Persist the cities/settlements directory creation edges before retiring any item receipt.
                 forceDirectories(root, "cities")
             }
@@ -1091,12 +1111,14 @@ class CivsStore(
         } },
     )
 
-    private fun cityStore(trustedRoot: Path, id: UUID) = AtomicFileStore(
+    private fun decodeCity(bytes: ByteArray) = decodeJson(bytes, CityDocument::class.java)
+
+    private fun cityStore(trustedRoot: Path, id: UUID, decode: (ByteArray) -> CityDocument = ::decodeCity) = AtomicFileStore(
         root = trustedRoot,
         relativePath = Path.of("cities", "$id.json"),
         maxBytes = MAX_CITY_DOCUMENT_BYTES,
         encode = { gson.toJson(it).toByteArray(StandardCharsets.UTF_8) },
-        decode = { decodeJson(it, CityDocument::class.java) },
+        decode = decode,
         validate = { record ->
             require(record.schemaVersion == SCHEMA_VERSION) { "Unsupported city schema version: ${record.schemaVersion}" }
             val city = requireNotNull(record.city) { "City record is missing its city" }

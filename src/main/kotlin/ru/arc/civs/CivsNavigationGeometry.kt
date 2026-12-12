@@ -141,6 +141,19 @@ private fun citizenCollisionSnapshot(world: World, x: Int, y: Int, z: Int, feet:
         type == Material.CAMPFIRE || type == Material.SOUL_CAMPFIRE)
 }
 
+/** Visit each chunk at its first column. An external callback may change the world between columns. */
+private inline fun citizenColumnsClear(world: World, minX: Double, maxX: Double, minZ: Double, maxZ: Double,
+                                       dynamic: Boolean = false, check: (Int, Int) -> Unit): Boolean {
+    val firstX = floor(minX).toInt()
+    val firstZ = floor(minZ).toInt()
+    for (x in firstX..floor(maxX).toInt()) for (z in firstZ..floor(maxZ).toInt()) {
+        val firstInChunk = (x == firstX || x and 15 == 0) && (z == firstZ || z and 15 == 0)
+        if ((dynamic || firstInChunk) && !citizenChunkReady(world, x shr 4, z shr 4)) return false
+        check(x, z)
+    }
+    return true
+}
+
 /** Collision shapes are local to their block; check both body width and headroom. */
 internal fun citizenPacketBodyClear(world: World, point: CitizenPoint, allowDoors: Boolean,
                                     allowLiquids: Boolean = false, allowBelowWorld: Boolean = false,
@@ -153,12 +166,13 @@ internal fun citizenPacketBodyClear(world: World, point: CitizenPoint, allowDoor
                                     collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)? = null): Boolean {
     val body = BoundingBox(point.x - .299, point.y + .001, point.z - .299, point.x + .299, point.y + height - .001, point.z + .299)
     val feetRow = floor(body.minY).toInt()
-    if (feetRow < world.minHeight && !allowBelowWorld) return false
-    for (x in floor(body.minX).toInt()..floor(body.maxX).toInt()) for (z in floor(body.minZ).toInt()..floor(body.maxZ).toInt()) {
-        if (!citizenChunkReady(world, x shr 4, z shr 4)) return false
+    val minimumY = world.minHeight
+    if (feetRow < minimumY && !allowBelowWorld) return false
+    val maximumY = world.maxHeight
+    return citizenColumnsClear(world, body.minX, body.maxX, body.minZ, body.maxZ, dynamic = collision != null) { x, z ->
         // Fence/gate shapes extend half a block above their own native cell.
-        for (y in max(world.minHeight, feetRow - 1)..floor(body.maxY).toInt()) {
-            if (y >= world.maxHeight) return false
+        for (y in max(minimumY, feetRow - 1)..floor(body.maxY).toInt()) {
+            if (y >= maximumY) return false
             val state = collision?.invoke(x, y, z) ?: citizenCollisionSnapshot(world, x, y, z, point.y)
             if (state.liquid && !allowLiquids &&
                 body.overlaps(BoundingBox(x.toDouble(), y.toDouble(), z.toDouble(), x + 1.0, y + 1.0, z + 1.0))) return false
@@ -166,7 +180,6 @@ internal fun citizenPacketBodyClear(world: World, point: CitizenPoint, allowDoor
             for (index in state.boxes.indices) if (body.overlaps(state.boxes[index])) return false
         }
     }
-    return true
 }
 
 internal fun citizenPacketSupported(world: World, point: CitizenPoint, allowClimbable: Boolean = true): Boolean {
@@ -174,10 +187,12 @@ internal fun citizenPacketSupported(world: World, point: CitizenPoint, allowClim
     val z = floor(point.z).toInt()
     val y = floor(point.y + .001).toInt()
     if (!citizenChunkReady(world, x shr 4, z shr 4) || y <= world.minHeight || y >= world.maxHeight) return false
-    if (allowClimbable && Tag.CLIMBABLE.isTagged(world.getBlockAt(x, y, z).type)) return true
     val by = citizenSupportY(point.y)
+    if (allowClimbable && by != y && Tag.CLIMBABLE.isTagged(world.getBlockAt(x, y, z).type)) return true
     val block = world.getBlockAt(x, by, z)
-    citizenFixedTerrain(block.type)?.let { fixed ->
+    val type = block.type
+    if (allowClimbable && by == y && Tag.CLIMBABLE.isTagged(type)) return true
+    citizenFixedTerrain(type)?.let { fixed ->
         return fixed.shape.boxes.any { abs(by + it.maxY - point.y) <= .13 }
     }
     if (block.isLiquid || citizenRouteOpenable(block.blockData) != null) return false
@@ -268,16 +283,16 @@ internal fun citizenPacketCampfireClear(world: World, point: CitizenPoint, from:
         at.x + halfWidth, at.y + height - .001, at.z + halfWidth)
     val body = bodyAt(point)
     val occupied = from?.let(::bodyAt)
-    for (x in floor(body.minX).toInt()..floor(body.maxX).toInt()) for (z in floor(body.minZ).toInt()..floor(body.maxZ).toInt()) {
-        if (!citizenChunkReady(world, x shr 4, z shr 4)) return false
+    val minimumY = world.minHeight
+    val maximumY = world.maxHeight
+    return citizenColumnsClear(world, body.minX, body.maxX, body.minZ, body.maxZ) { x, z ->
         for (y in floor(body.minY).toInt()..floor(body.maxY).toInt()) {
-            if (y !in world.minHeight until world.maxHeight) return false
+            if (y !in minimumY until maximumY) return false
             if (citizenCampfireLit(world.getBlockAt(x, y, z)) &&
                 // An already exposed resident may leave its occupied fire cell, never enter a new one.
                 occupied?.overlaps(BoundingBox(x.toDouble(), y.toDouble(), z.toDouble(), x + 1.0, y + 1.0, z + 1.0)) != true) return false
         }
     }
-    return true
 }
 
 /**
@@ -304,14 +319,17 @@ internal fun citizenPacketStepClear(world: World, from: CitizenPoint, to: Citize
     val high = max(from.y, to.y)
     val aboveFrom = CitizenPoint(from.x, high, from.z)
     val aboveTo = CitizenPoint(to.x, high, to.z)
-    return citizenPacketSegmentClear(world, from, aboveFrom, allowDoors, from, captured) &&
-        citizenPacketSegmentClear(world, aboveFrom, aboveTo, allowDoors, from, captured) &&
-        citizenPacketSegmentClear(world, aboveTo, to, allowDoors, from, captured)
+    fun clear(a: CitizenPoint, b: CitizenPoint) =
+        citizenSegmentClear(world, a, b, allowDoors, from, 1.8, captured, native = collision == null)
+    return clear(from, aboveFrom) && clear(aboveFrom, aboveTo) && clear(aboveTo, to)
 }
 
 /** Interpolation is monotone. Check its rounded endpoint too, so no sample can reach an unvisited column. */
+private fun citizenSweepCoversColumns(from: CitizenPoint, to: CitizenPoint): Boolean =
+    from.x + (to.x - from.x) == to.x && from.z + (to.z - from.z) == to.z
+
 internal fun citizenLevelSweepCoversSamples(from: CitizenPoint, to: CitizenPoint): Boolean =
-    from.y == to.y && from.x + (to.x - from.x) == to.x && from.z + (to.z - from.z) == to.z
+    from.y == to.y && citizenSweepCoversColumns(from, to)
 
 /** One synchronous native check; never retained across a door/action callback or movement frame. */
 private fun citizenMovementCollision(world: World, from: CitizenPoint, to: CitizenPoint, bodyHeight: Double = 1.8):
@@ -349,33 +367,43 @@ internal fun citizenPacketSegmentClear(world: World, from: CitizenPoint, to: Cit
     citizenPacketSegmentClear(world, from, to, allowDoors, occupied, 1.8, collision)
 
 internal fun citizenPacketSegmentClear(world: World, from: CitizenPoint, to: CitizenPoint, allowDoors: Boolean,
-                                      occupied: CitizenPoint, height: Double, collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)?): Boolean {
+                                      occupied: CitizenPoint, height: Double, collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)?): Boolean =
+    citizenSegmentClear(world, from, to, allowDoors, occupied, height, collision, native = collision == null)
+
+private fun citizenSegmentClear(world: World, from: CitizenPoint, to: CitizenPoint, allowDoors: Boolean,
+                                occupied: CitizenPoint, height: Double, collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)?,
+                                native: Boolean): Boolean {
     // Both ends of a short rounded corner can be clear while its middle clips a
     // thin door panel. Sweep the same body used below through native block boxes.
     val obstacles = mutableListOf<BoundingBox>()
-    val feetRow = floor(min(from.y, to.y) + .001).toInt()
-    if (feetRow < world.minHeight) return false
+    val feet = min(from.y, to.y)
+    val feetRow = floor(feet + .001).toInt()
+    val minimumY = world.minHeight
+    if (feetRow < minimumY) return false
+    val maximumY = world.maxHeight
     val captured = collision ?: citizenMovementCollision(world, from, to, height)
-    // Only a bounded, native, level sweep can prove a clear step in one pass. Caller-supplied
-    // shapes can change between samples. A campfire can be hot even below the collision body.
-    val level = collision == null && captured != null && feetRow > world.minHeight && citizenLevelSweepCoversSamples(from, to)
+    // The full sweep includes the row below the feet, so it covers the heat check too.
+    // Caller-supplied shapes can change between samples or hide a real campfire.
+    val covered = native && captured != null && feetRow > minimumY &&
+        from.y + (to.y - from.y) == to.y && citizenSweepCoversColumns(from, to)
     var campfire = false
-    for (x in floor(min(from.x, to.x) - .299).toInt()..floor(max(from.x, to.x) + .299).toInt())
-        for (z in floor(min(from.z, to.z) - .299).toInt()..floor(max(from.z, to.z) + .299).toInt()) {
-            if (!citizenChunkReady(world, x shr 4, z shr 4)) return false
-            for (y in max(world.minHeight, feetRow - 1)..floor(max(from.y, to.y) + height - .001).toInt()) {
-                if (y !in world.minHeight until world.maxHeight) return false
-                val state = captured?.invoke(x, y, z) ?: citizenCollisionSnapshot(world, x, y, z)
-                if (state.campfire) campfire = true
-                if (state.liquid) obstacles += BoundingBox(x.toDouble(), y.toDouble(), z.toDouble(), x + 1.0, y + 1.0, z + 1.0)
-                else if (!allowDoors || !state.door) for (index in state.boxes.indices) {
-                    val box = state.boxes[index]
-                    // The swept body starts .001 above the feet, including on lowered paths.
-                    if (!level || box.maxY > from.y) obstacles += box
-                }
+    val ready = citizenColumnsClear(world, min(from.x, to.x) - .299, max(from.x, to.x) + .299,
+        min(from.z, to.z) - .299, max(from.z, to.z) + .299, dynamic = !native) { x, z ->
+        for (y in max(minimumY, feetRow - 1)..floor(max(from.y, to.y) + height - .001).toInt()) {
+            if (y !in minimumY until maximumY) return false
+            val state = captured?.invoke(x, y, z) ?: citizenCollisionSnapshot(world, x, y, z)
+            if (state.campfire) campfire = true
+            if (state.liquid) obstacles += BoundingBox(x.toDouble(), y.toDouble(), z.toDouble(), x + 1.0, y + 1.0, z + 1.0)
+            else if (!allowDoors || !state.door) for (index in state.boxes.indices) {
+                val box = state.boxes[index]
+                // The swept body starts .001 above the feet, including on lowered paths.
+                if (!covered || box.maxY > feet) obstacles += box
             }
         }
-    if (level && !campfire && obstacles.isEmpty()) return true
+    }
+    if (!ready) return false
+    val checkHeat = !covered || campfire
+    if (!checkHeat && obstacles.isEmpty()) return true
     if (citizenSlideBody(org.bukkit.util.Vector(from.x, from.y + .001, from.z),
             org.bukkit.util.Vector(to.x, to.y + .001, to.z), .299, height - .002, .299, obstacles) != null) return false
     val distance = sqrt(from.distanceSquared(to))
@@ -385,8 +413,8 @@ internal fun citizenPacketSegmentClear(world: World, from: CitizenPoint, to: Cit
         val point = CitizenPoint(from.x + (to.x - from.x) * t,
             from.y + (to.y - from.y) * t,
             from.z + (to.z - from.z) * t)
-        if (!citizenPacketBodyClear(world, point, allowDoors, height = height, collision = captured) ||
-            !citizenPacketCampfireClear(world, point, occupied, height = height)) return false
+        if (!citizenPacketBodyClear(world, point, allowDoors, height = height, collision = captured)) return false
+        if (checkHeat && !citizenPacketCampfireClear(world, point, occupied, height = height)) return false
     }
     return true
 }

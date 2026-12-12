@@ -4,9 +4,14 @@ import org.bukkit.plugin.Plugin
 import java.util.UUID
 import kotlin.math.floor
 
-internal fun citizenViewers(plugin: Plugin, excluding: UUID? = null): List<CitizenViewer> = plugin.server.onlinePlayers.asSequence()
-    .filter { it.isOnline && it.uniqueId != excluding && !it.hasMetadata("NPC") }
-    .map { CitizenViewer(it.world.uid, it.location.point()) }.toList()
+internal fun citizenViewers(plugin: Plugin, excluding: UUID? = null): List<CitizenViewer> {
+    val players = plugin.server.onlinePlayers
+    if (players.isEmpty()) return emptyList()
+    return players.mapNotNull {
+        if (it.isOnline && it.uniqueId != excluding && !it.hasMetadata("NPC")) CitizenViewer(it.world.uid, it.location.point())
+        else null
+    }
+}
 
 /** Resident viewer eligibility and retirement when an audience leaves. */
 internal class CivsCitizenAudience(

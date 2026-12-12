@@ -5600,11 +5600,14 @@ internal class ResidentRuntime(val paper: MockBukkitTestRuntime, private val use
             val profile = secondArg<PacketNpcProfile>()
             var valid = true
             var npcScale = 1.0
+            var npcViewRange = 0.0
             var npcPose = PacketNpcPose.STANDING
             var seated = false
             mockk<PacketPlayerNpc>(relaxed = true) {
                 every { uniqueId } returns profile.uuid
                 every { isValid } answers { valid }
+                every { viewRange } answers { npcViewRange }
+                every { viewRange = any() } answers { npcViewRange = firstArg() }
                 every { isSeated } answers { seated }
                 every { location } answers { position.clone().also { it.yaw = npcBodyYaw; it.pitch = npcPitch } }
                 every { bodyYaw } answers { npcBodyYaw }

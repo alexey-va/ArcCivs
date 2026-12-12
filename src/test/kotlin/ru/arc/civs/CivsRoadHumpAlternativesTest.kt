@@ -15,6 +15,57 @@ import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.util.UUID
 
 class CivsRoadHumpAlternativesTest : FunSpec({
+    test("stored walks keep their length, height, unique column, boundary and step checks") {
+        val city = foresterHumpTown().first.copy(center = CivPosition(0, 64, 0), radius = 128)
+        val line = List(257) { CivPosition(it - 128, 64, 0) }
+        fun check(points: List<CivPosition>, minimum: Int = 1) = validateRoadWalk(city, points, minimum)
+        fun reject(vararg points: CivPosition) = shouldThrow<IllegalArgumentException> { check(points.toList()) }
+        for (min in listOf(1, 2, 4)) {
+            check(line.take(min), min)
+            shouldThrow<IllegalArgumentException> { check(line.take(min - 1), min) }
+        }
+        check(line.take(256))
+        shouldThrow<IllegalArgumentException> { check(line) }
+        val origin = city.center
+        check(listOf(origin.copy(y = -4093)))
+        check(listOf(origin.copy(y = 4094)))
+        reject(origin.copy(y = -4094))
+        reject(origin.copy(y = 4095))
+        reject(origin.copy(z = 129))
+        reject(origin.copy(x = Int.MIN_VALUE))
+        reject(origin, origin.copy(x = 1, z = 1))
+        reject(origin, origin.copy(x = 1, y = 66))
+        reject(origin, origin.copy(x = 1), origin.copy(x = 1, z = 1), origin.copy(z = 1), origin.copy(y = 65))
+    }
+
+    test("a verified slope can be reused only with identical walks, boundary and entrance") {
+        val (city, plans) = foresterHumpTown()
+        val target = CivsRoadMaintenance.prepare(city, plans).targets.single { it.floor == SECOND_HUMP && it.routeOverride != null }
+        val grade = requireNotNull(target.routeOverride)
+        val original = grade.originalRoute.toMutableList()
+        val after = grade.route.toMutableList()
+        val live = grade.copy(originalRoute = original, route = after)
+        val json = Gson()
+        val wire = json.toJson(live)
+        live.validated(city, target.source)
+        val saved = live.detached()
+        (saved === live.detached()) shouldBe true
+        saved.validated(city, target.source)
+        json.toJson(saved) shouldBe wire
+        json.fromJson(wire, CivRoadRouteOverride::class.java).validated(city, target.source)
+        shouldThrow<IllegalArgumentException> { saved.validated(city.copy(radius = 1), target.source) }
+        shouldThrow<IllegalArgumentException> { saved.validated(city.copy(center = CivPosition(0, 64, 0)), target.source) }
+        shouldThrow<IllegalArgumentException> { saved.validated(city, target.source.copy(type = BuildingType.ROAD)) }
+        shouldThrow<IllegalArgumentException> { saved.validated(city, target.source.copy(entrance = original.first())) }
+        after[5] = after[4]
+        shouldThrow<IllegalArgumentException> { live.validated(city, target.source) }
+        after[5] = saved.route[5]
+        original[3] = original[2]
+        shouldThrow<IllegalArgumentException> { live.validated(city, target.source) }
+        saved.validated(city, target.source)
+        saved shouldBe grade
+    }
+
     test("simple repairs skip the old profile while a covered stair still needs exact pavement ownership") {
         val (city, plans) = foresterHumpTown()
         val target = CivsRoadMaintenance.prepare(city, plans).targets.single {

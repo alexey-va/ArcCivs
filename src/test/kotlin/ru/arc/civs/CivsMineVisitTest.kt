@@ -489,6 +489,7 @@ class CivsMineVisitTest : FunSpec({
             val waiting = h.addMiner(mine, h.standing.copy(x = h.standing.x + 12).location(h.world))
             // Exercise a spread start later than two seconds.
             waiting.actor.wander = CitizenWander(UUID(0, 1))
+            h.viewers = listOf(CitizenViewer(h.world.uid, h.standing.point()))
             val before = h.city
             val (work, routes) = h.nativeWorkOwner()
             for (tick in 1..60) {
@@ -1354,6 +1355,7 @@ private class MineVisitFixture(paper: MockBukkitTestRuntime, maximumAttempts: In
             val npc = mockk<PacketPlayerNpc>(relaxed = true) {
                 every { location } answers { miner.at.clone() }
                 every { world } returns this@MineVisitFixture.world
+                every { viewRange } returns 96.0
                 every { isValid } returns true
                 every { eyeHeight } returns 1.62
             }
@@ -1364,6 +1366,8 @@ private class MineVisitFixture(paper: MockBukkitTestRuntime, maximumAttempts: In
         }
     }
 
+    var viewers: List<CitizenViewer> = emptyList()
+
     fun workOwner(routes: CivsCitizenRoutes = this.routes): CivsCitizenWork {
         val logistics = mockk<CivsCitizenLogistics>(relaxed = true)
         val life = mockk<CivsCitizenLife>(relaxed = true)
@@ -1372,6 +1376,7 @@ private class MineVisitFixture(paper: MockBukkitTestRuntime, maximumAttempts: In
         }
         val leisure = CivsCitizenLeisure(runtime, { mockk(relaxed = true) }, { routes }, { logistics }, { life },
             mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
+        leisure.viewers = viewers
         return CivsCitizenWork(runtime, { routes }, { mockk(relaxed = true) }, { couriers }, { leisure },
             { logistics }, { mockk(relaxed = true) }, { mockk(relaxed = true) }, { life }, mockk(relaxed = true),
             CivsPaths(), { _, _ -> null }, { _, _ -> true }, { _, _ -> true }, { _, _ -> null }, { _, _ -> }, { _, _ -> })

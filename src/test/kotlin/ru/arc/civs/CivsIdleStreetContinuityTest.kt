@@ -122,6 +122,7 @@ class CivsIdleStreetContinuityTest : FunSpec({
                 for (x in 12928..12929) for (z in 9335..9348) h.world.getBlockAt(x, 67, z).type = Material.DIRT_PATH
                 val actor = h.actor()
                 val start = Location(h.world, 12929.5, 67.9375, 9343.36181640625, -180f, 0f)
+                h.paper.server.onlinePlayers.single().teleport(start.clone().add(8.0, 0.0, 0.0))
                 actor.npc.teleport(start)
                 h.owner.pulse(2_000)
                 h.navigationNow = 5_000
@@ -173,6 +174,7 @@ class CivsIdleStreetContinuityTest : FunSpec({
             h.owner.productionOrder = { _, _ -> null }
             for (cx in 806..812) for (cz in 581..586) h.world.loadChunk(cx, cz)
             val start = Location(h.world, 12910.5, 67.9375, 9359.5, 180f, 0f)
+            h.paper.server.onlinePlayers.single().teleport(start.clone().add(8.0, 0.0, 0.0))
             // Saved public pavement beside the Auto3 crusher and warehouse on 2026-12-05.
             // Digits give path block heights above Y64. The crop ends at the recorded columns.
             val lanes = listOf(
@@ -349,6 +351,7 @@ class CivsIdleStreetContinuityTest : FunSpec({
                     center = center, autonomy = CivAutonomy(), buildings = listOf(hall, crusher), workers = roster)
                 if (townIndex == 0) h.city = town else h.otherCities += town
                 for (cx in (x0 shr 4) - 3..(x0 shr 4) + 5) for (cz in -3..3) h.world.loadChunk(cx, cz)
+                if (townIndex != 0) h.paper.addPlayer("Observer$townIndex").teleport(Location(h.world, x0 + .5, 64.0, .5))
                 for ((i, worker) in roster.withIndex()) {
                     val z = 5 + i * 2
                     for (x in -35..80) {

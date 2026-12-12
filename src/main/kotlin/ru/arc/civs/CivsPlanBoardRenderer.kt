@@ -29,6 +29,7 @@ import ru.arc.paper.scene.SceneFrame
 import ru.arc.paper.scene.ScenePart
 import ru.arc.paper.scene.ScenePose
 import ru.arc.paper.scene.SceneTextStyle
+import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
@@ -50,7 +51,14 @@ class CivsPlanBoardRenderer(
         var failureSignature: String? = null
         var failedAttempts = 0L
     }
-    private class Drawn(val scene: PacketDisplayScene<String>, var key: String, var news: CivPlanBoardNews?)
+    private data class MapKey(val layout: String, val anchor: CivPosition, val rotation: Int, val schematic: String)
+    private class Drawn(world: World, val scene: PacketDisplayScene<String>) {
+        val world = WeakReference(world)
+        var key: MapKey? = null
+        var mapParts = emptyList<ScenePart<String>>()
+        var news: CivPlanBoardNews? = null
+        var updating = false
+    }
     private val cities = mutableMapOf<UUID, City>()
     private val scenes = mutableMapOf<UUID, Drawn>()
     private val pending = mutableSetOf<CompletableFuture<*>>()
@@ -78,6 +86,11 @@ class CivsPlanBoardRenderer(
         scenes.keys.filter { it !in boardIds }.forEach { scenes.remove(it)?.scene?.close() }
         for (city in wanted) {
             val boards = city.buildings.filter { it.type == BuildingType.PLAN_BOARD && it.phase == BuildingPhase.ACTIVE }
+            val previous = cities[city.id]
+            if (previous != null && previous.worldId != city.worldId) {
+                cities.remove(city.id)
+                previous.boards.forEach { scenes.remove(it.id)?.scene?.close() }
+            }
             val observed = boards.filter { observed(city.worldId, it) }
             // A pending callback still needs the current layout key before it can publish.
             if (observed.isEmpty() && cities[city.id]?.pending != true) continue
@@ -161,20 +174,37 @@ class CivsPlanBoardRenderer(
     private fun draw(board: CivBuilding, snapshot: CivPlanBoardSnapshot, layout: CivPlanBoardLayout,
         news: CivPlanBoardNews, updating: Boolean = false) {
         val world = plugin.server.getWorld(snapshot.worldId) ?: return
-        val drawKey = "${snapshot.layoutKey}:${board.anchor}:${board.rotation}:$updating"
-        if (scenes[board.id]?.let { it.key == drawKey && it.news == news && it.scene.isValid() } == true) return
-        val owner = displays ?: (nativeWork?.let { PaperPacketDisplays(plugin, "civs-plan-board", it) }
-            ?: PaperPacketDisplays(plugin, "civs-plan-board")).also { displays = it }
+        val current = scenes[board.id]
+        if (current != null && current.world.get() !== world) scenes.remove(board.id)?.scene?.close()
+        val drawn = scenes.getOrPut(board.id) {
+            val owner = displays ?: (nativeWork?.let { PaperPacketDisplays(plugin, "civs-plan-board", it) }
+                ?: PaperPacketDisplays(plugin, "civs-plan-board")).also { displays = it }
+            Drawn(world, PacketDisplayScene(owner))
+        }
+        val key = MapKey(snapshot.layoutKey, board.anchor, board.rotation, board.schematicId)
+        val sameMap = drawn.key == key
+        if (sameMap && drawn.updating == updating && drawn.news == news && drawn.scene.isValid()) return
         val catalog = text ?: CivsText.load(plugin).also { text = it }
-        val scene = scenes.getOrPut(board.id) { Drawn(PacketDisplayScene(owner), "", null) }
-        scene.scene.apply(frame(world, board, snapshot, layout, catalog, news, updating))
-        scene.news = news
-        scene.key = drawKey
+        val frame = frame(world, board, snapshot, layout, catalog, news, updating, drawn.mapParts.takeIf { sameMap })
+        // A failed apply resets all handles. Even a return to the last bulletin must then republish.
+        drawn.news = null
+        drawn.scene.apply(frame)
+        if (!sameMap) {
+            drawn.key = key
+            drawn.mapParts = frame.parts.take(layout.patches.size + layout.rasters.size)
+        }
+        drawn.news = news
+        drawn.updating = updating
     }
 
     internal fun frame(world: World, board: CivBuilding, snapshot: CivPlanBoardSnapshot,
-        layout: CivPlanBoardLayout, catalog: CivsText, news: CivPlanBoardNews, updating: Boolean = false): SceneFrame<String> {
-        val parts = mutableListOf<ScenePart<String>>()
+        layout: CivPlanBoardLayout, catalog: CivsText, news: CivPlanBoardNews, updating: Boolean = false): SceneFrame<String> =
+        frame(world, board, snapshot, layout, catalog, news, updating, null)
+
+    private fun frame(world: World, board: CivBuilding, snapshot: CivPlanBoardSnapshot,
+        layout: CivPlanBoardLayout, catalog: CivsText, news: CivPlanBoardNews, updating: Boolean,
+        mapParts: List<ScenePart<String>>?): SceneFrame<String> {
+        val parts = ArrayList<ScenePart<String>>(layout.displayParts)
         val large = CivsPlanBoardBlueprint.large(board)
         val legacy = board.schematicId == CivsPlanBoardBlueprint.LEGACY_SCHEMATIC_ID
         val sx = if (large) 1.0 else 5.0 / 9.0
@@ -191,20 +221,23 @@ class CivsPlanBoardRenderer(
                 Quaternionf().rotateY(-Math.toRadians(board.rotation.toDouble()).toFloat()),
                 Vector3f((width * gx).toFloat(), (height * gy).toFloat(), depth.toFloat()), Quaternionf()))
         }
-        for (patch in layout.patches) parts += ScenePart.Block(patch.key,
-            pose(patch.x, patch.y, patch.z, patch.width, patch.height, .006), style,
-            materials.getOrPut(patch.material) { Material.valueOf(patch.material).createBlockData() })
-        for (raster in layout.rasters) {
-            // Rows are separate components: no oversized single UTF-8 string, even for a sparse path.
-            val content = Component.text().color(TextColor.color(raster.color)).font(Key.key("minecraft:default"))
-            raster.rows.forEachIndexed { index, row ->
-                if (index != 0) content.append(Component.newline())
-                content.append(Component.text(row))
+        // A scene needs every key in each frame. Keep the immutable map prefix ahead of the bulletin.
+        if (mapParts != null) parts.addAll(mapParts) else {
+            for (patch in layout.patches) parts += ScenePart.Block(patch.key,
+                pose(patch.x, patch.y, patch.z, patch.width, patch.height, .006), style,
+                materials.getOrPut(patch.material) { Material.valueOf(patch.material).createBlockData() })
+            for (raster in layout.rasters) {
+                // Rows are separate components: no oversized single UTF-8 string, even for a sparse path.
+                val content = Component.text().color(TextColor.color(raster.color)).font(Key.key("minecraft:default"))
+                raster.rows.forEachIndexed { index, row ->
+                    if (index != 0) content.append(Component.newline())
+                    content.append(Component.text(row))
+                }
+                parts += ScenePart.Text(raster.key, pose(raster.x + raster.width / 2, raster.y, raster.z,
+                    raster.width / (raster.columns * 36.0 * .025), raster.height / (raster.rows.size * 9.0 * .025), 1.0),
+                    style, content.build(), textStyle.copy(lineWidth = raster.columns * 36 + 8,
+                        shadowed = true, alignment = TextDisplay.TextAlignment.LEFT))
             }
-            parts += ScenePart.Text(raster.key, pose(raster.x + raster.width / 2, raster.y, raster.z,
-                raster.width / (raster.columns * 36.0 * .025), raster.height / (raster.rows.size * 9.0 * .025), 1.0),
-                style, content.build(), textStyle.copy(lineWidth = raster.columns * 36 + 8,
-                    shadowed = true, alignment = TextDisplay.TextAlignment.LEFT))
         }
         fun label(key: String, content: Component, x: Double, y: Double, z: Double, scale: Double, color: Int,
             width: Double, heightLimit: Double = 2.1, left: Boolean = false, surface: Boolean = true) {

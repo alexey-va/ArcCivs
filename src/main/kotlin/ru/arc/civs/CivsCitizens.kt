@@ -48,7 +48,7 @@ class CivsCitizens(
     private val viewerRange: Int = 96,
     private val hurt: (UUID, UUID, Double) -> CompletableFuture<Settlement> = { _, _, _ ->
         CompletableFuture.failedFuture(CivsRejection("storage-unavailable")) },
-    private val footstep: (UUID, UUID, PacketPlayerNpc, Location, Location) -> Unit = { _, _, _, _, _ -> },
+    private val footstep: ((UUID, UUID, PacketPlayerNpc, Location, Location) -> Unit)? = null,
     private val courierPlan: (Settlement, CivWorker) -> CivCourierPlan? = { _, _ -> null },
     private val pickupCargo: (UUID, UUID, CivCargo) -> CompletableFuture<Settlement> = { _, _, _ ->
         CompletableFuture.failedFuture(CivsRejection("storage-unavailable")) },

@@ -477,6 +477,7 @@ internal class CivsCitizenWork(
     }
 
     private fun animateWork(actor: CitizenActor, city: Settlement, world: World, now: Long) {
+        if (!citizenHasViewer(actor, leisure.viewers)) { fieldCareHand(actor, null); return }
         if (actor.plan.type == BuildingType.BUILDER_HUT && actor.plan.worldWork?.upkeep == null) {
             val order = city.construction ?: return
             val target = constructionFocus(city.id, order.id) ?: return
@@ -519,6 +520,7 @@ internal class CivsCitizenWork(
     /** One small contact cue after the durable receipt; no looping particles or world mutation. */
     fun fieldCareCompleted(actor: CitizenActor) {
         val material = citizenFieldCareItem(actor.plan) ?: return
+        if (!citizenHasViewer(actor, leisure.viewers)) return
         val work = actor.plan.worldWork ?: return
         val focus = citizenWorkFocus(work) ?: return
         val npc = actor.npc
@@ -556,8 +558,9 @@ internal class CivsCitizenWork(
         paths.invalidateBlock(city.worldId, position)
         navigation.changed(city.worldId, position)
         worksiteTerrainChanged(city.worldId, position)
-        if (material.isAir) return
+        if (material.isAir || leisure.viewers.isEmpty()) return
         for (actor in runtime.actors.values.sortedBy { it.workerId }) {
+            if (actor.cityId != cityId || !citizenHasViewer(actor, leisure.viewers)) continue
             val player = constructionBuilder(actor, city, orderId) ?: continue
             actor.equip(EquipmentSlot.HAND, ItemStack(citizenPlacementItem(material) ?: Material.AIR))
             lookAtBlock(player, position)

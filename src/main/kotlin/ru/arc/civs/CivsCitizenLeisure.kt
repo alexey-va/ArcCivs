@@ -167,7 +167,7 @@ internal class CivsCitizenLeisure(
 
     fun speak(actor: CitizenActor, event: CitizenVoiceEvent) {
         if (actor.sheltering || actor.sleeping || actor.workerId in runtime.pendingHarm ||
-            !actor.npc.isValid || (actor.route?.motion?.navigating == true)) return
+            actor.route?.motion?.navigating == true || !observed(actor)) return
         val player = actor.npc
         val resident = runtime.cityProvider().firstOrNull { it.id == actor.cityId }?.workers?.firstOrNull { it.id == actor.workerId }
         runCatching { voices.say(actor.cityId, actor.workerId, player, event, Bukkit.getCurrentTick(), runtime.plugin.server.onlinePlayers,
@@ -420,12 +420,15 @@ internal class CivsCitizenLeisure(
 
     fun wander(actor: CitizenActor, city: Settlement, world: World, now: Long, outsideHome: Boolean = false) {
         if (world.uid != actor.worldId) return
+        val walking = actor.wander.needed(actor, viewers, runtime.navigationTick)
+        val waitingAtWork = actor.plan.idleReason == "waiting-tool" || actor.plan.idleReason == "storage-surplus"
+        // A mine exit or a return to a post is real travel, unlike a local outing.
+        if (!walking && !outsideHome && !waitingAtWork && actor.wander.exitWalk == null) return
         val worker = city.workers.firstOrNull { it.id == actor.workerId } ?: return
         val home = citizenIdleBuilding(city, worker) ?: return
         val at = actor.npc.location
         val minePost = outsideHome && !inside(home, home.entrance.x, home.entrance.z)
-        val workPost = !outsideHome && worker.assignment == home.id &&
-            actor.plan.idleReason in setOf("waiting-tool", "storage-surplus")
+        val workPost = !outsideHome && worker.assignment == home.id && waitingAtWork
         if ((minePost || workPost) && travelToPost(actor, city, world, home, now,
                 !citizenWithinIdleArea(home.entrance, at.point()) || minePost && inside(home, at.blockX, at.blockZ))) return
         actor.wander.exitWalk?.let { walk ->
@@ -437,6 +440,7 @@ internal class CivsCitizenLeisure(
             }
             actor.wander.exitWalk = null
         }
+        if (!walking) return
         val active = actor.route
         if (active != null) {
             val walk = active.wanderWalk ?: return

@@ -9,6 +9,96 @@ import org.bukkit.Material
 import java.util.UUID
 
 class CivsCitizenWanderHandoffTest : FunSpec({
+    test("a parked resident clears an occupied destination on real contact, then parks again") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            h.background = true
+            h.startSocialPair()
+            val arriving = h.actor()
+            val parked = h.actor(UUID(0, 29))
+            val from = Location(h.world, 4.5, 64.0, .5)
+            val post = Location(h.world, 4.5, 64.0, 1.5)
+            arriving.npc.teleport(from)
+            parked.npc.teleport(post)
+            h.paper.server.onlinePlayers.single().teleport(Location(h.world, 200.5, 64.0, .5))
+            val motion = CitizenPacketRoute(h.world, from, post, { true }, { _, _ -> true }, { 1.0 })
+            motion.readyWanderPath(listOf(post.point())) { _, _ -> true }
+            arriving.route = CitizenRoute(from.point(), post, CitizenChunks.between(4, 0, 4, 1),
+                2_000, 30_000, emptySet(), motion, null, CivPosition(4, 64, 1))
+            for (tick in 1..16) {
+                h.navigate()
+                if (arriving.collisionResident != null) break
+            }
+            arriving.collisionResident shouldBe parked.workerId
+            parked.route shouldBe null
+            var arrived = false
+            for (tick in 1..110) {
+                h.navigate()
+                if (arriving.npc.location.distanceSquared(post) < .000001) arrived = true
+                if (tick % 10 == 0) h.owner.pulse(requireNotNull(h.navigationNow))
+            }
+            (parked.npc.location.distanceSquared(post) > 1.0) shouldBe true
+            arrived shouldBe true
+            parked.route shouldBe null
+            h.requireNoWanderCredit()
+        }
+    }
+
+    test("losing the viewer during a blocked downhill step still lets the resident land") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            h.background = true
+            h.world.getBlockAt(4, 64, 0).type = Material.STONE
+            val actor = h.actor()
+            val walk = h.readyLocalWalk(actor, 4.5, .5, legLimit = 1, continuous = true, y = 65.0, endY = 64.0)
+            walk.blockedAhead = true
+            val motion = requireNotNull(actor.route).motion
+            for (tick in 1..16) {
+                h.navigate()
+                if (actor.npc.location.y in 64.14..64.99) break
+            }
+            val at = actor.npc.location
+            (at.y in 64.14..64.99) shouldBe true
+            h.owner.residentStepAllowed = { _, _, _ -> false }
+            h.navigate()
+            motion.waitingForCollision shouldBe true
+            h.paper.server.onlinePlayers.single().teleport(Location(h.world, 200.5, 64.0, .5))
+            h.owner.residentStepAllowed = { _, _, _ -> true }
+            repeat(16) { h.navigate() }
+            actor.npc.location.y shouldBe 64.0
+            actor.route shouldBe null
+            h.requireNoWanderCredit()
+        }
+    }
+
+    test("an unseen background resident parks a local walk and resumes leisure when watched again") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            h.background = true
+            h.wanderCorridor(4)
+            val actor = h.actor()
+            val viewer = h.paper.server.onlinePlayers.single()
+            val nearby = viewer.location
+            h.readyLocalWalk(actor, 4.5, .5, legLimit = 5, continuous = true)
+            h.navigate()
+            val parked = actor.npc.location
+            (parked.z > .5) shouldBe true
+            viewer.teleport(Location(h.world, 200.5, 64.0, .5))
+            repeat(8) {
+                h.navigate(1_000)
+                h.owner.pulse(requireNotNull(h.navigationNow))
+                actor.route shouldBe null
+                actor.npc.location.distanceSquared(parked) shouldBe 0.0
+            }
+            h.actor() shouldBe actor
+            h.requireNoWanderCredit()
+            viewer.teleport(nearby)
+            repeat(5) {
+                h.navigate(1_000)
+                h.owner.pulse(requireNotNull(h.navigationNow))
+            }
+            (actor.route?.wanderWalk != null) shouldBe true
+            h.requireNoWanderCredit()
+        }
+    }
+
     test("the Auto3 resident keeps moving or turning when neighbouring local routes also need fresh searches") {
         val crusher = UUID.fromString("75b6e318-70e7-49e4-9a69-c45244a3e6f3")
         residentRuntime(workerId = crusher) { h ->
@@ -31,6 +121,7 @@ class CivsCitizenWanderHandoffTest : FunSpec({
                 control = CivPosition(12923, 67, 9312), bounds = CivBox(CivPosition(12915, 65, 9306), CivPosition(12930, 88, 9319)))
             h.city = h.city.copy(center = center, buildings = listOf(hall, house))
             for (cx in 806..812) for (cz in 581..586) h.world.loadChunk(cx, cz)
+            h.paper.server.onlinePlayers.single().teleport(Location(h.world, 12930.5, 68.0, 9325.5))
             // The one-block wide birch floor at Y70 between the observed upper-storey endpoints.
             for (z in 9307..9310) h.world.getBlockAt(12924, 70, z).type = Material.BIRCH_PLANKS
             for (x in 12922..12924) h.world.getBlockAt(x, 70, 9310).type = Material.BIRCH_PLANKS
@@ -82,6 +173,7 @@ class CivsCitizenWanderHandoffTest : FunSpec({
             for (z in 9355..9361) h.world.getBlockAt(12911, 67, z).type = Material.GRASS_BLOCK
             val actor = h.actor()
             val from = Location(h.world, 12910.446044921875, 67.9375, 9357.5, -90f, 0f)
+            h.paper.server.onlinePlayers.single().teleport(from.clone().add(8.0, 0.0, 0.0))
             actor.npc.teleport(from)
             h.owner.pulse(2_000)
             h.navigationNow = 5_000
@@ -149,6 +241,7 @@ class CivsCitizenWanderHandoffTest : FunSpec({
             }
             val actor = ordered.last()
             val from = Location(h.world, 12932.446044921875, 67.9375, 9320.5, -90f, 0f)
+            h.paper.server.onlinePlayers.single().teleport(from.clone().add(8.0, 0.0, 0.0))
             val end = from.clone().also { it.x = 12932.5 }
             actor.npc.teleport(from)
             val walk = CitizenWanderWalk(hall, false, CivRouteTerritory(h.city), actor.plan.token, 2_000, 1,
@@ -368,11 +461,12 @@ private fun ResidentRuntime.wanderCorridor(x: Int) {
 }
 
 private fun ResidentRuntime.readyLocalWalk(actor: CitizenActor, x: Double, z: Double, legLimit: Int,
-                                          continuous: Boolean = false, y: Double = 64.0, departure: CivBuilding? = null): CitizenWanderWalk {
+                                          continuous: Boolean = false, y: Double = 64.0, departure: CivBuilding? = null,
+                                          endY: Double = y): CitizenWanderWalk {
     actor.route?.motion?.cancel()
     val from = Location(world, x, y, z, 0f, 0f)
     actor.npc.teleport(from)
-    val target = from.clone().add(0.0, 0.0, 1.0)
+    val target = from.clone().add(0.0, endY - y, 1.0)
     val home = city.buildings.first { it.type == BuildingType.TOWN_HALL }
     navigationNow = 2_000
     val walk = CitizenWanderWalk(home, true, CivRouteTerritory(city), actor.plan.token, 2_000, legLimit,

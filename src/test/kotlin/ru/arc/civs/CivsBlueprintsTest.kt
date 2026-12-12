@@ -558,6 +558,45 @@ class CivsBlueprintsTest : FunSpec({
         }
     }
 
+    test("each recovery reads the capture once and matches shuffled journal positions exactly once") {
+        val origin = ArcSchematicPoint(0, 0, 0)
+        val marker = ArcSchematicPoint(0, -1, 0)
+        val snapshot = BlueprintCellsSnapshot(ArcSchematicPoint(-1, -1, -1), ArcSchematicPoint(1, -1, 0), origin, mapOf(
+            marker to "minecraft:structure_void[variant=test]", ArcSchematicPoint(-1, -1, 0) to "minecraft:barrier",
+            ArcSchematicPoint(-1, -1, -1) to "minecraft:oak_log[axis=x]", ArcSchematicPoint(1, -1, -1) to "minecraft:structure_void_extra"))
+        val cells = snapshot.blocks().reversed()
+        var reads = 0
+        val observed = object : ArcSchematicSnapshot by snapshot {
+            override fun blocks() = object : AbstractList<ArcSchematicBlock>() {
+                override val size = cells.size
+                override fun get(index: Int) = cells[index].also { reads++ }
+            }
+        }
+        val building = blueprintBuilding(snapshot, CivPosition(100, 64, 200), marker)
+        fun block(x: Int, z: Int, state: String) = CivPlanBlock(CivPosition(100 + x, 63, 200 + z), "minecraft:air", state)
+        val blocks = listOf(block(1, 0, "minecraft:air"), block(0, -1, "minecraft:air"),
+            block(-1, -1, "minecraft:oak_log[axis=x]"), block(1, -1, "minecraft:structure_void_extra"))
+        val plan = CivPlacementPlan(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), building, blocks, snapshot.fileSha256)
+        val libraries = BlueprintLibraries()
+        every { libraries.captured.loadVerified(plan.id.toString(), snapshot.fileSha256,
+            ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES) } returns CompletableFuture.completedFuture(snapshot)
+        every { libraries.captured.transform(snapshot, ArcSchematicTransform(0, false)) } returns CompletableFuture.completedFuture(observed)
+        libraries.subject.use { subject ->
+            repeat(2) { attempt ->
+                subject.recover(plan).join() shouldBe observed
+                reads shouldBe (attempt + 1) * cells.size
+            }
+        }
+        fun reject(candidate: CivPlacementPlan) {
+            shouldThrow<CivsRejection> { CivsBlueprints.verifyCapturedPlan(candidate, observed) }.reason shouldBe "invalid-plan"
+        }
+        reject(plan.copy(blocks = blocks.drop(1)))
+        reject(plan.copy(blocks = blocks.drop(1) + blocks[1]))
+        reject(plan.copy(blocks = blocks.dropLast(1) + block(0, 1, blocks.last().after))) // Would alias (1, -1) without a Z bound.
+        reject(plan.copy(blocks = blocks.dropLast(1) + block(-1, 0, "minecraft:barrier")))
+        reject(plan.copy(building = building.copy(bounds = building.bounds.copy(max = building.anchor))))
+    }
+
     test("legacy captures keep their original structure void while authored plans require its unique exact control") {
         val marker = ArcSchematicPoint(1, 1, 1)
         val snapshot = BlueprintCellsSnapshot(ArcSchematicPoint(0, 0, 0), ArcSchematicPoint(2, 2, 2), ArcSchematicPoint(0, 0, 0),

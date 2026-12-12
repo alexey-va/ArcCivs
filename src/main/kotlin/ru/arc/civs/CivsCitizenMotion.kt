@@ -20,7 +20,7 @@ internal class CivsCitizenMotion(
     private val paths: CivsPaths,
     private val threats: CivsResidentThreats,
     private val admission: CivsCitizenAdmissions,
-    private val footstep: (UUID, UUID, PacketPlayerNpc, Location, Location) -> Unit,
+    private val footstep: ((UUID, UUID, PacketPlayerNpc, Location, Location) -> Unit)?,
     private val surfaceSpeed: (org.bukkit.block.Block) -> Double,
     private val doorBlocked: (UUID, CivPosition) -> Boolean,
     private val navigationClock: () -> Long,
@@ -169,8 +169,16 @@ internal class CivsCitizenMotion(
             val city = runtime.cityById(actor.cityId) ?: continue
             val walk = route.wanderWalk
             if (walk != null) {
-                if (advanceWander(actor, city, route, walk, now, viewers, pedestrians, runtime.wanderHandoffs > 0)) runtime.wanderHandoffs--
-                else if (wanderExtensions.size < runtime.wanderHandoffs && actor.route === route && walk.continuous && walk.canExtend &&
+                val walking = actor.wander.needed(actor, viewers, runtime.navigationTick)
+                // Finish a step in the air before parking. No new leg is admitted while landing.
+                if (!walking && (route.motion.finished || route.motion.failure != null ||
+                        citizenWalkingSupported(npc.world, npc.location.point()))) {
+                    routes.cancelRoute(actor)
+                    continue
+                }
+                if (advanceWander(actor, city, route, walk, now, viewers, pedestrians,
+                        canContinue = walking && runtime.wanderHandoffs > 0, parking = !walking)) runtime.wanderHandoffs--
+                else if (walking && wanderExtensions.size < runtime.wanderHandoffs && actor.route === route && walk.continuous && walk.canExtend &&
                     route.motion.failure == null && !route.motion.finished && route.motion.remainingNodes <= 5 && walk.remaining.isEmpty()) {
                     wanderExtensions += {
                         if (actor.route === route) {
@@ -360,16 +368,19 @@ internal class CivsCitizenMotion(
                         actor.navigationSuppressed = 0
                     }
                 }
-                if (working && traversal == null) {
+                // Retained trips still need real ground observations even with no footstep listener.
+                if (working && traversal == null && (footstep != null || route.trip != null)) {
                     fun grounded(at: Location) =
                         !Tag.CLIMBABLE.isTagged(npc.world.getBlockAt(at.blockX, at.blockY, at.blockZ).type) &&
                             citizenPacketSupported(npc.world, at.point())
                     val beforeGrounded = grounded(before)
                     val nextGrounded = grounded(next)
-                    actor.footsteps.prime(before, beforeGrounded)
-                    actor.footsteps.observe(next, nextGrounded)?.let { (from, to) ->
-                        runCatching { footstep(actor.cityId, actor.workerId, npc, from, to) }
-                            .onFailure { runtime.logFailure(actor, "footstep", it) }
+                    footstep?.let { listener ->
+                        actor.footsteps.prime(before, beforeGrounded)
+                        actor.footsteps.observe(next, nextGrounded)?.let { (from, to) ->
+                            runCatching { listener(actor.cityId, actor.workerId, npc, from, to) }
+                                .onFailure { runtime.logFailure(actor, "footstep", it) }
+                        }
                     }
                     if (beforeGrounded) route.trip?.observe(before.point())
                     if (nextGrounded) route.trip?.observe(next.point())
@@ -489,7 +500,8 @@ internal class CivsCitizenMotion(
             audience.canContinueWatchedWalk(actor, route, viewers)
 
     private fun advanceWander(actor: CitizenActor, city: Settlement, route: CitizenRoute, walk: CitizenWanderWalk,
-                              now: Long, viewers: List<CitizenViewer>, pedestrians: CitizenPedestrians?, canContinue: Boolean): Boolean {
+                              now: Long, viewers: List<CitizenViewer>, pedestrians: CitizenPedestrians?, canContinue: Boolean,
+                              parking: Boolean = false): Boolean {
         val npc = actor.npc
         val motion = route.motion
         if (actor.plan.token != walk.token || npc.world.uid != city.worldId || city.pendingDeletion != null ||
@@ -503,8 +515,15 @@ internal class CivsCitizenMotion(
             route.planningReported = true
             route.motionReady(runtime.navigationTick, now)
         }
+        // A denied step clears its collision flag only inside move(). Retry the same edge while landing
+        // instead of waiting for a handoff we no longer admit. Bound a persistent obstruction.
+        if (parking && runtime.navigationTick - route.progressTick >= 40L) {
+            routes.finishWander(actor, city, walk, now, "timed-out")
+            return false
+        }
         // A slow server can exceed the batch deadline while a free walker is still advancing every frame.
         val failure = motion.failure ?: when {
+            parking -> null
             runtime.entityCollisions && motion.waitingForCollision -> "body-blocked"
             !motion.finished && route.timedOut(now) && (!walk.continuous || route.progressTick < runtime.navigationTick - 1) -> "timed-out"
             else -> null
