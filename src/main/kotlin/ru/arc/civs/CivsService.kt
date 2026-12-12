@@ -814,12 +814,15 @@ class CivsService(
         return null
     }
 
-    private fun admitQueuedConstruction(city: Settlement, action: () -> CompletableFuture<Unit>): CompletableFuture<Unit> =
-        if (inventoryJournal.pending(city.id)) CompletableFuture.failedFuture(CivsRejection("city-busy"))
-        else admitRoadDevelopment(city, action)
+    private fun admitQueuedConstruction(city: Settlement, prioritySite: UUID?, action: () -> CompletableFuture<Unit>): CompletableFuture<Unit> =
+        if (inventoryJournal.pending(city.id))
+            CompletableFuture.failedFuture(CivsRejection("city-busy", mapOf("stage" to "inventory-journal")))
+        else admitRoadDevelopment(city, prioritySite, action)
 
-    private fun admitRoadDevelopment(city: Settlement, action: () -> CompletableFuture<Unit>): CompletableFuture<Unit> {
-        if (!roadMaintenance.admitDevelopment(city)) return CompletableFuture.failedFuture(CivsRejection("city-busy"))
+    private fun admitRoadDevelopment(city: Settlement, prioritySite: UUID? = null,
+        action: () -> CompletableFuture<Unit>): CompletableFuture<Unit> {
+        if (!roadMaintenance.admitDevelopment(city, prioritySite))
+            return CompletableFuture.failedFuture(CivsRejection("city-busy", mapOf("stage" to "road-maintenance")))
         val result = runCatching(action).getOrElse {
             roadMaintenance.developmentFinished(city.id)
             return CompletableFuture.failedFuture(it)

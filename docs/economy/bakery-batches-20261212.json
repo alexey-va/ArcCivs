@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "title": "ArcCivs 0.1.372 → 0.1.373. Выпечка из имеющейся пшеницы в физических Auto",
+  "assumptions": [
+    "Участник расчёта — один город с одним пекарем. Сценарии для 1/5/16 городов по 0,25/1/4 активных часа в сутки. Это оценка по исходнику.",
+    "При 4/14/60 завершениях в час за сутки проходят 1/14/240 рабочих циклов. Верхняя граница предполагает непрерывную работу без голода и пути. До изменения за цикл выпекается один хлеб.",
+    "После изменения при достаточном спросе и запасе 3/168/11520 пшеницы за сутки пекарь выпекает 1/4/16 хлебов за цикл. Для верхней границы в городе не менее 16 жителей. Для нижней есть только одна порция сырья.",
+    "Считаем одну оплаченную порцию отдельным событием. Внутренний опыт даётся за завершённый рабочий цикл. Продажа предметов и пополнение запасов Auto в эти объёмы не включены."
+  ],
+  "participants": [1, 5, 16],
+  "currencies": {
+    "vault": {"minor_per_unit": 100, "flows": []},
+    "tokens": {"minor_per_unit": 100, "flows": []},
+    "emerald": {"minor_per_unit": 1, "flows": []},
+    "player_xp": {"minor_per_unit": 1, "flows": []},
+    "elitemobs_crystals": {"minor_per_unit": 1, "flows": []},
+    "WHEAT": {
+      "minor_per_unit": 1,
+      "flows": [{
+        "id": "bakery_wheat",
+        "kind": "burn",
+        "source": "CivsProduction, CivsRules.deliver",
+        "basis": "Три единицы обычной пшеницы за одну буханку",
+        "before": {"enabled": true, "amount_per_event": {"value": "3", "unit": "major"}, "events_per_player_day": [1, 14, 240]},
+        "after": {"enabled": true, "amount_per_event": {"value": "3", "unit": "major"}, "events_per_player_day": [1, 56, 3840]}
+      }]
+    },
+    "BREAD": {
+      "minor_per_unit": 1,
+      "flows": [{
+        "id": "bakery_loaves",
+        "kind": "mint",
+        "source": "CivsProduction, CivsStoragePlanner.prepareProduction",
+        "basis": "Одна буханка за каждую полную порцию сырья в сумке пекаря",
+        "before": {"enabled": true, "amount_per_event": {"value": "1", "unit": "major"}, "events_per_player_day": [1, 14, 240]},
+        "after": {"enabled": true, "amount_per_event": {"value": "1", "unit": "major"}, "events_per_player_day": [1, 56, 3840]}
+      }]
+    }
+  },
+  "prices": []
+}

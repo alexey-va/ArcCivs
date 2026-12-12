@@ -539,11 +539,15 @@ internal object CivsSettlementLayout {
             acceptedTransit.forEach { (key, feet) -> put(key, feet.y - 1) }
             routes.flatten().forEach { feet -> putIfAbsent(key(feet), feet.y - 1) }
         }
+        val unavailableRoads = hashSetOf<Long>()
         val preservedRoads = buildMap<Long, Int> {
             for (feet in retainedRoutes.flatten()) {
                 val floor = feet.y - 1
-                surface.at(feet.x, feet.z)?.takeIf { it.loaded && it.groundY == floor && it.topY == floor }
-                    ?.let { putIfAbsent(key(feet), floor) }
+                val native = surface.at(feet.x, feet.z)
+                if (native?.loaded == true) {
+                    if (native.groundY == floor && native.topY == floor) putIfAbsent(key(feet), floor)
+                    if (!native.mayRetainFloor(routeFloors[key(feet)] ?: floor)) unavailableRoads += key(feet)
+                }
                 // The recorded route is its centreline. Preserve only actual dirt-path shoulders,
                 // not arbitrary non-natural blocks near the route.
                 for (dx in -1..1) for (dz in -1..1) {
@@ -616,7 +620,7 @@ internal object CivsSettlementLayout {
                 }
             }.mapNotNull { p ->
                 val native = surface.at(p.x, p.z) ?: return@mapNotNull null
-                if (!city.contains(p.x, p.z) || !native.loaded ||
+                if (!city.contains(p.x, p.z) || !native.loaded || type == BuildingType.ROAD && key(p) in unavailableRoads ||
                     !native.natural && key(p) !in acceptedTransit && key(p) !in preservedRoads ||
                     occupied.any { contains(it, p) } || frame.wallObstacles.any { contains(it, p) } ||
                     pieces.any { contains(it.bounds, p) && it.transit.none { feet -> key(feet) == key(p) } }) return@mapNotNull null
@@ -791,7 +795,9 @@ internal object CivsSettlementLayout {
             for (feet in route) {
                 val column = key(feet)
                 val shoulder = feet.copy(y = feet.y - 1)
-                if (!city.contains(shoulder.x, shoulder.z) || key(shoulder) in used ||
+                // A missing or covered paid spine cannot be paved as fresh ground. Split only unbuilt
+                // rectangles here, before choosing their approaches, and leave the old journal intact.
+                if (!city.contains(shoulder.x, shoulder.z) || column in used || column in unavailableRoads ||
                     frame.gates.any { contains(it.passage, shoulder) } || occupied.any { contains(it, shoulder) }) continue
                 val terrain = surface.at(shoulder.x, shoulder.z)
                 val floor = routeFloors[column] ?: shoulder.y

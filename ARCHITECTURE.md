@@ -186,8 +186,13 @@ its completed footprint.
 The Core queue meters each native scan step. `CivsWorld` also limits the four
 concurrent scans together to 2,048 cells or 2 ms per tick. A resumed turn
 revalidates world, ownership and chunk demand before reading more blocks.
-Foundation captures check retained approaches first. A blocked floor only
-changes the probe order of later candidates, which still read the live blocks.
+Foundation captures check retained approaches first. The detached search rejects
+missing or covered paid floors and keeps protected shoulders at their surveyed
+grade. Future reservations can still be graded. A blocked intermediate floor found
+during native capture becomes an obstacle for the rest of that search. A fixed
+SITE can refresh its approach once without moving. Mandatory columns still receive
+fresh native checks. New paving rectangles stop at unusable paid floors, leaving
+accepted streets and their journals untouched.
 Rectangular height surveys append columns in scan order to an array sized for the
 validated bounds. Sparse water probes keep their explicit coordinates. The
 detached route search takes its own copy before applying proposed terrain.
@@ -385,6 +390,11 @@ Unavailable service can use the resident's existing carried reserve at its actua
 safe feet. Retained closed-mode Auto receipts keep their accepted FOOD debit.
 The actor rechecks the exact visit on the durable write lane; unrelated city
 revisions do not cancel it, and duplicate callbacks cannot eat twice.
+When a shared store cannot supply a full pickup and leave one portion per
+other hungry resident, active requests compete for single portions. Hunger,
+time awake since the last meal and resident ID break ties in that order.
+The short-lived queue belongs to the actors. It grants no food or ownership.
+The transfer checks the live slots again and a meal still requires eating.
 Both the five-tick work pulse and the twenty-tick owner pulse advance the same
 resident observation clock before updating actors.
 Residents collecting food for themselves can take it through a wall when their
@@ -916,8 +926,11 @@ not timed item grants: FARM tills real soil, plants and waits for mature crops
 before harvesting native drops (1.5 seconds per action). A farmer picks the wheat
 up into their own inventory. After walking back to the farm they unload it into
 the farm's storage. A full barrel leaves the wheat in their bag for a later trip.
-No new bread-baking jobs
-are created; a legacy BREAD selection resolves to wheat harvesting.
+On a farm, a legacy BREAD selection resolves to wheat harvesting. A physical
+bakery can process several loaves per observed session. Each loaf consumes
+three actual wheat from the baker's bag in the existing inventory transaction.
+The batch is bounded by the order, available ingredients and population, up to
+16 loaves. See the [production assumptions and limits](docs/economy/bakery-batches-20261212.md).
 When a complete bounded field pass finds no harvest or field preparation job, FARM tends an
 unripe crop for four seconds. Watering maintains soil moisture and advances any
 immature stage by one; optional fertilizer consumes one real bone meal for that
@@ -1280,6 +1293,11 @@ the existing queue entry.
 Each service pulse offers queued construction the shared world budget first.
 A city waiting to retry its queue head keeps its place. Other cities can use
 available capacity for construction, access repairs or new development.
+After a queued SITE has waited 30 seconds for pending road grades, its next
+turn may attempt ordinary admission without finishing the grade backlog first.
+The inventory journal, in-flight work, network publication and live site checks
+still gate admission. Repeated geometry failures back off for up to a minute,
+including when temporary world contention occurs between attempts.
 
 Building and city removal first persist a deletion intent in the city snapshot.
 The service loads only the exact control chunks asynchronously, then revalidates
@@ -1472,7 +1490,13 @@ When a wider core puts the ordinary exterior flank beyond the unchanged work
 reach, a closer frontage is considered under the same wall, apron and envelope
 guards. A small worksite must leave a feasible broad farm bay available.
 
-The board and runtime consume this same persisted geometry. Reserved SITE
+The board and runtime consume this same persisted geometry. If a storage
+request arrives while the next ordinary parcel already has an adopted route,
+the village attempts that single eligible parcel first and retains the workshop
+request. If an already deferred perimeter fails its infrastructure check again,
+the planner tests whether the parcel can use the paid approaches before trying
+speculative wider rings. A later perimeter recovery still needs independent proof.
+Reserved SITE
 admission and later activation retain the adopted route and upgrade envelope while
 refreshing native before-images. Infrastructure reads the adopted walls, gates and
 roads, and retains accepted pieces unchanged. A failed full-plan attempt backs off;

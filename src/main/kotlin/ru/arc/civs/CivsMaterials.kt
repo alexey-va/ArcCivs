@@ -272,6 +272,35 @@ internal object CivsMaterials {
 
 internal object CivsProduction {
     val forgeOrders = listOf("IRON_SHOVEL", "IRON_AXE", "IRON_PICKAXE", "IRON_HOE", "IRON_NUGGET", "LANTERN")
+    const val WHEAT_PER_LOAF = 3L
+
+    /** One full Auto order can refill the public pantry. A single recipe still admits work. */
+    fun bakeryCapacity(city: Settlement): Long = if (city.autonomy?.paused == false &&
+        city.inventory?.mode == CivStorageMode.PHYSICAL)
+        (CivsResidentFood.tavernStock(city) - 1) / CivsProductionOrders.MAX_CYCLES + 1 else 1L
+
+    fun breadInputs(loaves: Long) = mapOf("WHEAT" to Math.multiplyExact(WHEAT_PER_LOAF, loaves))
+
+    fun bakingInputs(city: Settlement, worker: CivWorker, ordered: Long, localWheat: Long, room: Long): Map<String, Long> {
+        val available = CivsEquipment.usableCount(worker, "WHEAT") + minOf(localWheat, room)
+        // Even a missing observation must recheck the first real recipe at the normal pickup boundary.
+        return breadInputs((available / WHEAT_PER_LOAF).coerceIn(1L, minOf(ordered, bakeryCapacity(city))))
+    }
+
+    /** Pin one accepted order before either side of the receipt. An observed trip can finish during review. */
+    fun bakingBatch(city: Settlement, building: CivBuilding, worker: CivWorker, order: CivProductionOrder?): Long {
+        val ordered = order?.takeIf { it.matches(worker) && it.matches(building) && it.material == "BREAD" }
+            ?.unitsPerCycle ?: 1L
+        val funded = CivsEquipment.usableCount(worker, "WHEAT") / WHEAT_PER_LOAF
+        return funded.coerceIn(1L, minOf(ordered, bakeryCapacity(city)))
+    }
+
+    fun deliveryInputs(city: Settlement, building: CivBuilding, worker: CivWorker?, bakeryLoaves: Long?): Map<String, Long> {
+        if (bakeryLoaves == null) return inputs(building)
+        if (building.type != BuildingType.BAKERY || worker?.assignment != building.id ||
+            bakeryLoaves !in 1L..bakeryCapacity(city)) throw CivsRejection("invalid-delivery")
+        return breadInputs(bakeryLoaves)
+    }
 
     fun options(type: BuildingType): List<String> = when (type) {
         BuildingType.TOWN_HALL -> listOf("BOOK")
@@ -327,7 +356,7 @@ internal object CivsProduction {
     } else when (material) {
         "BOOK" -> mapOf("PAPER" to 3L, "LEATHER" to 1L)
         "WRITABLE_BOOK" -> mapOf("BOOK" to 1L, "FEATHER" to 1L, "INK_SAC" to 1L)
-        "BREAD" -> mapOf("WHEAT" to 3L)
+        "BREAD" -> breadInputs(1L)
         "OAK_PLANKS", "SPRUCE_PLANKS", "BIRCH_PLANKS", "JUNGLE_PLANKS", "ACACIA_PLANKS", "DARK_OAK_PLANKS" ->
             mapOf(material.removeSuffix("_PLANKS") + "_LOG" to 1L)
         "STONE_BRICKS" -> mapOf("STONE" to 4L)

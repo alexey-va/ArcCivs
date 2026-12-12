@@ -121,13 +121,16 @@ internal class CivsCityDiagnostics(
             }
             "residents" -> rows { city ->
                 val workers = city.workers.filter { workerId == null || it.id == workerId }
+                val hungry = workers.filter { CivsResidents.hunger(it) <= 6 }
                 mapOf("city" to city.id, "settings" to (city.settings ?: CivSettlementSettings()),
                     "testing_permissions" to testingPermissions.debug(setOf(city.owner)), "population_pending" to (residentLife.pending(city.id)),
                     "last_population_minute" to residentLife.nextMinuteAt(city.id), "immigration" to city.immigration,
                     "total_workers" to workers.size, "truncated_workers" to (workers.size > 8),
+                    "hungry" to hungry.size, "max_hungry_unfed_awake_minutes" to hungry.mapNotNull(CivsResidentFood::unfedMinutes).maxOrNull(),
                     "workers" to workers.take(8).map { mapOf("worker" to it.id, "name" to it.name,
                         "assignment" to it.assignment, "cycles" to it.completedCycles, "health" to it.health,
                         "hunger" to it.hunger, "home" to it.homeId, "sex" to it.sex, "child_minutes" to it.childMinutes,
+                        "awake_minutes" to it.life?.awakeMinutes, "last_meal_minute" to it.life?.lastMealMinute, "meals" to it.life?.meals,
                         "skills" to it.skills, "injury" to lastInjury[it.id]) },
                     "families_total" to city.families.orEmpty().size, "families" to city.families.orEmpty().take(8),
                     "corpses_total" to city.corpses.orEmpty().size, "corpses" to city.corpses.orEmpty().take(8).map {

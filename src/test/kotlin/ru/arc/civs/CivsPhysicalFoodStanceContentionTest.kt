@@ -275,6 +275,144 @@ class CivsPhysicalFoodStanceContentionTest : FunSpec({
     }
 })
 
+class CivsScarceFoodTest : FunSpec({
+    for (service in listOf("available", "no-keeper", "no-seat"))
+    test("two scarce barrels keep one real request per resident update, service=$service") {
+        residentRuntime { h ->
+            try {
+                val keeper = h.standingTavernkeeper()
+                val tavern = h.city.buildings.first { it.type == BuildingType.TAVERN }
+                val guest = h.city.workers.first { it.id == h.workerId }.copy(hunger = 0, inventory = emptyMap())
+                h.city = h.city.copy(workers = listOf(guest) + h.city.workers.filter { it.id == keeper && service != "no-keeper" })
+                if (service == "no-seat") h.world.getBlockAt(6, 64, 0).type = Material.STONE
+                val counter = CivResidentFoodSource(tavern.id, requireNotNull(tavern.control), CivPosition(8, 64, 0),
+                    contestedPortions = 1)
+                val self = counter.copy(container = CivPosition(4, 64, -1), standing = CivPosition(5, 64, 0))
+                h.world.getBlockAt(4, 64, -1).type = Material.BARREL
+                h.tavernServiceSource = counter
+                h.physicalFoodSource = self
+                val pickups = mutableListOf<CivResidentFoodSource>()
+                h.physicalFoodPickup = { selected -> pickups += selected; CompletableFuture<Settlement>() }
+                h.owner.residentLifeEnabled = true
+                val actor = h.actor()
+                actor.supplyRetryAt = 10_000
+                repeat(5) { h.owner.pulse(5_000L + it * 1_000L) }
+                actor.foodTurn shouldBe null
+                h.owner.pulse(10_000)
+                actor.foodTurn?.source shouldBe if (service == "available") counter else self
+                pickups shouldBe emptyList()
+                h.owner.pulse(11_000)
+                if (service == "available") {
+                    actor.mealVisit?.foodSource shouldBe counter
+                    actor.foodPickupSource shouldBe null
+                    pickups.none { it.container == self.container } shouldBe true
+                } else {
+                    actor.mealVisit shouldBe null
+                    pickups shouldBe listOf(self)
+                }
+            } finally { CivsWorksiteLayouts.installCatalog(emptyMap()) }
+        }
+    }
+
+    test("a guest with personal bread eats it instead of ordering the last shared portion") {
+        residentRuntime { h ->
+            try {
+                h.standingTavernkeeper()
+                val tavern = h.city.buildings.first { it.type == BuildingType.TAVERN }
+                h.tavernServiceSource = CivResidentFoodSource(tavern.id, requireNotNull(tavern.control),
+                    CivPosition(8, 64, 0), contestedPortions = 1)
+                h.owner.residentLifeEnabled = true
+                h.owner.pulse(5_000)
+                val visit = requireNotNull(h.actor().mealVisit)
+                visit.seat shouldBe null
+                visit.foodSource shouldBe null
+                visit.plan.source shouldBe CivResidentMealSource.CARRIED_BREAD
+                h.usingMainHand shouldBe true
+            } finally { CivsWorksiteLayouts.installCatalog(emptyMap()) }
+        }
+    }
+
+    test("hunger diagnostics count the whole roster and retain the last observed meal for a scoped resident") {
+        serviceScenario { h ->
+            h.start()
+            val workers = List(9) { index -> CivWorker(UUID.randomUUID(), "Resident $index", null,
+                hunger = if (index == 0) 7 else 0, life = CivResidentLife(awakeMinutes = 90,
+                    lastMealMinute = if (index == 8) 12 else 80, meals = 3)) }
+            h.replaceCityInMemory(h.city.copy(workers = workers))
+            fun row(id: UUID?) = (h.service.debugState("residents", h.city.id, id)["entries"] as List<*>).single() as Map<*, *>
+            val all = row(null)
+            all["truncated_workers"] shouldBe true
+            all["hungry"] shouldBe 8
+            all["max_hungry_unfed_awake_minutes"] shouldBe 78L
+            val resident = (row(workers.last().id)["workers"] as List<*>).single() as Map<*, *>
+            resident["awake_minutes"] shouldBe 90L
+            resident["last_meal_minute"] shouldBe 12L
+            resident["meals"] shouldBe 3L
+        }
+    }
+
+    for (blocked in listOf(false, true)) test("the last loaf gives the longest unfed real resident a walking turn, blocked=$blocked") {
+        residentRuntime(server = CivsWorksiteServerFixture()) { h ->
+            h.navigationNow = 2_000
+            h.holdNavigation = true
+            val point = CivPosition(0, 64, 0)
+            val hall = h.city.buildings.single().copy(control = point, entrance = CivPosition(0, 64, -2))
+            val nearby = h.city.workers.single().copy(hunger = 0,
+                life = CivResidentLife(awakeMinutes = 90, lastMealMinute = 80, meals = 4))
+            val distant = CivWorker(UUID(0, 101), "Hungry guest", null, hunger = 0, life = CivResidentLife(awakeMinutes = 60))
+            h.city = CivsRules.validate(h.city.copy(buildings = listOf(hall), workers = listOf(nearby, distant)))
+            h.world.getBlockAt(0, 64, 0).type = Material.BARREL
+            admitFoodStanceActors(h)
+            val first = h.actor(nearby.id)
+            val second = h.actor(distant.id)
+            first.npc.teleport(Location(h.world, -.5, 64.0, .5))
+            second.npc.teleport(Location(h.world, 6.5, 64.0, .5))
+            // A resident outside the actor cap has accrued more hunger, but cannot take a physical turn.
+            h.city = h.city.copy(workers = h.city.workers + distant.copy(id = UUID(0, 102),
+                life = CivResidentLife(awakeMinutes = 120)))
+            val source = CivResidentFoodSource(hall.id, point, CivPosition(1, 64, 0), contestedPortions = 1)
+            h.physicalFoodSource = source
+            val logistics = foodStanceLogistics(h)
+            val pickups = mutableListOf<UUID>()
+            h.physicalFoodPickup = { selected ->
+                val recipient = listOf(first, second).single { it.supplyPickup != null }
+                civsCanReachContainer(recipient.npc.location, selected.container, nearbyFoodPickup = true) shouldBe true
+                pickups += recipient.workerId
+                CompletableFuture<Settlement>()
+            }
+            val start = requireNotNull(h.navigationNow)
+            fun request(actor: CitizenActor, worker: CivWorker, at: Long) =
+                logistics.supplyFood(actor, h.city, worker, h.world, at)
+            request(first, nearby, start) shouldBe false
+            request(second, distant, start) shouldBe false
+            request(first, nearby, start + 1_000) shouldBe false
+            h.navigationNow = start + 1_000
+            request(second, distant, start + 1_000) shouldBe true
+            second.foodPickupSource?.container shouldBe point
+            first.foodPickupSource shouldBe null
+            pickups shouldBe emptyList()
+            if (blocked) {
+                repeat(20) { request(first, nearby, start + 2_000L + it * 1_000L) shouldBe false }
+                request(first, nearby, start + 22_000) shouldBe true
+                pickups shouldBe listOf(nearby.id)
+            } else {
+                h.releaseNavigation()
+                for (tick in 1..360) {
+                    h.navigate()
+                    if (tick % 10 == 0) {
+                        request(first, nearby, requireNotNull(h.navigationNow))
+                        request(second, distant, requireNotNull(h.navigationNow))
+                    }
+                    if (pickups.isNotEmpty()) break
+                }
+                withClue(h.owner.debug(h.city.id, null)) { pickups shouldBe listOf(distant.id) }
+            }
+            h.city.workers.sumOf { CivsEquipment.usableCount(it, "BREAD") } shouldBe 0
+            h.city.workers.all { it.hunger == 0 } shouldBe true
+        }
+    }
+})
+
 private fun foodStanceActor(h: ResidentRuntime, workerId: UUID): CitizenActor = h.owner.javaClass.getDeclaredField("actors").run {
     isAccessible = true
     requireNotNull((get(h.owner) as Map<*, *>)[workerId]) as CitizenActor

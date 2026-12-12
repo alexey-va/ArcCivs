@@ -24,6 +24,36 @@ class CivsResidentFoodReceiptTest : FunSpec({
     beforeEach { h = ResidentFoodFixture() }
     afterEach { h.close() }
 
+    for (stockChanged in listOf(false, true))
+    test("two scarce loaves reach two hungry bags once each, five at departure=$stockChanged") {
+        h.foodPhase(BuildingPhase.ACTIVE)
+        val first = h.worker
+        val second = first.copy(id = UUID.randomUUID(), name = "Second")
+        h.city = h.city.copy(workers = listOf(first, second))
+        h.barrel.setItem(0, ItemStack(Material.BREAD, 5))
+        val earlier = requireNotNull(h.observedFoodSource(first, h.feet))
+        earlier.contestedPortions shouldBe null
+        h.barrel.setItem(0, ItemStack(Material.BREAD, 2))
+        for ((index, worker) in h.city.workers.withIndex()) {
+            val source = if (stockChanged && index == 0) earlier else
+                requireNotNull(h.observedFoodSource(worker, h.feet)).also { it.contestedPortions shouldBe 2 - index }
+            val id = UUID.randomUUID()
+            val before = h.city
+            h.storage.reserve(before, id)
+            val plan = h.storage.prepareFoodPickup(before, worker.id, source, h.feet)
+            val after = before.copy(workers = before.workers.map { if (it.id == worker.id) plan.worker else it },
+                revision = before.revision + 1)
+            val tx = CivInventoryTransaction(id, before.id, before.revision, after, emptyList(), collected = plan.transfer)
+            h.storage.seal(tx)
+            repeat(2) { h.storage.reconcile(tx) shouldBe CivInventoryApplyResult.Applied }
+            h.storage.unlock(id)
+            h.city = after
+            (h.barrel.getItem(0)?.amount ?: 0) shouldBe 1 - index
+        }
+        h.city.workers.map { CivsEquipment.usableCount(it, "BREAD") } shouldBe listOf(1, 1)
+        h.city.workers.map { it.hunger } shouldBe listOf(0, 0)
+    }
+
     test("food discovery uses the detached holder and a stale observation cannot debit an empty barrel") {
         h.foodPhase(BuildingPhase.ACTIVE)
         h.barrel.setItem(0, ItemStack(Material.BREAD, 4))

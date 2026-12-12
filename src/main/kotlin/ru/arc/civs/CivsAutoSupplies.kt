@@ -135,7 +135,9 @@ internal class CivsAutoSupplies {
                         craftReserves[building.id] = required
                         require(building.id, required)
                     } else if (workers.isNotEmpty()) {
-                        val needs = CivsLogistics.desiredStock(city, building).toMutableMap()
+                        // Larger oven loads come from real local supplies. Imports still cover one recipe per baker.
+                        val needs = (if (building.type == BuildingType.BAKERY) CivsProduction.breadInputs(workers.size.toLong())
+                            else CivsLogistics.desiredStock(city, building)).toMutableMap()
                         if (building.type == BuildingType.FORESTER) {
                             val configured = CivsForestry.sapling(requireNotNull(CivsProduction.material(building)))
                             // An exact species uses the worker's existing seed allowance at this mill.

@@ -29,6 +29,10 @@ class CivsAutonomousTerraformTest : FunSpec({
         val blocked = CivPosition(1, 65, 14)
         CivsAutonomousTerraform.freshEntranceRoute(city, building, route, surface, CivAutonomousAccess(),
             listOf(CivBox(blocked, blocked)), emptyMap()) shouldBe route
+        val shoulder = civsTerrainKey(blocked.x, blocked.z)
+        val raised = surface.copy(columns = surface.columns + (shoulder to CivTerrainSurfaceColumn(blocked.y, true)))
+        CivsAutonomousTerraform.freshEntranceRoute(city, building, route, raised, CivAutonomousAccess(),
+            emptyList(), emptyMap(), protectedRoads = setOf(shoulder)) shouldBe route
         val draft = CivsAutonomousTerraform.draft(city, CivTerraformOption(building, 0), surface, reservedRoute = route)
         draft.route shouldBe route
         val columns = draft.columns.associateBy { civsTerrainKey(it.x, it.z) }
@@ -1383,6 +1387,50 @@ private fun checkTerrace(plan: CivTerraformPlan, draft: CivTerraformDraft, cells
 }
 
 class CivsRetainedRouteSupportTest : FunSpec({
+    test("an ordinary approach skips a paid centreline blocked at walking height without a perimeter reservation") {
+        val original = terraceCity()
+        val hall = original.buildings.single().copy(phase = BuildingPhase.ACTIVE)
+        val city = original.copy(buildings = listOf(hall))
+        val street = (0..13).map { CivPosition(0, 65, it) }
+        val access = CivAutonomousAccess(routes = mapOf(hall.id to street))
+        val blocked = street[8]
+        val key = civsTerrainKey(blocked.x, blocked.z)
+        val flat = terraceSurface { _, _ -> 64 }
+        val raised = flat.copy(columns = flat.columns + (key to CivTerrainSurfaceColumn(blocked.y, false, dirtPath = true)))
+        val preferred = street.mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }
+        val option = CivTerraformOption(terraceBuilder(city), 0)
+        val draft = CivsAutonomousTerraform.draft(city, option, raised, access, preferredRoads = preferred)
+        draft.route.none { it.x == blocked.x && it.z == blocked.z } shouldBe true
+        val cells = terraceCapture(draft, raised)
+        val plan = CivsAutonomousTerraform.materialize(draft, cells)
+        checkTerrace(plan, draft, cells)
+        plan.blocks.none { it.position.x == blocked.x && it.position.z == blocked.z } shouldBe true
+        CivsAutonomousTerraform.draft(city, option, flat, access, preferredRoads = preferred).route.contains(blocked) shouldBe true
+    }
+
+    test("a pinned farm can bypass a paid shoulder which cannot be regraded to the cheaper straight approach") {
+        val original = terraceCity()
+        val hall = original.buildings.single().copy(phase = BuildingPhase.ACTIVE)
+        val farm = terraceBuilder(original).copy(type = BuildingType.FARM, phase = BuildingPhase.SITE)
+        val city = original.copy(buildings = listOf(hall, farm))
+        val option = CivTerraformOption(farm, 0)
+        val shoulder = civsTerrainKey(0, 8)
+        val paid = setOf(shoulder)
+        val raised = terraceSurface { x, z -> if (x == 0 && z == 8) 69 else 64 }
+        val barriers = listOf(CivBox(CivPosition(-4, 60, 8), CivPosition(-1, 72, 8)),
+            CivBox(CivPosition(1, 60, 8), CivPosition(4, 72, 8)))
+        fun approach(surface: CivTerrainSurface) = CivsAutonomousTerraform.draft(city, option, surface,
+            additionalObstacles = barriers, protectedRoadColumns = paid)
+        val draft = approach(raised)
+        draft.route.none { civsTerrainKey(it.x, it.z) == shoulder } shouldBe true
+        draft.route.last() shouldBe farm.entrance
+        val cells = terraceCapture(draft, raised)
+        val plan = CivsAutonomousTerraform.materialize(draft, cells)
+        checkTerrace(plan, draft, cells)
+        plan.blocks.none { civsTerrainKey(it.position.x, it.position.z) in paid } shouldBe true
+        approach(terraceSurface { _, _ -> 64 }).route.contains(CivPosition(0, 65, 8)) shouldBe true
+    }
+
     test("an unpaid university goes around a retained road whose signed floor is now air") {
         val original = terraceCity()
         val hall = original.buildings.single().copy(phase = BuildingPhase.ACTIVE)

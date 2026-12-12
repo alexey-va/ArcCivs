@@ -150,6 +150,7 @@ internal class CitizenActor(val cityId: UUID, val workerId: UUID, val worldId: U
     var collectionHome: CivPosition? = null
     var foodSource: UUID? = null
     var foodPickupSource: CivResidentFoodSource? = null
+    var foodTurn: CitizenFoodTurn? = null
     var foodRouteFailure: CitizenFoodRouteFailure? = null
     var tavernService: CitizenTavernService? = null
     var tavernServiceFailure: CitizenTavernServiceFailure? = null

@@ -756,14 +756,16 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
     }
 
     /** An ordinary order may yield once to a prepared center, besides already admitted work and grade checks. */
-    fun admitDevelopment(city: Settlement): Boolean {
+    fun admitDevelopment(city: Settlement): Boolean = admitDevelopment(city, null)
+
+    fun admitDevelopment(city: Settlement, prioritySite: UUID?): Boolean {
         planningBuilders.remove(city.id)
         for (worker in city.workers) if (selected[worker.id]?.let { it.carriedOnly && it.work.upkeep?.waitingBatch == null } == true)
             selected.remove(worker.id)
-        return admit(city)
+        return admit(city, prioritySite = prioritySite)
     }
 
-    private fun admit(city: Settlement, requireGradePass: Boolean = true): Boolean {
+    private fun admit(city: Settlement, requireGradePass: Boolean = true, prioritySite: UUID? = null): Boolean {
         val firstAttempt = developmentWaiting.add(city.id)
         val finish = if (firstAttempt) preparedFinishes.remove(city.id) else null
         if (!eligible(city)) return true
@@ -781,7 +783,12 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             worker.assignment == work.buildingId && worker.completedCycles == work.cycle &&
                 worker.cargo == null && !CivsResidents.isChild(worker)
         } == true }
-        if (admitted || requireGradePass && !gradeChecks[city.id].isNullOrEmpty()) return false
+        if (admitted || requireGradePass && !gradeChecks[city.id].isNullOrEmpty()) {
+            // Only a waiting SITE may try its normal preflight while an unsealed repair is outstanding.
+            // Keep the selection and grade pass intact if the site fails. A committed order fences upkeep.
+            return prioritySite != null && prioritySite in city.constructionQueue.orEmpty() &&
+                city.building(prioritySite)?.phase == BuildingPhase.SITE && city.constructionOrder(prioritySite) == null
+        }
         if (finish == null || city.inventory?.mode != CivStorageMode.PHYSICAL) return true
         builderClaims[city.id] = finish
         return currentClaim(city) == null

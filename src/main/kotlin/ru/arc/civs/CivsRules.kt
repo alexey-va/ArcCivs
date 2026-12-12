@@ -574,7 +574,7 @@ object CivsRules {
         city: Settlement, actor: UUID, workerId: UUID, assignmentId: UUID,
         expectedCompletedCycles: Long, expectedNextDeliveryAt: Long, now: Long, outputHandled: Boolean = false,
         craftJob: CivCraftJob? = null, equipmentAfter: List<CivResidentItem?>? = null,
-        acceleratedBuilder: Boolean = false,
+        acceleratedBuilder: Boolean = false, bakeryLoaves: Long? = null,
     ): Settlement {
         authorized(city, actor)
         check(city.autonomy?.paused != true, "autonomy-paused")
@@ -590,7 +590,7 @@ object CivsRules {
         if (craftJob != null) check(CivsCarpentry.valid(city, worker, craftJob), "stale-delivery")
         check(equipmentAfter == null || craftJob?.let(CivsCarpentry::recipe)?.stripping == true, "invalid-delivery")
         check(craftJob?.let(CivsCarpentry::recipe)?.stripping != true || equipmentAfter != null, "invalid-delivery")
-        val productionInputs = craftJob?.inputs ?: CivsProduction.inputs(building)
+        val productionInputs = craftJob?.inputs ?: CivsProduction.deliveryInputs(city, building, worker, bakeryLoaves)
         var stock = city.stock
         var pendingStock = worker.pendingStock
         var construction = city.construction

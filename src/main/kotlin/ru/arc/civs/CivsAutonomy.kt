@@ -72,15 +72,16 @@ object CivsAutonomy {
     ): Settlement = CivsRules.validate(CivsRules.found(id, owner, name, worldId, center, radius, style, townHall, now)
         .let { city -> city.copy(autonomy = CivAutonomy(layoutHalfWidth = CivsSettlementGrowth.initialHalfWidth(city))) })
 
+    private fun goal(city: Settlement, building: CivBuilding) = goal(city, building.type,
+        if (building.phase == BuildingPhase.SITE) 1 else if (CivsPlanBoardBlueprint.needsRefit(building)) building.level
+            else building.level + 1, building.id)
+
     /** Finish accepted sites before adding another; the hall waits for a real hut and sustainable producers. */
     fun nextGoal(city: Settlement, maximumLevel: (CivBuilding) -> Int = { it.type.maxLevel }): CivAutonomyGoal? {
         if (city.autonomy?.paused != false || city.pendingDeletion != null || city.construction != null) return null
-        fun goal(building: CivBuilding) = goal(city, building.type,
-            if (building.phase == BuildingPhase.SITE) 1 else if (CivsPlanBoardBlueprint.needsRefit(building)) building.level
-                else building.level + 1, building.id)
         val hut = city.buildings.firstOrNull { it.type == BuildingType.BUILDER_HUT }
         if (hut == null) return goal(city, BuildingType.BUILDER_HUT, 1, null)
-        if (hut.phase == BuildingPhase.SITE) return goal(hut)
+        if (hut.phase == BuildingPhase.SITE) return goal(city, hut)
         val physical = city.inventory?.mode == CivStorageMode.PHYSICAL
         val hallPrerequisites = if (physical) listOf(BuildingType.BUILDER_HUT, BuildingType.FORESTER, BuildingType.QUARRY)
             else baseProfile.takeWhile { it != BuildingType.TOWN_HALL }
@@ -89,18 +90,36 @@ object CivsAutonomy {
         }
         city.constructionQueue.orEmpty().mapNotNull(city::building).filter { it.type != BuildingType.DECORATION }.firstOrNull {
             it.type != BuildingType.TOWN_HALL || it.phase != BuildingPhase.SITE || hallReady
-        }?.let { return goal(it) }
+        }?.let { return goal(city, it) }
         city.buildings.filter { it.phase == BuildingPhase.SITE && it.type !in setOf(BuildingType.TOWN_HALL, BuildingType.DECORATION) }
-            .minByOrNull { profile.indexOf(it.type) }?.let { return goal(it) }
+            .minByOrNull { profile.indexOf(it.type) }?.let { return goal(city, it) }
         city.buildings.firstOrNull(CivsPlanBoardBlueprint::needsRefit)?.let {
             return goal(city, BuildingType.PLAN_BOARD, it.level, it.id)
         }
         // Physical construction keeps its ordinary per-row supplies instead of waiting for another plot.
         if (physical && hallReady) city.buildings.firstOrNull {
             it.type == BuildingType.TOWN_HALL && it.phase == BuildingPhase.SITE
-        }?.let { return goal(it) }
+        }?.let { return goal(city, it) }
+        val workshop = workshopGoal(city)
+        if (workshop != null) {
+            // A new storage request can arrive after the ordinary parcel was adopted but before its
+            // SITE exists. Finish that one reservation first. The workshop request remains durable.
+            val plan = city.autonomy.plan ?: return workshop
+            val plot = plan.plots.singleOrNull { !it.isGarden() && city.building(it.building.id) == null }
+                ?: return workshop
+            val building = plot.building
+            if (building.type == workshop.type || building.level != 1 || building.type !in plotTypes ||
+                plan.routes[building.id.toString()]?.lastOrNull() != building.entrance) return workshop
+            return profileGoal(city, maximumLevel)?.takeIf {
+                it.type == building.type && it.targetLevel == 1 && it.buildingId == null &&
+                    CivsSettlementPlans.next(city, it.type) == plot
+            } ?: workshop
+        }
+        return profileGoal(city, maximumLevel)
+    }
+
+    private fun profileGoal(city: Settlement, maximumLevel: (CivBuilding) -> Int): CivAutonomyGoal? {
         val hall = city.buildings.first { it.type == BuildingType.TOWN_HALL }
-        workshopGoal(city)?.let { return it }
         var hallUpgrade: CivAutonomyGoal? = null
         for (type in baseProfile) {
             val existing = city.buildings.firstOrNull { it.type == type }
@@ -109,16 +128,16 @@ object CivsAutonomy {
                 if (type == BuildingType.PLAN_BOARD && CivsRules.buildingCount(city) >= CivsRules.MAX_BUILDINGS) continue
                 return goal(city, type, 1, null)
             }
-            if (existing.phase == BuildingPhase.SITE) return goal(existing)
+            if (existing.phase == BuildingPhase.SITE) return goal(city, existing)
             if (type == BuildingType.HOUSE && existing.phase == BuildingPhase.ACTIVE) {
                 if (hall.phase == BuildingPhase.ACTIVE && hall.level == 1 && maximumLevel(hall) >= 2) {
-                    val upgrade = goal(hall)
+                    val upgrade = goal(city, hall)
                     if (upgrade.ready) return upgrade
                     hallUpgrade = upgrade
                 }
                 if (hall.level >= 2) city.buildings.asSequence()
                     .filter { needsFamilyHomeUpgrade(city, it) && maximumLevel(it) > it.level }
-                    .map { goal(it) }.firstOrNull { it.ready }?.let { return it }
+                    .map { goal(city, it) }.firstOrNull { it.ready }?.let { return it }
             }
         }
         if (city.buildings.count { it.type == BuildingType.HOUSE } < 3 && CivsRules.buildingCount(city) < CivsRules.MAX_BUILDINGS)
@@ -133,7 +152,7 @@ object CivsAutonomy {
             if (CivsResearch.required(type, 1)?.let { !CivsResearch.has(city, it) } == true) continue
             val building = city.buildings.firstOrNull { it.type == type }
             if (building == null) return goal(city, type, 1, null)
-            if (building.phase == BuildingPhase.SITE) return goal(building)
+            if (building.phase == BuildingPhase.SITE) return goal(city, building)
         }
         if (CivsResearch.has(city, CivResearchId.MATERIALS)) {
             for (type in listOf(BuildingType.UNIVERSITY, BuildingType.SMELTERY, BuildingType.CRUSHER)) {
@@ -155,7 +174,7 @@ object CivsAutonomy {
                         it.level < minOf(it.type.maxLevel, maximumLevel(it), hall.level) &&
                         CivsResearch.required(type, it.level + 1)?.let { required -> !CivsResearch.has(city, required) } != true
                     } ?: continue
-                    return goal(building)
+                    return goal(city, building)
                 }
                 val types = lateGrowthTypes(city)
                 val next = plannedGrowthAlternative(city, types) ?: types.firstOrNull()
@@ -285,7 +304,8 @@ object CivsAutonomy {
 
     internal fun infrastructureDue(city: Settlement, ordinary: CivAutonomyGoal?): Boolean {
         if (ordinary?.ready == true) {
-            if (city.autonomy?.requestedWorkshop != null && ordinary == workshopGoal(city)) return false
+            if (city.autonomy?.requestedWorkshop != null && ordinary.buildingId == null &&
+                workshopGoal(city) != null) return false
             val housingPriority = when (ordinary.type) {
                 BuildingType.HOUSE -> if (ordinary.targetLevel == 1)
                     city.buildings.none { it.type == BuildingType.HOUSE && it.phase == BuildingPhase.ACTIVE }

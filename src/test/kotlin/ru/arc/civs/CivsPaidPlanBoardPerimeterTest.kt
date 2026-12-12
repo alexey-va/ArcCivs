@@ -82,6 +82,19 @@ class CivsPaidPlanBoardPerimeterTest : FunSpec({
         access.routes.forEach { (id, route) -> grown.routes[id.toString()] shouldBe route }
         CivsAutonomousGeometry.overlaps(plot.envelope, gate.bounds) shouldBe false
         val route = grown.routes.getValue(plot.building.id.toString())
+        if (type == BuildingType.TAVERN) {
+            // A full producer requested a workshop between adopting the tavern and admitting its site.
+            val pressure = city.copy(autonomy = city.autonomy!!.copy(plan = grown, requestedWorkshop = BuildingType.SAWMILL))
+            CivsAutonomy.nextGoal(pressure)?.type shouldBe type
+            CivsSettlementGrowth.profile(civsPlanBoardCapture(pressure)).last() shouldBe type
+            CivsAutonomy.infrastructureDue(pressure, CivsAutonomy.nextGoal(pressure)) shouldBe false
+            val finished = pressure.copy(buildings = pressure.buildings + plot.building.copy(phase = BuildingPhase.ACTIVE))
+            CivsAutonomy.nextGoal(finished)?.type shouldBe BuildingType.SAWMILL
+            val broken = grown.copy(routes = grown.routes - plot.building.id.toString())
+            CivsAutonomy.nextGoal(pressure.copy(autonomy = pressure.autonomy!!.copy(plan = broken)))?.type shouldBe BuildingType.SAWMILL
+            val invalid = grown.copy(version = -1)
+            CivsAutonomy.nextGoal(pressure.copy(autonomy = pressure.autonomy.copy(plan = invalid)))?.type shouldBe BuildingType.SAWMILL
+        }
         val draft = CivsAutonomousTerraform.draft(city, CivTerraformOption(plot.building.copy(bounds = plot.envelope), 0),
             surface, access, grown.walls, reservedRoute = route, protectedRoadColumns = paidRoadColumns)
         draft.columns.any { it.preserve && civsTerrainKey(it.x, it.z) in paidRoadColumns } shouldBe true

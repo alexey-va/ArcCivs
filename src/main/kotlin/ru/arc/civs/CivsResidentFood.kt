@@ -4,7 +4,11 @@ import java.util.UUID
 
 /** A real container and its pickup position; the receipt owner rechecks live contents and reach. */
 data class CivResidentFoodSource(val buildingId: UUID, val container: CivPosition, val standing: CivPosition,
-    val material: String = "BREAD", val servingFor: UUID? = null, val servingTicket: UUID? = null)
+    val material: String = "BREAD", val servingFor: UUID? = null, val servingTicket: UUID? = null,
+    /** A planning hint for scarce shared food. The receipt still debits the actual plain slots. */
+    val contestedPortions: Int? = null) {
+    internal val pickupLimit get() = if (contestedPortions == null) CivsResidentFood.BATCH else 1
+}
 
 /** FOOD is converted once at 1:1. Pickup transfers existing bread; neither transition feeds a resident. */
 data class CivResidentFoodReceipt(val buildingId: UUID, val stockBefore: Stock, val materialized: Int = 0,
@@ -59,6 +63,20 @@ data class CivResidentFoodReceipt(val buildingId: UUID, val stockBefore: Stock, 
 internal object CivsResidentFood {
     // Retain the existing four-bread supply batch; no new hunger, reward or production rate.
     const val BATCH = 4
+
+    /** Only the last portions in a shared store need a turn. Private supplies retain their usual batch. */
+    fun contestedPortions(city: Settlement, building: CivBuilding, stock: Long): Int? {
+        if (stock < 1L || stock >= city.workers.size + BATCH - 1L || !reserveBuilding(city, building)) return null
+        val hungry = city.workers.count { it.cargo == null && CivsResidents.hunger(it) <= 6 }
+        // The usual batch is safe only when it leaves at least one unit per other hungry resident.
+        return stock.toInt().takeIf { hungry > 1 && it - BATCH < hungry - 1 }
+    }
+
+    fun unfedMinutes(worker: CivWorker): Long? = worker.life?.let { it.awakeMinutes - (it.lastMealMinute ?: 0L) }
+
+    val mealPriority = compareBy<CivWorker>(CivsResidents::hunger)
+        .thenByDescending { unfedMinutes(it) ?: 0L }
+        .thenBy { it.id }
 
     fun allowsNearbyPickup(city: Settlement, servingFor: UUID?, servingTicket: UUID?): Boolean =
         city.inventory?.mode != CivStorageMode.VIRTUAL && servingFor == null && servingTicket == null

@@ -7,6 +7,13 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import java.util.concurrent.ConcurrentLinkedQueue
 
+internal class CitizenFoodTurn(val source: CivResidentFoodSource, val since: Long) {
+    var lastSeen = since
+
+    fun matches(other: CivResidentFoodSource) = source.container == other.container &&
+        source.buildingId == other.buildingId && source.material == other.material
+}
+
 internal fun CitizenActor.canReachSelectedFood(city: Settlement, source: CivResidentFoodSource): Boolean {
     if (traversal != null) return false
     val nearbyFoodPickup = outputReturn != source.buildingId &&
@@ -55,6 +62,27 @@ internal class CivsCitizenLogistics(
 
     fun collectedPending(actor: CitizenActor): Boolean = collectedRequests.pending(actor.workerId, actor.instanceId)
 
+    /** Collect one round of real requests before dispatching scarce portions. Waiting residents keep working.
+     * An absent actor has no turn. A blocked trip loses its head start without cancelling its physical route. */
+    fun foodTurn(actor: CitizenActor, city: Settlement, worker: CivWorker, source: CivResidentFoodSource, now: Long): Boolean {
+        var left = source.contestedPortions ?: return true
+        val turn = actor.foodTurn?.takeIf { it.matches(source) && now - it.lastSeen in 0L..2_000L }
+            ?: CitizenFoodTurn(source, now).also { actor.foodTurn = it }
+        turn.lastSeen = now
+        if (now - turn.since < 1_000L) return false
+        for (other in city.workers) {
+            if (other.id == worker.id) continue
+            val peer = runtime.actors[other.id] ?: continue
+            val request = peer.foodTurn ?: continue
+            if (!request.matches(source)) continue
+            val trip = peer.foodPickupSource ?: peer.mealVisit?.foodSource
+            val ahead = if (trip != null) request.matches(trip) && now - request.lastSeen in 0L..20_000L
+                else now - request.lastSeen in 0L..2_000L && CivsResidentFood.mealPriority.compare(other, worker) < 0
+            if (ahead && --left == 0) return false
+        }
+        return true
+    }
+
     fun supplyFood(actor: CitizenActor, city: Settlement, worker: CivWorker, world: World, now: Long): Boolean {
         if (actor.residentYield != null || actor.cycle.phase in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING)) return false
         if (now < actor.supplyRetryAt && (actor.foodSource == null || actor.foodRouteFailure == null)) return false
@@ -68,7 +96,11 @@ internal class CivsCitizenLogistics(
             return true
         }
         if (needsFood) {
-            val candidate = actor.foodPickupSource ?: residentFoodSource(city, worker)
+            // A viable tavern order already joined its queue on this update. Don't replace it with a different barrel.
+            if (actor.foodPickupSource == null && actor.foodTurn?.lastSeen == now) return false
+            val candidate = actor.foodPickupSource ?: residentFoodSource(city, worker)?.takeIf {
+                foodTurn(actor, city, worker, it, now)
+            }
             if (candidate != null) {
                 if (actor.foodPickupSource != candidate) {
                     workRuntime.rememberWorkDetour(actor)
@@ -130,6 +162,7 @@ internal class CivsCitizenLogistics(
         // Only a failed route needs the same origin for its next approach. Occupied sides release the detour.
         actor.foodSource = source.buildingId.takeIf { routes.failedFoodApproach(actor, source) != null }
         actor.foodPickupSource = null
+        actor.foodTurn = null
         actor.supplyRetryAt = now + 5_000
     }
 
@@ -185,6 +218,7 @@ internal class CivsCitizenLogistics(
             } ?: continue
             actor.supplyPickup = null
             actor.foodPickupSource = null
+            actor.foodTurn = null
             val error = (completion.error as? CompletionException)?.cause ?: completion.error
             if (error != null) {
                 actor.foodSource = null

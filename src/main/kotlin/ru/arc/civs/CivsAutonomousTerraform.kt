@@ -23,8 +23,15 @@ internal data class CivTerrainSurfaceColumn(val groundY: Int, val natural: Boole
     val dirtPath: Boolean = false, val cleanGrass: Boolean = false)
 
 /** A surveyed solid surface in the two walking cells rules out this signed floor before native capture. */
-private fun CivTerrainSurfaceColumn.mayRetainFloor(floorY: Int): Boolean =
+internal fun CivTerrainSurfaceColumn.mayRetainFloor(floorY: Int): Boolean =
     topY >= floorY && !((natural || dirtPath) && groundY in floorY + 1..floorY + 2)
+
+private fun CivTerrainSurfaceColumn.hasRoadGrade(grade: Int): Boolean = groundY == grade && topY == grade
+
+/** Signed walking points fix the grade. A protected shoulder without a point keeps its surveyed surface. */
+private fun CivTerrainSurfaceColumn.acceptsRouteGrade(grade: Int, signed: CivPosition?, paid: Boolean): Boolean =
+    if (signed == null) !paid || hasRoadGrade(grade)
+    else signed.y - 1 == grade && (!paid || mayRetainFloor(grade))
 
 /** Native capture covers [supportY, maxOf(surfaceY, groundY) + 2]. */
 internal data class CivTerraformColumn(val x: Int, val z: Int, val groundY: Int, val floorY: Int,
@@ -363,7 +370,21 @@ internal object CivsAutonomousTerraform {
         }
         val routeObstacles = obstacles + additionalObstacles + portObstacles
         val routeFailures = sortedMapOf<String, Int>()
-        val preparedRoute by lazy { RoutePreparation(surface, standing, preferredRoads, building, protectedRoads) }
+        // Paid centrelines are immutable even outside perimeter planning.
+        // Future SITE routes can still be graded, so keep them out of this check.
+        val checkedRoads by lazy {
+            LongOpenHashSet(protectedRoads).apply {
+                fun include(feet: CivPosition) {
+                    val key = civsTerrainKey(feet.x, feet.z)
+                    if (key in standing) add(key)
+                }
+                for (owner in city.buildings) if (owner.phase == BuildingPhase.ACTIVE && owner.id != building.id) {
+                    access.routes[owner.id]?.forEach(::include)
+                    owner.transit?.forEach(::include)
+                }
+            }
+        }
+        val preparedRoute by lazy { RoutePreparation(surface, standing, preferredRoads, building, checkedRoads) }
         // A short facing link may lack room to grade into the flat apron; the ordinary guarded search can approach from the side.
         val candidate = reservedRoute?.also { points ->
             if (points.isEmpty() || points.size > MAXIMUM_ROUTE_LENGTH || points.last() != building.entrance ||
@@ -381,7 +402,7 @@ internal object CivsAutonomousTerraform {
             mapOf("stage" to "route-search") + routeFailures.mapValues { it.value.toString() })
         // A reservation has an existing route witness. New journals can pay for the straight entry from the outset.
         val route = if (reservedRoute != null) candidate else
-            freshEntranceRoute(city, building, candidate, surface, access, routeObstacles, standing, protectedRoads)
+            freshEntranceRoute(city, building, candidate, surface, access, routeObstacles, standing, checkedRoads)
         if (route.any { civsTerrainKey(it.x, it.z) in waterColumns }) throw CivsRejection("autonomy-no-path")
         val columns = linkedMapOf<Long, CivTerraformColumn>()
         val wallRoadProfiles by lazy {
@@ -407,7 +428,7 @@ internal object CivsAutonomousTerraform {
                 if (building.type == BuildingType.GATE) abs(it.toLong() - ground) <= 1 else it == ground
             }
             val publicRoad = key in protectedRoads
-            if (publicRoad && protected == null && (native.groundY != ground || native.topY != ground)) throw CivsRejection("autonomy-no-path",
+            if (publicRoad && protected == null && !native.hasRoadGrade(ground)) throw CivsRejection("autonomy-no-path",
                 mapOf("stage" to "retained-road-grade", "x" to "$x", "z" to "$z"))
             val retained = preserve || protected != null || pathFloor != null || publicRoad
             val targetGround = if (protected == null && pathFloor != null) pathFloor else ground
@@ -611,7 +632,7 @@ internal object CivsAutonomousTerraform {
                 !p.natural && !(p.dirtPath && p.groundY == grade && p.topY == grade) ||
                 abs(p.groundY.toLong() - grade) > MAXIMUM_CHANGE || grade <= surface.minHeight || feet.y + 1 >= surface.maxHeight ||
                 obstacles.any { CivsAutonomousGeometry.horizontalContains(it, feet) } ||
-                standing[key]?.y?.let { it != feet.y } == true || grade > p.topY && key in protectedRoads) return candidate
+                !p.acceptsRouteGrade(grade, standing[key], key in protectedRoads)) return candidate
         }
         return projected
     }
@@ -813,7 +834,8 @@ internal object CivsAutonomousTerraform {
         fun connected(prefix: List<CivPosition>): List<CivPosition>? {
             if (prefix.any { p ->
                     val key = civsTerrainKey(p.x, p.z)
-                    key in prepared.protectedRoads && surface.columns[key]?.let { it.loaded && it.mayRetainFloor(p.y - 1) } != true ||
+                    val native = surface.columns[key]
+                    native?.loaded != true || !native.acceptsRouteGrade(p.y - 1, standing[key], key in prepared.checkedRoads) ||
                         obstacles.any { CivsAutonomousGeometry.horizontalContains(it, p) }
                 }) return null
             val join = prefix.last()
@@ -834,7 +856,7 @@ internal object CivsAutonomousTerraform {
         val road = access.infrastructure.filter { it.type == BuildingType.ROAD }.flatMap { it.transit }
             .associateBy { civsTerrainKey(it.x, it.z) }
         val roadPreference by lazy { preferred + road.keys }
-        val roadPreparation by lazy { RoutePreparation(surface, standing, roadPreference, building, prepared.protectedRoads) }
+        val roadPreparation by lazy { RoutePreparation(surface, standing, roadPreference, building, prepared.checkedRoads) }
         for (distance in 2..6) {
             val join = road[civsTerrainKey(entry.x + dx * distance, entry.z + dz * distance)] ?: continue
             if (civsTerrainKey(join.x - dz, join.z - dx) !in road ||
@@ -872,7 +894,7 @@ internal object CivsAutonomousTerraform {
 
     /** One immutable input family; every source depot shares its maps and each destination's reverse field. */
     private class RoutePreparation(surface: CivTerrainSurface, standing: Map<Long, CivPosition>, preferredRoads: Set<Long>,
-        building: CivBuilding, val protectedRoads: Set<Long> = emptySet()) {
+        building: CivBuilding, val checkedRoads: LongOpenHashSet = LongOpenHashSet()) {
         val columns = surface.copyColumns()
         val retained = Long2ObjectOpenHashMap<CivPosition>(standing)
         val preferred = LongOpenHashSet(preferredRoads)
@@ -958,9 +980,9 @@ internal object CivsAutonomousTerraform {
             }
             if (horizontal < 0 || goalApproach.contains(key) && y != target.y ||
                 prepared.entranceApron.contains(key) && y != building.entrance.y - 1) return false
-            // Future reservations may be graded. A paid floor must leave room for the walker.
-            retained.get(key)?.let { return native.loaded && y == it.y - 1 && (key !in prepared.protectedRoads || native.mayRetainFloor(y)) }
-            return native.loaded && native.natural && abs(native.groundY - y) <= MAXIMUM_CHANGE
+            val signed = retained.get(key)
+            if (!native.loaded || !native.acceptsRouteGrade(y, signed, prepared.checkedRoads.contains(key))) return false
+            return signed != null || native.natural && abs(native.groundY - y) <= MAXIMUM_CHANGE
         }
         // A frontage is a visual preference, not permission to invent an approach. Reject an
         // unsafe short stub before searching and use the ordinary real entrance in the same search.

@@ -493,7 +493,7 @@ internal object CivsSettlementPlans {
         val prior = current(city)
         val actual = city.buildings.filter { !it.type.isInfrastructure && it.type != BuildingType.DECORATION }.map { it.type }
         val paidInfrastructure = city.buildings.filter { it.type.isInfrastructure }.mapTo(hashSetOf()) { it.id }
-        val recoverCivic = paidCivicStage(city, surface, retained, profile) != null
+        var civicFallbackAvailable = paidCivicStage(city, surface, retained, profile) != null
         val exteriorTarget = profile.lastOrNull()?.takeIf { type ->
             prior != null && type in CivsSettlementLayout.exteriorTypes && profile.dropLast(1) == actual &&
                 paidInfrastructure.isEmpty() && retained.infrastructure.isEmpty() &&
@@ -568,7 +568,17 @@ internal object CivsSettlementPlans {
                     deferExteriorGate(city, prior, original, retained, freshExteriorTarget, failure)?.let { return it }
                 if (continuingExterior != null && retainedJunction == null && retainedGateJunction(failure, retained))
                     retainedJunction = failure
-                if (recoverCivic && !routeBudget && civicObstruction(failure)) civicRefusal = failure
+                if (civicFallbackAvailable && !routeBudget && civicObstruction(failure)) {
+                    // The town already owes a ring. If that ring still fails, prove the ordinary parcel
+                    // against the paid roads before spending route budgets on speculative wider rings.
+                    if (prior?.deferredPerimeter != null && width == prior.halfWidth &&
+                        failure.values["stage"] == "infrastructure") {
+                        deferCivicParcel(city, templates, surface, retained, profile, failure)?.let { return it }
+                        // The fallback already surveyed every width on this immutable capture.
+                        civicFallbackAvailable = false
+                        civicRefusal = null
+                    } else civicRefusal = failure
+                }
                 if (ordinaryWithoutNewPerimeter == null)
                     ordinaryWithoutNewPerimeter = deferredForecast(forecast, failure, routeBudget)
                 if (redrawTarget != null) {

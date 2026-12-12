@@ -342,6 +342,23 @@ class CivsSettlementPlanGrowthTest : FunSpec({
             shouldThrow<CivsRejection> {
                 CivsSettlementPlans.prepareGrowth(city, templates, unavailable, access, profile)
             }.reason shouldBe "autonomy-layout-obstructed"
+
+            // A second speculative ring can exhaust the route budget. A valid parcel within the
+            // already deferred ring must be tried first, on the same paid road capture.
+            val marker = CivDeferredPerimeter(CivsSettlementPlans.CIVIC_PERIMETER, warehouse.id, warehouse.anchor)
+            val deferred = city.copy(radius = 98, autonomy = city.autonomy!!.copy(plan = plan.copy(deferredPerimeter = marker)))
+            val widths = mutableListOf<Int>()
+            every { CivsSettlementPlans.prepare(any(), any(), any(), any(), any(), any(), any(), any(), any()) } answers {
+                val width = arg<Int>(6)
+                widths.add(width)
+                if (width > 72) throw CivsRejection("autonomy-search-budget")
+                throw CivsRejection("autonomy-layout-obstructed", mapOf("stage" to "infrastructure", "infrastructure-slope" to "1"))
+            }
+            CivsSettlementGrowth.halfWidths(deferred) shouldBe listOf(72, 74)
+            val reused = CivsSettlementPlans.prepareGrowth(deferred, templates, settlementPlanSurface(deferred), access, profile)
+            widths shouldBe listOf(72)
+            reused.deferredPerimeter?.stage shouldBe CivsSettlementPlans.HOUSING_PERIMETER
+            access.routes.forEach { (id, paid) -> reused.routes[id.toString()] shouldBe paid }
         } finally {
             unmockkObject(CivsSettlementPlans)
         }

@@ -497,7 +497,9 @@ internal class CivsAutonomousPlacement(
         @Volatile private var routeRefreshed = false
         private var keepOriginalApproach = false
         @Volatile private var nativeTerrainRejected = false
+        @Volatile private var lastNoPath = emptyMap<String, String>()
         private var rejectedRetainedFloor: CivPosition? = null
+        private val blockedApproaches = linkedSetOf<CivBox>()
         private var preferredPending = initialPlan != null
         private var remainingPrepared = skipPrepared
         private var preferredTerrace = false
@@ -512,7 +514,8 @@ internal class CivsAutonomousPlacement(
             "candidate_source" to candidateSource, "frontage_candidates" to frontageCandidates,
             "infill_candidates" to infillCandidates, "grading_samples" to gradingSamples,
             "catalog_source" to resolvedCatalogEntry, "families_tried" to familiesTried, "attempted" to attempted,
-            "route_refreshed" to routeRefreshed, "preferred_terraces_attempted" to preferredAttempts)
+            "route_refreshed" to routeRefreshed, "last_no_path" to lastNoPath,
+            "preferred_terraces_attempted" to preferredAttempts)
 
         private fun frame(): CivSettlementFrame = CivsSettlementLayout.frame(city).let { frame ->
             if (adopted?.perimeterEntrances != null) frame else CivsPerimeterCrossings.adapt(
@@ -542,6 +545,7 @@ internal class CivsAutonomousPlacement(
                 }
                 await(world.autonomousHeightField(city, hall, hall, waterColumns, markWaterTop = protectPaidGateFloors)) { field ->
                     surface = field; columns = field.columns.size
+                    access = access.withSurveyedHallApron(city, field)
                     if (wallInfill != null) {
                         val (piece, buildable) = CivsWallInfill.prepare(city, wallInfill, field, access, acceptedWork)
                         surface = buildable
@@ -725,7 +729,7 @@ internal class CivsAutonomousPlacement(
             await(world.autonomousHeightField(nativeCity, first.building, previous, waterColumns)) { field ->
                 surface = if (infrastructure && pinned != null) CivsWallInfill.acceptedSurface(city, pinned.building, field, access) else field
                 columns = field.columns.size
-                if (!infrastructure) access = access.withSurveyedHallApron(city, field)
+                access = access.withSurveyedHallApron(city, field)
                 gradeSurface()
             }
         }
@@ -816,7 +820,7 @@ internal class CivsAutonomousPlacement(
             }
             val draft = try { if (preferredTerrace) preferredDraft(option) else CivsAutonomousTerraform.draft(city, option, surface, access,
                 (if (pinned != null && !infrastructure && pinnedRoute == null) emptyList()
-                    else frame().wallObstacles) + futureObstacles,
+                    else frame().wallObstacles) + futureObstacles + (if (reservedRoute == null) blockedApproaches else emptySet()),
                 infrastructureFloors, waterFoundations = piece?.waterFoundations.orEmpty(),
                 reservedRoute = paidApproach?.route ?: reservedRoute,
                 preferredRoads = access.publicRoutes(city).values.flatten().mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) },
@@ -832,7 +836,16 @@ internal class CivsAutonomousPlacement(
                     val x = refusal.values["x"]?.toIntOrNull()
                     val y = refusal.values["y"]?.toIntOrNull()
                     val z = refusal.values["z"]?.toIntOrNull()
-                    if (x != null && y != null && z != null) rejectedRetainedFloor = CivPosition(x, y, z)
+                    if (x != null && y != null && z != null) {
+                        val floor = CivPosition(x, y, z)
+                        rejectedRetainedFloor = floor
+                        // Only the approach can move. A different stance cannot fix a mandatory paid floor inside a road.
+                        if (CivsAutonomousGeometry.horizontalContains(draft.building.bounds, floor)) {
+                            roadApproaches.remove(draft.building.id)
+                        } else if (draft.route.indexOf(floor.copy(y = y + 1)) in 1 until draft.route.lastIndex) {
+                            blockedApproaches += CivBox(floor, floor)
+                        }
+                    }
                 }
                 retryApproach(failure)
             }) { terrain ->
@@ -892,7 +905,7 @@ internal class CivsAutonomousPlacement(
                     CivsSettlementPlans.portReservations(metadata.proof) }.orEmpty() })
             val roads = (hinted.routes - CivsWallApproachCleanup.retired(city, access.routes)).values.flatten()
                 .mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }
-            val planned = CivsAutonomousTerraform.draft(virtual, option, surface, hinted, intent.walls, preferredRoads = roads,
+            val planned = CivsAutonomousTerraform.draft(virtual, option, surface, hinted, intent.walls + blockedApproaches, preferredRoads = roads,
                 protectedRoadColumns = protectedRoadColumns)
             // Only this second draft reaches native capture: unpaid intent never claims an already-built road.
             val standing = hinted.standing(virtual, buildingId)
@@ -918,6 +931,7 @@ internal class CivsAutonomousPlacement(
                 return
             }
             rejections.merge(cause.reason, 1, Int::plus)
+            if (cause.reason == "autonomy-no-path") lastNoPath = cause.values + ("phase" to phase)
             // All primary pieces get their turn before another proven stance for the same unpaid road.
             val road = selected
             if (cause.reason == "autonomy-no-path" && road?.type == BuildingType.ROAD && options.size < MAXIMUM_OPTIONS) {
@@ -925,7 +939,8 @@ internal class CivsAutonomousPlacement(
                     options = options + CivTerraformOption(road.copy(entrance = it.next()), 0)
                 }
             }
-            if (!routeRefreshed && pinned != null && previous?.phase == BuildingPhase.SITE && pinnedRoute != null &&
+            if (!routeRefreshed && pinned != null && previous?.phase == BuildingPhase.SITE &&
+                (pinnedRoute != null || blockedApproaches.isNotEmpty()) &&
                 cause.reason == "autonomy-no-path") {
                 // A SITE owns its geometry, not an obsolete approach. Retry this same fixed
                 // option once through the bounded current route and native capture guards.

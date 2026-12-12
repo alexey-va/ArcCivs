@@ -740,6 +740,43 @@ class CivsAutonomousPlacementTest : FunSpec({
         }
     }
 
+    for (sealed in listOf(false, true))
+    test("a queued farm can detour around a newly obstructed paid street without changing the street or site sealed=$sealed") {
+        spatialScenario { s ->
+            val base = spatialBlueprint(UUID.randomUUID(), s.city.worldId, CivPosition(0, 64, 18), 180, 1)
+            val blueprint = base.copy(building = base.building.copy(type = BuildingType.FARM))
+            val site = blueprint.building.copy(phase = BuildingPhase.SITE)
+            val street = (0..12).map { CivPosition(0, 65, it) }
+            val hut = spatialBlueprint(UUID.randomUUID(), s.city.worldId, CivPosition(0, 64, 12), 90, 1)
+                .building.copy(type = BuildingType.BUILDER_HUT, phase = BuildingPhase.ACTIVE)
+            val city = s.city.copy(radius = 24, autonomy = CivAutonomy(), buildings = s.city.buildings + hut + site,
+                constructionQueue = listOf(site.id))
+            s.city = city
+            s.access = CompletableFuture.completedFuture(CivAutonomousAccess(mapOf(hut.id to street)))
+            val stop = street[6]
+            for (x in if (sealed) -24..24 else 0..0) s.world.getBlockAt(x, stop.y, stop.z).type = Material.BARRIER
+            val result = s.planner.prepareExisting(city, blueprint).also(s::finish)
+            if (sealed) spatialFailure(result) shouldBe "autonomy-no-site"
+            else {
+                val design = result.join()
+                design.blueprint.building shouldBe blueprint.building
+                val terrain = requireNotNull(design.terrain)
+                terrain.route.first() shouldBe city.buildings.first().entrance
+                terrain.route.last() shouldBe site.entrance
+                terrain.route.none { it.x == stop.x && it.z == stop.z } shouldBe true
+                terrain.blocks.none { it.position.x == stop.x && it.position.z == stop.z } shouldBe true
+            }
+            @Suppress("UNCHECKED_CAST")
+            val last = (s.planner.debug(city.id)["last"] as List<Map<String, Any?>>).single()
+            last["attempted"] shouldBe 2
+            s.city shouldBe city
+            s.world.getBlockAt(stop.x, stop.y, stop.z).type shouldBe Material.BARRIER
+            s.world.getBlockAt(stop.x, stop.y, stop.z).type = Material.AIR
+            val restored = s.planner.prepareExisting(city, blueprint).also(s::finish).join()
+            requireNotNull(restored.terrain).route.contains(stop) shouldBe true
+        }
+    }
+
     for (version in listOf(CivsSettlementPlans.VERSION, 99))
     test("existing SITE activation ${if (version == CivsSettlementPlans.VERSION) "retains its adopted route" else "ignores obsolete intent"}") {
         spatialScenario { s ->

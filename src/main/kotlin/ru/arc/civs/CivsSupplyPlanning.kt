@@ -3,6 +3,10 @@ package ru.arc.civs
 import org.bukkit.Material
 import java.util.UUID
 
+/** Use the existing hunger penalty threshold. Routine changes above it need no new allocation. */
+private fun Settlement.urgentMeals() = autonomy?.paused == false && inventory?.mode == CivStorageMode.PHYSICAL &&
+    workers.any { CivsResidents.hunger(it) <= 6 }
+
 /** Only supply inputs participate in optimistic validation, never the city's general revision. */
 internal fun civSupplyInputs(city: Settlement): Any = listOf(
     city.worldId, city.center, city.radius, city.buildings, city.construction, city.pendingDeletion, city.research,
@@ -11,7 +15,7 @@ internal fun civSupplyInputs(city: Settlement): Any = listOf(
     city.settings?.garrisonReplacement,
     city.inventory?.takeIf { it.mode == CivStorageMode.VIRTUAL },
     city.workers.map { listOf(it.id, it.assignment, it.completedCycles, it.inventory, it.items, it.cargo, it.pendingStock, it.childMinutes != null) },
-    city.stock.takeIf { city.autonomy != null },
+    city.stock.takeIf { city.autonomy != null }, city.urgentMeals(),
 )
 
 /** Owner metadata is stripped before dispatch; no native inventory or callback enters the worker. */
@@ -161,6 +165,7 @@ internal class CivsSupplyPlanning(
             requireNotNull(stores),
             requests, couriers.toList(), emptyList(), existing.toMap(), materials.mapValues { it.value.maxStackSize },
             constructionTargets, craftWorkers.toList(), crafts.toMap(), constructionId = city.construction?.id,
-            stockTargets = CivsCarpentry.stockTargets(city), maximumTransferDistance = CivsLogistics.maximumTransferDistance(city))
+            stockTargets = CivsCarpentry.stockTargets(city), maximumTransferDistance = CivsLogistics.maximumTransferDistance(city),
+            urgentMeals = city.urgentMeals())
     }
 }

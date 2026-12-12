@@ -341,8 +341,10 @@ internal class CivsCitizenLife(
         if (visit == null) {
             val at = actor.npc.location
             if (!citizenPacketSupported(world, at.point()) || !citizenPacketBodyClear(world, at.point(), false)) return false
-            val source = if (now >= actor.mealVenueRetryAt && CivsResidents.hunger(worker) <= 14)
-                tavernFoodSource(city, worker) else null
+            val source = if (actor.foodPickupSource == null && now >= actor.supplyRetryAt &&
+                now >= actor.mealVenueRetryAt && CivsResidents.hunger(worker) <= 14)
+                tavernFoodSource(city, worker)?.takeIf { it.contestedPortions == null ||
+                    residentFoods.carried(city, worker) == null } else null
             val tavern = source?.buildingId?.let(city::building)?.takeIf { building ->
                 runtime.actors.values.any { tavernKeeperReady(it, city, worker, building) }
             }
@@ -350,10 +352,10 @@ internal class CivsCitizenLife(
             val definition = source?.material?.let(residentFoods::definition)
             val researchNutrition = CivsResearch.breadNutrition(city).takeIf { source?.material == "BREAD" }
             val nutrition = definition?.let { maxOf(it.nutrition, researchNutrition ?: it.nutrition) }
-            val order = if (seat != null && tavern != null && source != null && definition != null && nutrition != null)
+            val order = if (seat != null && definition != null && nutrition != null)
                 CivResidentMeal(city.revision, worker.id, tavern.id, worker.life?.meals ?: 0L,
                     if (source.material == "BREAD") CivResidentMealSource.CARRIED_BREAD else CivResidentMealSource.CARRIED_FOOD,
-                    minOf(CivsResidentFood.BATCH, (15 - CivsResidents.hunger(worker) + nutrition - 1) / nutrition),
+                    minOf(source.pickupLimit, (15 - CivsResidents.hunger(worker) + nutrition - 1) / nutrition),
                     source.material, nutrition, definition.consumeMillis, researchNutrition) else null
             val plan = order ?: CivsResidentLife.mealPlan(city, worker, fallback, residentFoods) ?: return false
             val building = city.building(plan.buildingId) ?: return false
@@ -363,6 +365,7 @@ internal class CivsCitizenLife(
                 foodSource = source.takeIf { order != null }, standing = at.point().takeIf { order == null })
             // A rejected meal must not repeatedly retire an accepted work/cargo route.
             if (!candidate.available(world)) return retryMeal(actor, now, "session-unavailable")
+            if (candidate.foodSource?.let { !logistics.foodTurn(actor, city, worker, it, now) } == true) return false
             workRuntime.rememberWorkDetour(actor)
             stopMeal(actor)
             routes.cancelRoute(actor)

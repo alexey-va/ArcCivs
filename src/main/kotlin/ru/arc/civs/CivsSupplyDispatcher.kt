@@ -64,7 +64,7 @@ internal data class CivSupplySnapshot(val cityId: UUID, val inputKey: Any,
     val stockTargets: Map<UUID, Map<String, Long>> = emptyMap(), val autonomousStock: Boolean = false,
     val maximumTransferDistance: Int = CivsRules.MAX_WORK_ROUTE_DISTANCE,
     val productionSurvey: CivProductionSurvey? = null, val provisions: CivProvisionStaffing? = null,
-    val observationOnly: Boolean = false) {
+    val observationOnly: Boolean = false, val urgentMeals: Boolean = false) {
     internal fun detached() = copy(inputKey = Unit,
         stores = stores.mapValues { (_, value) -> value.copy(stock = value.stock.toMap(), desiredStock = value.desiredStock.toMap(),
             alternateOutputs = value.alternateOutputs.toSet(),
@@ -118,6 +118,7 @@ internal class CivsSupplyDispatcher(
         var observation: CivSupplySnapshot? = null
         var captured: CaptureSummary? = null
         var acceptedGeneration: Long? = null
+        var mealsOnly = false
         val ages = hashMapOf<CivSupplyTask, Long>()
         val lastAssigned = hashMapOf<UUID, Long>()
         val blockedWorkers = hashMapOf<UUID, Long>()
@@ -422,6 +423,7 @@ internal class CivsSupplyDispatcher(
                 val data = snapshot.detached()
                 val ages = city.ages.toMap()
                 val lastAssigned = city.lastAssigned.toMap()
+                val previousMealsOnly = city.mealsOnly
                 val workers = city.blockedWorkers.keys.toSet()
                 val trips = city.blockedTrips.keys.toSet()
                 val cancelled = job.cancelled
@@ -451,7 +453,8 @@ internal class CivsSupplyDispatcher(
                         if (funded) null else candidate.copy(outputs = candidate.outputs?.intersect(missingTools) ?: missingTools)
                     }
                     val available = if (craftWorkers == data.craftWorkers) data else data.copy(craftWorkers = craftWorkers)
-                    allocateCivSupplies(available, ages, lastAssigned, workers, trips, now, cancelled, previousProduction)
+                    allocateCivSupplies(available, ages, lastAssigned, workers, trips, now, cancelled, previousProduction,
+                        previousMealsOnly)
                 }, executor)
             }
             val future = job.result
@@ -490,6 +493,7 @@ internal class CivsSupplyDispatcher(
                 city.observation = if (snapshot.productionSurvey == null && snapshot.provisions == null) snapshot
                     else snapshot.copy(productionSurvey = null, provisions = null)
                 city.acceptedGeneration = job.generation
+                if (result.served.isNotEmpty()) city.mealsOnly = result.mealsOnly
                 city.ages.keys.retainAll(result.seen)
                 for (key in result.seen) city.ages.putIfAbsent(key, now)
                 result.served.forEach(city.ages::remove)
@@ -559,7 +563,7 @@ internal data class CivSupplyTrip(val source: UUID, val worker: UUID?, val targe
 }
 internal data class CivSupplyAllocation(val plans: Map<UUID, CivCourierPlan>, val seen: Set<CivSupplyTask>, val served: Set<CivSupplyTask>,
     val crafts: Map<UUID, CivCraftJob> = emptyMap(), val production: CivProductionBoard? = null,
-    val provisionStaffing: Map<UUID, Int> = emptyMap())
+    val provisionStaffing: Map<UUID, Int> = emptyMap(), val mealsOnly: Boolean = false)
 private class CivSupplyBudget : RuntimeException()
 
 /** Shared slot arithmetic: reserving a partial new stack leaves room only for that material. */
@@ -596,14 +600,14 @@ internal class CivSupplyRoom(capacity: CivSupplyCapacity, private val stacks: Ma
 }
 
 /**
- * Pure deterministic city-wide greedy allocation. Missing work tools precede construction;
+ * Pure deterministic city-wide greedy allocation. An empty pantry and missing tools precede construction;
  * age rotates each priority, and least recently assigned couriers choose first.
  * ponytail: one pass per at-most-48 courier, not an unproven global route optimiser.
  */
 internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSupplyTask, Long> = emptyMap(),
     lastAssigned: Map<UUID, Long> = emptyMap(), blockedWorkers: Set<UUID> = emptySet(),
     blockedTrips: Set<CivSupplyTrip> = emptySet(), now: Long = 0, cancelled: AtomicBoolean = AtomicBoolean(),
-    previousProduction: CivProductionBoard? = null): CivSupplyAllocation {
+    previousProduction: CivProductionBoard? = null, previousMealsOnly: Boolean = false): CivSupplyAllocation {
     require(snapshot.inputKey === Unit) { "Owner validation metadata must not enter the allocator" }
     require(snapshot.maximumTransferDistance in 1..CivsLogistics.MAX_TRANSFER_DISTANCE)
     if (snapshot.couriers.size > 48 || snapshot.workerSources.size > 48) throw CivSupplyBudget()
@@ -635,6 +639,21 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
         .mapTo(hashSetOf()) { it.cargo.sourceBuildingId }
     val requests = snapshot.workRequests(crafts.requests)
     val missingWorkTools = requests.values.filter(snapshot::missingWorkTool).mapTo(hashSetOf()) { it.buildingId to it.material }
+    val pantryLow = snapshot.urgentMeals && requests.values.any { request ->
+        val target = stores[request.buildingId]
+        !request.construction && request.material == "BREAD" && request.needed > request.inTransit &&
+            target != null && target.servesBread() &&
+            target.stock.getOrDefault("BREAD", 0L) + request.inTransit < CivsResidentFood.BATCH
+    }
+    val mealRequests = if (!pantryLow) emptySet() else requests.filter { (key, request) ->
+        val target = stores[key.target]
+        !key.construction && request.needed > request.inTransit && target != null && when (key.material) {
+            "BREAD" -> target.servesBread()
+            "WHEAT" -> target.type == BuildingType.BAKERY && target.stock.getOrDefault("WHEAT", 0L) +
+                request.inTransit < CivsProduction.WHEAT_PER_LOAF
+            else -> false
+        }
+    }.keys
     val demand = requests.mapValues { (_, value) -> (value.needed - value.inTransit).coerceAtLeast(0) }.toMutableMap()
     val seen = requests.filterValues { it.needed > it.inTransit }.keys.toMutableSet()
     val served = hashSetOf<CivSupplyTask>()
@@ -769,6 +788,11 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
             distance(producer?.meeting ?: source.control, warehouse.control) <= snapshot.maximumTransferDistance &&
             (!key.construction || collectionNeed(warehouse, key.material) > 0)) seen += key
     }
+    // At most one emergency trip at a time. Never preempt a retained assignment or carried shipment.
+    var servingMeals = mealRequests.isNotEmpty() && assigned.values.any { plan ->
+        CivSupplyTask(null, null, plan.destinationBuildingId, plan.cargo.material, false) in mealRequests
+    }
+    var workDue = previousMealsOnly && mealRequests.isNotEmpty()
     for (courier in ordered) {
         checkBudget()
         if (courier.workerId in assigned || courier.workerId in blockedWorkers || courier.workerId in rejectedRetained) continue
@@ -795,11 +819,13 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
             candidates += Candidate(plan, key, distance(courier.position, from) + distance(from, target.control), upkeepCollection)
         }
         for ((key, needed) in demand) {
+            if (needed <= 0L) continue
             val targetId = if (key.construction) snapshot.constructionTargets[warehouse.id] ?: key.target else key.target
             val target = stores[targetId] ?: continue
             offer(warehouse, target, key.material, minOf(needed, stock[warehouse.id]?.get(key.material) ?: 0), key)
-            // A full depot must not strand a real producer's surplus while an accepted input has room.
-            if (snapshot.directInputTarget(warehouse, target, key.construction) && roomFor(warehouse.id, key.material) == 0L)
+            // A starving village can take a paid ingredient or meal straight to its requested destination.
+            if (snapshot.directInputTarget(warehouse, target, key.construction) &&
+                (key in mealRequests || roomFor(warehouse.id, key.material) == 0L))
                 for (source in stores.values) {
                     checkBudget()
                     if (source.id != warehouse.id && snapshot.directInputRoute(source, target, key.material, key.construction)) {
@@ -867,15 +893,25 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
         }
         fun constructionBufferRecovery(candidate: Candidate): Boolean = candidate.key.source?.let(stores::get)?.type ==
             BuildingType.BUILDER_HUT && candidate.plan.cargo.sourceBuildingId != candidate.plan.cargo.warehouseId
-        // Saturated producers share ordinary request age, so neither recovery nor meals can monopolise the courier.
+        fun ordinaryPriority(candidate: Candidate): Int = when {
+            missingWorkTool(candidate) -> -1
+            candidate.plan.cargo.redistribution -> 3
+            candidate.key.construction || constructionBufferRecovery(candidate) -> 0
+            capacityRecovery(candidate) || candidate.key.source == null || candidate.upkeepCollection -> 1
+            else -> 2
+        }
+        // After an all-meal round give pending work one turn, even with one courier. Retained reviews
+        // do not spend a turn, and incidental stock collection never forces a detour for an urgent meal.
+        val yieldToWork = workDue && candidates.any { it.key !in mealRequests && ordinaryPriority(it) < 2 }
         val selected = candidates.minWithOrNull(compareBy<Candidate> {
-            if (missingWorkTool(it)) -1 else if (it.plan.cargo.redistribution) 3
-            else if (it.key.construction || constructionBufferRecovery(it)) 0
-            else if (capacityRecovery(it) || it.key.source == null || it.upkeepCollection) 1 else 2
+            if (it.key !in mealRequests || servingMeals) ordinaryPriority(it)
+            else if (yieldToWork) 2 else if (it.key.material == "BREAD") -3 else -2
         }.thenBy { if (it.key.construction && it.key.source != null) 1 else 0 }
             .thenBy { ages[it.key] ?: now }.thenBy { if (capacityRecovery(it)) 0 else 1 }
+            .thenByDescending { if (it.key in mealRequests) it.plan.cargo.amount else 0L }
             .thenBy { it.distance }.thenBy { it.plan.cargo.id.toString() }) ?: continue
         reserve(courier.workerId, selected.plan, selected.key)
+        if (selected.key in mealRequests) servingMeals = true else workDue = false
         served += selected.key
     }
     val production = snapshot.productionSurvey?.let { survey ->
@@ -935,5 +971,6 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
         }
         extra
     }.orEmpty()
-    return CivSupplyAllocation(assigned.toMap(), seen.toSet(), served.toSet(), crafts.jobs, production, staffing)
+    return CivSupplyAllocation(assigned.toMap(), seen.toSet(), served.toSet(), crafts.jobs, production, staffing,
+        mealsOnly = served.isNotEmpty() && served.all { it in mealRequests })
 }

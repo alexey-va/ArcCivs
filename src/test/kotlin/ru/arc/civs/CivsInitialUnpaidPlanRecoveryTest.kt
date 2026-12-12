@@ -955,6 +955,7 @@ private class InitialRecoveryScenario(val paper: MockBukkitTestRuntime, private 
         every { blueprints.autonomousSource(any(), any()) } returns null
         if (v2) every { blueprints.autonomousSource(any(), BuildingType.BUILDER_HUT) } returns alternateFamily
         every { blueprints.autonomousAlternatives(any(), any()) } returns emptyList()
+        every { blueprints.parks() } returns emptyList()
         every { blueprints.maximumLevel(any()) } answers { firstArg<CivBuilding>().type.maxLevel }
         every { blueprints.fortification(any()) } returns CompletableFuture.completedFuture(null)
         every { blueprints.prepare(any(), any(), any(), any(), any(), any(), any(), any(), any()) } answers {

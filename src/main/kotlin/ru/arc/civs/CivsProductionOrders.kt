@@ -21,7 +21,7 @@ internal data class CivProductionBoard(val orders: Map<UUID, CivProductionOrder>
 
 internal object CivsProductionOrders {
     const val REVIEW_MILLIS = 30_000L
-    private const val MAX_CYCLES = 4L
+    const val MAX_CYCLES = 4L
 
     fun manages(building: CivBuilding): Boolean = when (building.type) {
         BuildingType.FORESTER, BuildingType.QUARRY, BuildingType.FARM, BuildingType.TOWN_HALL,
@@ -277,21 +277,27 @@ internal object CivsProductionOrders {
                 anyTimber = false
                 val reserve = if (building.type.isWorldWork) rawReserve else amount
                 val cityNeed = maxOf(required[material] ?: 0L, reserve) - (holdings[material] ?: 0L) - (promised[material] ?: 0L)
-                need = if (material == "BREAD") maxOf(cityNeed, residentBread?.missing(building.id) ?: 0L) else cityNeed
+                need = when (material) {
+                    "BREAD" -> maxOf(cityNeed, residentBread?.missing(building.id) ?: 0L)
+                    "WHEAT" -> maxOf(cityNeed, (residentBread?.harvestNeeded(building.id) ?: 0L) - (promised[material] ?: 0L))
+                    else -> cityNeed
+                }
             }
             val missing = maxOf(need, (replacement[material] ?: 0L) - (promised[material] ?: 0L))
             if (missing <= 0) continue
-            val cycles = minOf(if (forest) 1L else MAX_CYCLES, (missing - 1) / amount + 1,
+            val units = if (building.type == BuildingType.BAKERY) minOf(missing, CivsProduction.bakeryCapacity(city)) else amount
+            val cycles = minOf(if (forest) 1L else MAX_CYCLES,
+                if (building.type == BuildingType.BAKERY) missing / units else (missing - 1) / units + 1,
                 Long.MAX_VALUE - worker.completedCycles)
             if (cycles == 0L) continue
             reserve(worker, CivProductionOrder(building.id, configured, material, worker.completedCycles,
-                worker.completedCycles + cycles, amount, anyTimber))
+                worker.completedCycles + cycles, units, anyTimber))
         }
         return CivProductionBoard(allocated, timber, survey.capturedAt, now, partial = known != null)
     }
 }
 
-private fun CivSupplyStore.servesBread(): Boolean =
+internal fun CivSupplyStore.servesBread(): Boolean =
     (type == BuildingType.TAVERN || type == BuildingType.TOWN_HALL) && "BREAD" in desiredStock
 
 /** Residents can eat stored loaves and surplus delivered via a staffed depot. */
@@ -299,6 +305,8 @@ private class ResidentBread(survey: CivProductionSurvey, snapshot: CivSupplySnap
     roomFor: (CivSupplyStore, String) -> Long) {
     private val needed: MutableMap<UUID, Long>
     private val routes: Map<UUID, List<UUID>>
+    private var wheatSources: Set<UUID> = emptySet()
+    private var missingWheat = 0L
 
     init {
         val city = survey.city
@@ -315,10 +323,11 @@ private class ResidentBread(survey: CivProductionSurvey, snapshot: CivSupplySnap
             CivsLogistics.withinRoute(snapshot.maximumTransferDistance, it.control, target.control)
         } }
         val staging = relays.mapValues { (_, options) -> options.filter { it !in full || it.stock.getOrDefault("BREAD", 0L) > 0 } }
+        val direct = if (snapshot.urgentMeals) depots else full
         routes = stores.mapValues { (_, source) -> taverns.filter { target ->
             val via = if (source.type == BuildingType.WAREHOUSE) relays else staging
             snapshot.canSupply(source, via.getValue(target.id)) || snapshot.directInputRoute(source, target, "BREAD", false) &&
-                full.any { it.id != source.id && snapshot.directInputTarget(it, target, false) }
+                direct.any { it.id != source.id && snapshot.directInputTarget(it, target, false) }
         }.map(CivSupplyStore::id) }
 
         // Debit a physical loaf at most once, even when two buildings index its holder.
@@ -360,9 +369,38 @@ private class ResidentBread(survey: CivProductionSurvey, snapshot: CivSupplySnap
         for ((owners, amount) in pools) if (amount > 0) {
             cover(owners.flatMap { routes[it].orEmpty() }.distinct(), amount)
         }
+
+        // A hungry Auto village may need more than the ordinary 64 raw items. Count grain that can actually
+        // reach its staffed oven, including harvested bags and paid trips, before admitting fresh field work.
+        val oven = if (snapshot.urgentMeals) CivsResidentFood.localBakery(city)?.id?.let(stores::get) else null
+        if (oven != null && missing(oven.id) > 0) {
+            val nearby = depots.filter { CivsLogistics.withinRoute(snapshot.maximumTransferDistance, it.control, oven.control) }
+            val stagingGrain = nearby.filter { roomFor(it, "WHEAT") > 0L }
+            val sources = stores.values.filter { source ->
+                source.id == oven.id || snapshot.canSupply(source, if (source.type == BuildingType.WAREHOUSE) nearby else stagingGrain) ||
+                    snapshot.directInputRoute(source, oven, "WHEAT", false)
+            }
+            wheatSources = sources.mapTo(hashSetOf(), CivSupplyStore::id)
+            val grain = sources.sumOf { store ->
+                val reserve = if (store.id == oven.id) 0L else store.desiredStock.getOrDefault("WHEAT", 0L)
+                (store.stock.getOrDefault("WHEAT", 0L) - reserve).coerceAtLeast(0L)
+            }
+            val moving = city.workers.sumOf { worker ->
+                val cargo = worker.cargo
+                when {
+                    cargo != null -> if (cargo.material == "WHEAT" &&
+                        CivsLogistics.destination(city, cargo)?.id in wheatSources) cargo.amount else 0L
+                    worker.assignment in wheatSources && (worker.assignment == oven.id ||
+                        stores[worker.assignment]?.outputMaterial == "WHEAT") -> CivsEquipment.usableCount(worker, "WHEAT").toLong()
+                    else -> 0L
+                }
+            }
+            missingWheat = minOf(missing(oven.id), CivsResidentFood.tavernStock(city)) * CivsProduction.WHEAT_PER_LOAF - grain - moving
+        }
     }
 
     fun missing(source: UUID): Long = routes[source].orEmpty().sumOf { needed.getValue(it) }
+    fun harvestNeeded(source: UUID): Long = if (source in wheatSources) missingWheat else 0L
     fun cover(source: UUID, amount: Long) = cover(routes[source].orEmpty(), amount)
 
     private fun cover(destinations: List<UUID>, amount: Long) {

@@ -714,8 +714,8 @@ class CivsStorage(private val plugin: Plugin,
     fun prepareBuilderPickup(city: Settlement, workerId: UUID,
         nextMaterials: Map<String, Long> = city.construction?.payment?.awaiting.orEmpty()): CivResidentTransferPlan =
         planner.prepareBuilderPickup(city, workerId, nextMaterials)
-    fun prepareProduction(city: Settlement, building: CivBuilding, worker: CivWorker? = null, craftJob: CivCraftJob? = null): CivStoragePlan =
-        planner.prepareProduction(city, building, worker, craftJob)
+    fun prepareProduction(city: Settlement, building: CivBuilding, worker: CivWorker? = null, craftJob: CivCraftJob? = null,
+        bakeryLoaves: Long? = null): CivStoragePlan = planner.prepareProduction(city, building, worker, craftJob, bakeryLoaves)
     fun prepareWork(city: Settlement, buildingId: UUID, inputs: Map<String, Long>, outputs: Map<String, Long>,
         worldChanges: List<CivPlanBlock>, work: CivWorldWork? = null): CivStoragePlan =
         planner.prepareWork(city, buildingId, inputs, outputs, worldChanges, work)

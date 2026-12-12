@@ -4,9 +4,52 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import java.util.UUID
 
 class CivsRoadAdmissionTest : FunSpec({
+    for (selected in listOf(false, true))
+    test("a retained forester retries native admission while a road grade waits, selected=$selected") {
+        serviceScenario { h ->
+            h.start()
+            val (base, plans) = roadAdmissionHill()
+            val site = h.city.buildings.last().copy(type = BuildingType.FORESTER, phase = BuildingPhase.SITE,
+                entrance = CivPosition(10, 64, 3), control = CivPosition(10, 63, 0))
+            val city = CivsRules.validate(base.copy(id = h.city.id, worldId = h.world.uid,
+                buildings = base.buildings + site, constructionQueue = listOf(site.id)))
+            h.replaceCityInMemory(city)
+            h.paper.addPlayer("ForesterViewer").teleport(city.center.location(h.world))
+            val roads = serviceRoadMaintenance(h.service)
+            val network = CivsRoadMaintenance.prepare(city, plans.map { it.copy(cityId = city.id, worldId = city.worldId) })
+            roads.publish(city, network)
+            every { h.worldAdapter.captureRoadUpkeep(any(), any(), any(), any()) } answers {
+                roadAdmissionWork(firstArg(), thirdArg())
+            }
+            val worker = city.workers.single()
+            val repair = if (selected) requireNotNull(roads.plan(city, worker)) else null
+            roads.backfillSurfaces(city)
+            val runtime = CivsService::class.java.getDeclaredField("construction").also { it.isAccessible = true }
+                .get(h.service) as CivsConstructionRuntime
+            runtime.pulseQueue()
+            h.tickUntil("grade initially holds the queue") { runtime.queueFailure(city.id, site.id) == "city-busy" }
+            roads.admitDevelopment(city, worker.assignment) shouldBe false
+            roads.awaitGradeNetwork(city)
+            roads.admitDevelopment(city, site.id) shouldBe false
+            roads.publish(city, network)
+            h.time += 30_000
+            runtime.pulseQueue()
+            // A real, deliberately absent barrel must still fail the fresh native preflight.
+            h.tickUntil("accepted site reaches its control check") {
+                runtime.queueFailure(city.id, site.id) == "control-position-missing"
+            }
+            roads.admitDevelopment(city) shouldBe false
+            roads.selectedSupplyWork(worker.id) shouldBe repair
+            h.service.settlements().single() shouldBe city
+            h.saves shouldBe emptyList()
+            verify(exactly = 0) { h.store.saveInventoryTransaction(any()) }
+        }
+    }
+
     test("a spare builder can finish one personally funded repair while a project is only being designed") {
         val city = roadPlanningCity()
         val (other, builder) = city.workers

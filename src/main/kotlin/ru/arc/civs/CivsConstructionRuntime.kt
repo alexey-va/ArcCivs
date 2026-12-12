@@ -48,7 +48,7 @@ internal class CivsConstructionRuntime(
     },
     private val acceleratedPlacement: (Settlement) -> Boolean = { false },
     private val returnCompletedStorage: (UUID) -> Unit = {},
-    private val admitQueued: (Settlement, () -> CompletableFuture<Unit>) -> CompletableFuture<Unit> = { _, action -> action() },
+    private val admitQueued: (Settlement, UUID?, () -> CompletableFuture<Unit>) -> CompletableFuture<Unit> = { _, _, action -> action() },
 ) : AutoCloseable {
     private val cities get() = settlements()
     private val closed get() = isClosed()
@@ -129,7 +129,8 @@ internal class CivsConstructionRuntime(
     private val legacyPlacementRetries = mutableSetOf<UUID>()
     private val materialTurns = CivsCityTurns()
     private var placementCursor = 0
-    private data class QueueWait(val reason: String, val retryAt: Long, val delay: Long = 5_000L)
+    private data class QueueWait(val reason: String, val retryAt: Long, val delay: Long = 5_000L,
+        val stage: String? = null, val roadsYieldAt: Long? = null, val searchDelay: Long? = null)
     private val queueFailures = mutableMapOf<UUID, MutableMap<UUID, QueueWait>>()
     // A completion releases only the admission created for its own activation.
     private class QueueAdmission
@@ -197,6 +198,12 @@ internal class CivsConstructionRuntime(
             "focus" to constructionFocus[city.id]?.position,
             "supply_need" to constructionSupplyNeeds[city.id]?.materials?.entries?.take(8)?.associate { it.toPair() },
             "queue_total" to city.constructionQueue.orEmpty().size, "queue" to city.constructionQueue.orEmpty().take(8),
+            "queue_waits" to city.constructionQueue.orEmpty().take(8).mapNotNull { id ->
+                queueFailures[city.id]?.get(id)?.let { wait ->
+                    mapOf("building" to id, "reason" to wait.reason, "stage" to wait.stage,
+                        "retry_at" to wait.retryAt, "roads_yield_at" to wait.roadsYieldAt)
+                }
+            },
             "deferred" to city.deferredConstruction.orEmpty().take(8).map {
                 mapOf("id" to it.id, "building" to it.buildingId, "phase" to it.phase, "done" to it.workDone,
                     "blocks_placed" to it.blocksPlaced, "reserved_batch" to it.payment?.reservedBatch,
@@ -242,13 +249,24 @@ internal class CivsConstructionRuntime(
         return operation.completion.handle { _, _ -> Unit }
     }
 
-    private fun queueWait(cityId: UUID, buildingId: UUID, reason: String, minimumDelay: Long = 5_000L) {
+    private fun queueWait(cityId: UUID, buildingId: UUID, reason: String, minimumDelay: Long = 5_000L,
+        stage: String? = null) {
         val waits = queueFailures.getOrPut(cityId) { mutableMapOf() }
         val previous = waits[buildingId]
-        val delay = if (previous?.reason == reason) (previous.delay * 2).coerceIn(minimumDelay, 60_000L) else minimumDelay
-        waits[buildingId] = QueueWait(reason, now() + delay, delay)
-        if (previous?.reason != reason) CivsDiagnostics.event("construction_queue_waiting", "city" to cityId,
-            "building" to buildingId, "reason" to reason)
+        val at = now()
+        val busyRetry = reason == "city-busy" || reason == "world-busy"
+        // A busy planner did not recheck the terrain. Keep the last survey's backoff across those denials.
+        val search = reason in SITE_SEARCH_FAILURES
+        val priorDelay = if (search) previous?.searchDelay else previous?.takeIf { it.reason == reason }?.delay
+        val delay = ((priorDelay ?: 0L) * 2).coerceIn(minimumDelay, 60_000L)
+        val searchDelay = if (search) delay else previous?.searchDelay?.takeIf { busyRetry }
+        val yieldAt = previous?.roadsYieldAt?.takeIf { busyRetry } ?: (at + ROAD_WAIT_MILLIS).takeIf {
+            stage == "road-maintenance" && cities[cityId]?.building(buildingId)?.phase == BuildingPhase.SITE
+        }
+        val retryAt = if (yieldAt != null && at < yieldAt) minOf(at + delay, yieldAt) else at + delay
+        waits[buildingId] = QueueWait(reason, retryAt, delay, stage, yieldAt, searchDelay)
+        if (previous?.reason != reason || previous.stage != stage) CivsDiagnostics.event("construction_queue_waiting",
+            "city" to cityId, "building" to buildingId, "reason" to reason, "stage" to stage, "retry_at" to retryAt)
     }
 
     private fun missingRow(city: Settlement, order: CivConstruction): Boolean =
@@ -335,13 +353,15 @@ internal class CivsConstructionRuntime(
                 }.thenApply { Unit }
             }
         }
-        val attempt = runCatching { admitQueued(city, ::start) }.getOrElse { CompletableFuture.failedFuture(it) }
+        val prioritySite = building.id.takeIf { active == null && building.phase == BuildingPhase.SITE &&
+            queueFailures[city.id]?.get(it)?.roadsYieldAt?.let { due -> at >= due } == true }
+        val attempt = runCatching { admitQueued(city, prioritySite, ::start) }.getOrElse { CompletableFuture.failedFuture(it) }
         attempt.whenCompleteSync(tasks) { _, failure ->
             if (!queuedAdmissions.remove(city.id, admission)) return@whenCompleteSync
             if (failure != null) {
-                val reason = CivsDiagnostics.rejection(failure)?.reason
-                queueWait(city.id, building.id, reason ?: "placement-failed")
-                if (reason == null) log("start queued building ${building.id}", failure, city.id)
+                val rejection = CivsDiagnostics.rejection(failure)
+                queueWait(city.id, building.id, rejection?.reason ?: "placement-failed", stage = rejection?.values?.get("stage"))
+                if (rejection == null) log("start queued building ${building.id}", failure, city.id)
             } else {
                 queueFailures[city.id]?.remove(building.id)
                 CivsDiagnostics.event("construction_dequeued", "city" to city.id, "building" to building.id)
@@ -958,5 +978,7 @@ internal class CivsConstructionRuntime(
 
     private companion object {
         const val BUILDER_WAIT_MILLIS = 30_000L
+        const val ROAD_WAIT_MILLIS = 30_000L
+        val SITE_SEARCH_FAILURES = setOf("autonomy-no-site", "autonomy-no-path", "autonomy-search-budget")
     }
 }

@@ -882,6 +882,24 @@ class CivsSettlementLayoutTest : FunSpec({
         }
     }
 
+    for (ground in listOf(63, 65))
+    test("an unusable paid column cannot join or receive writes in a new road extension at ground $ground") {
+        val city = layoutFixtureCity()
+        val frame = CivsSettlementLayout.frame(city)
+        val paid = layoutAxisRoute(CivPosition(0, 65, 6), CivPosition(0, 65, 20))
+        val extended = paid + (21..24).map { CivPosition(0, 65, it) }
+        val failed = paid[7]
+        val flat = layoutSurface(city, "flat")
+        val surface = flat.copy(columns = flat.columns +
+            (civsTerrainKey(failed.x, failed.z) to CivTerrainSurfaceColumn(ground, true)))
+        val layout = CivsSettlementLayout.infrastructure(city, frame, surface, listOf(extended), retainedRoutes = listOf(paid))
+        val road = layout.pieces.single { it.type == BuildingType.ROAD }
+        road.transit shouldBe extended.drop(8)
+        road.blocks.filterNot { it.after == "minecraft:barrier" }.map { it.position.z }.toSet() shouldBe (21..24).toSet()
+        val restored = CivsSettlementLayout.infrastructure(city, frame, flat, listOf(extended), retainedRoutes = listOf(paid))
+        restored.pieces.single { it.type == BuildingType.ROAD }.transit shouldBe extended
+    }
+
     test("completed infrastructure replays from the captured journal after its surface becomes artificial") {
         val city = layoutFixtureCity()
         val frame = CivsSettlementLayout.frame(city)

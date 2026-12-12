@@ -322,6 +322,12 @@ internal class CivsResidentSupplies(
                         } else {
                             rejectIf(!CivsRules.productionAvailable(city, source) || source.type in CivsWorksites.TYPES, "invalid-assignment")
                             required = if (craftJobId != null || source.type == BuildingType.SAWMILL) requireCraftJob(city, worker, craftJobId).inputs
+                                else if (source.type == BuildingType.BAKERY && CivsProduction.bakeryCapacity(city) > 1L) {
+                                    val requested = productionOrder(city, worker)?.takeIf { it.material == "BREAD" }?.unitsPerCycle ?: 1L
+                                    val local = authority.planningBuildingStock(city, buildingId)["WHEAT"] ?: 0L
+                                    val room = CivsEquipment.supplyRoom(worker, Material.WHEAT).toLong()
+                                    CivsProduction.bakingInputs(city, worker, requested, local, room)
+                                }
                                 else CivsProduction.inputs(city, source)
                             storage.prepareResidentPickup(city, workerId, buildingId,
                                 CivsEquipment.storageInputs(worker, requireNotNull(required)))

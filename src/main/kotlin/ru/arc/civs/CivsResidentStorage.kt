@@ -219,7 +219,8 @@ internal class CivsResidentStorage(
             } else citizenCollectedHomeTarget(city, building, world, point)
                 ?: (if (tavernService) null else citizenNearbyFoodTarget(city, building, world, point))
                 ?: continue
-            return CivResidentFoodSource(building.id, point, target, material)
+            return CivResidentFoodSource(building.id, point, target, material,
+                contestedPortions = CivsResidentFood.contestedPortions(city, building, stock.stock.getValue(material)))
         }
         return null
     }
@@ -242,11 +243,16 @@ internal class CivsResidentStorage(
             !serving && (residentFoods().carried(city, worker) != null || CivsResidents.hunger(worker) > 14) || worker.cargo != null,
             "resident-food-missing")
         val source = containers.resolve(city, target.container, containers.buildingPositions(city, building.id)[target.container])
-        var remaining = minOf(CivsResidentFood.BATCH, CivsEquipment.supplyRoom(worker, Material.valueOf(target.material)))
+        val material = Material.valueOf(target.material)
+        // A whole batch may have been available at departure. Recheck the same native slots we debit.
+        val slots = source.inventory.storageContents.map { if (it?.type == material) plain(it) else null }
+        val stock = slots.sumOf { it?.amount?.toLong() ?: 0L }
+        val limit = if (CivsResidentFood.contestedPortions(city, building, stock) != null) 1 else target.pickupLimit
+        var remaining = minOf(limit, CivsEquipment.supplyRoom(worker, material))
         reject(remaining <= 0, "resident-food-missing")
         val changes = mutableListOf<CivNativeContainerChange>()
-        for ((slot, stack) in source.inventory.storageContents.withIndex()) {
-            val before = plain(stack)?.takeIf { it.material == target.material } ?: continue
+        for ((slot, item) in slots.withIndex()) {
+            val before = item ?: continue
             val moved = minOf(remaining, before.amount)
             if (moved <= 0) break
             changes += CivNativeContainerChange(source.position, source.type, slot, CivResidentItem(target.material, before.amount),

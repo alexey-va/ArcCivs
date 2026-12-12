@@ -55,6 +55,58 @@ class CivsQueuedAdmissionPriorityTest : FunSpec({
         }
     }
 
+    test("a busy planner between repeated site refusals does not reset the expensive search backoff") {
+        QueueAdmissionHarness().use { h ->
+            val failures = ArrayDeque(listOf("autonomy-no-site", "world-busy", "autonomy-no-site"))
+            h.activate = { current, building ->
+                if (failures.isEmpty()) h.accept(current, building)
+                else CompletableFuture.failedFuture(CivsRejection(failures.removeFirst()))
+            }
+            repeat(3) {
+                h.runtime.pulseQueue()
+                h.drain()
+                h.time += 5_000
+            }
+            h.runtime.pulseQueue()
+            h.drain()
+            h.attempts.size shouldBe 3
+            h.city.constructionQueue shouldBe listOf(h.head.id)
+            h.time += 5_000
+            h.runtime.pulseQueue()
+            h.drain()
+            h.attempts.size shouldBe 4
+            h.city.construction?.buildingId shouldBe h.head.id
+        }
+    }
+
+    test("only the site which waited thirty seconds gets the road turn and it starts once") {
+        QueueAdmissionHarness().use { h ->
+            val next = h.queueSite(36)
+            val before = h.city
+            val priorities = mutableListOf<UUID?>()
+            h.admission = { priority ->
+                priorities += priority
+                if (priority == null) CivsRejection("city-busy", mapOf("stage" to "road-maintenance")) else null
+            }
+            h.activate = h::accept
+            repeat(6) {
+                h.runtime.pulseQueue()
+                h.drain()
+                h.time += 5_000
+            }
+            h.city shouldBe before
+            priorities.all { it == null } shouldBe true
+            h.runtime.pulseQueue()
+            h.drain()
+            priorities.last() shouldBe h.head.id
+            h.attempts shouldBe listOf(before.id to h.head.id)
+            h.city.constructionQueue shouldBe listOf(next.id)
+            h.city.construction?.payment shouldBe CivConstructionPayment()
+            h.city.workers shouldBe before.workers
+            h.city.inventory shouldBe before.inventory
+        }
+    }
+
     for (synchronous in listOf(false, true))
     test("a permanent activation ${if (synchronous) "throw" else "failure"} clears the admission hold") {
         QueueAdmissionHarness().use { h ->
@@ -183,6 +235,7 @@ private class QueueAdmissionHarness : AutoCloseable {
     val attempts = mutableListOf<Pair<UUID, UUID>>()
     val activations get() = attempts.map { it.first }
     val pending = CompletableFuture<Unit>()
+    var admission: (UUID?) -> CivsRejection? = { null }
     var activate: (Settlement, CivBuilding) -> CompletableFuture<Unit> = { _, _ -> pending }
     var persist: (Settlement) -> CompletableFuture<Unit> = { CompletableFuture.completedFuture(Unit) }
     val scheduler = TestTaskScheduler()
@@ -204,7 +257,10 @@ private class QueueAdmissionHarness : AutoCloseable {
                 val updated = update(city)
                 persist(updated).thenApply { updated.also { city = it } }
             }, ::startActivation,
-            { _, _, _ -> error("Admission priority must not pay a batch") }, {}, { time })
+            { _, _, _ -> error("Admission priority must not pay a batch") }, {}, { time },
+            admitQueued = { _, priority, start ->
+                admission(priority)?.let { CompletableFuture.failedFuture(it) } ?: start()
+            })
     }
     fun queueSite(x: Int): CivBuilding {
         val site = head.copy(id = UUID(176, x.toLong()), anchor = head.anchor.copy(x = x),

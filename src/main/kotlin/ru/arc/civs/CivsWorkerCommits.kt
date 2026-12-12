@@ -152,21 +152,30 @@ internal class CivsWorkerCommits(
                 }.toCompletableFuture()
             } else {
                 rejectIf(constructionId != null, "stale-delivery")
+                val worker = city.workers.firstOrNull { it.id == workerId } ?: throw CivsRejection("worker-not-found")
                 // Automatic carpentry must carry its immutable accepted batch through the actor callback.
-                rejectIf(building.type == BuildingType.SAWMILL || authority.craftPlan(city, city.workers.first { it.id == workerId }) != null, "stale-delivery")
+                rejectIf(building.type == BuildingType.SAWMILL || authority.craftPlan(city, worker) != null, "stale-delivery")
                 if (CivsIndustry.selectedRecipe(building) != null) {
-                    val worker = city.workers.firstOrNull { it.id == workerId } ?: throw CivsRejection("worker-not-found")
                     val plan = citizenPlan(city, worker) ?: throw CivsRejection("stale-delivery")
                     rejectIf(plan.token.completedCycles != cycle || plan.token.nextDeliveryAt != nextAt, "stale-delivery")
                     citizens.requireSelectedWorkDelivery(cityId, workerId, plan.token)
                 }
                 citizens.requireStorageArrival(cityId, workerId, assignment)
                 if (city.inventory == null) return@afterCityAvailable authority.mutate(cityId) { CivsRules.deliver(it, it.owner, workerId, assignment, cycle, nextAt, at) }
+                val loaves = if (building.type == BuildingType.BAKERY)
+                    CivsProduction.bakingBatch(city, building, worker, authority.productionOrder(city, worker)) else null
                 // Validate the observed trip before reserving space; repeated callbacks cannot mint again.
-                CivsRules.deliver(city, city.owner, workerId, assignment, cycle, nextAt, at, outputHandled = true)
-                authority.inventoryMutation(cityId, { storage.prepareProduction(it, it.building(assignment)
-                    ?: throw CivsRejection("building-not-found"), it.workers.first { worker -> worker.id == workerId }) }, keepViewersOpen = true) { before, inventory ->
-                    CivsRules.deliver(before, before.owner, workerId, assignment, cycle, nextAt, at, outputHandled = true).copy(inventory = inventory)
+                CivsRules.deliver(city, city.owner, workerId, assignment, cycle, nextAt, at, outputHandled = true, bakeryLoaves = loaves)
+                val delivery = authority.inventoryMutation(cityId, {
+                    storage.prepareProduction(it, building, worker, bakeryLoaves = loaves)
+                }, keepViewersOpen = true) { before, inventory ->
+                    CivsRules.deliver(before, before.owner, workerId, assignment, cycle, nextAt, at, outputHandled = true,
+                        bakeryLoaves = loaves).copy(inventory = inventory)
+                }
+                if (loaves == null) delivery else delivery.thenApply { saved ->
+                    CivsDiagnostics.event("bakery_batch_committed", "city" to cityId, "worker" to workerId, "building" to assignment,
+                        "cycle" to cycle, "wheat" to loaves * CivsProduction.WHEAT_PER_LOAF, "bread" to loaves, "revision" to saved.revision)
+                    saved
                 }
             }
         }

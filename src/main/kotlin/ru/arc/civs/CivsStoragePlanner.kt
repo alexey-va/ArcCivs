@@ -460,15 +460,16 @@ internal class CivsStoragePlanner(
     }
 
     /** Consume local recipe inputs and insert local output in the same snapshots and durable receipt. */
-    fun prepareProduction(city: Settlement, building: CivBuilding, worker: CivWorker? = null, craftJob: CivCraftJob? = null): CivStoragePlan {
+    fun prepareProduction(city: Settlement, building: CivBuilding, worker: CivWorker? = null, craftJob: CivCraftJob? = null,
+        bakeryLoaves: Long? = null): CivStoragePlan {
         checkClaim(city)
         reject(city.building(building.id) != building, "not-authorized")
         if (craftJob != null) reject(worker == null || !CivsCarpentry.valid(city, worker, craftJob), "stale-delivery")
         val material = craftJob?.material ?: CivsProduction.material(building) ?: throw CivsRejection("invalid-production")
-        val inputs = craftJob?.inputs ?: CivsProduction.inputs(building)
+        val inputs = craftJob?.inputs ?: CivsProduction.deliveryInputs(city, building, worker, bakeryLoaves)
         if (worker != null) reject(!CivsEquipment.inputsReady(worker, inputs, emptyMap()), "materials-missing")
         return prepareWork(city, building.id, if (worker == null) inputs else emptyMap(),
-            mapOf(material to (craftJob?.amount ?: CivsProduction.amount(building))), emptyList())
+            mapOf(material to (craftJob?.amount ?: bakeryLoaves ?: CivsProduction.amount(building))), emptyList())
     }
 
     fun prepareWork(city: Settlement, buildingId: UUID, inputs: Map<String, Long>, outputs: Map<String, Long>,

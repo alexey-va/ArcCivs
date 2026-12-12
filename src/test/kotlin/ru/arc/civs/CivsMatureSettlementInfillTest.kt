@@ -17,8 +17,9 @@ class CivsMatureSettlementInfillTest : FunSpec({
         val frame = CivsSettlementLayout.frame(city)
         frame.halfWidth shouldBe 37
         val frontage = CivsSettlementLayout.candidates(city, house, house.copy(level = 3))
+        // The two existing houses give the next street frontage a five-block setback.
         frontage.map { it.building.entrance.x to it.building.entrance.z }.toSet() shouldBe
-            setOf(-395 to -488, -395 to -484)
+            setOf(-394 to -488, -394 to -484)
         fixture.recorded.size shouldBe 323
         fixture.recorded.values.count { !it.natural } shouldBe 8
         val rejected = mutableListOf<Pair<String, CivPosition>>()
