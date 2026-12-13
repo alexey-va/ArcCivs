@@ -80,9 +80,10 @@ internal fun citizenWorkActivityStatus(plan: CitizenPlan, phase: CitizenPhase, a
         actual.distanceSquared(handoff.at) <= 4.0 * 4.0
     val work = plan.worldWork
     if (plan.idleReason == null && phase == CitizenPhase.TO_WORK && work != null &&
-        actual.distanceSquared(work.standing.point()) <= 4.0 * 4.0 &&
-        (plan.type == BuildingType.FARM && work.status == "working-field" || continues && handoff?.activity == work.status))
-        return work.status
+        actual.distanceSquared(work.standing.point()) <= 4.0 * 4.0) {
+        if (plan.type == BuildingType.FARM && work.status == "working-field") return work.status
+        if (continues && handoff?.activity == work.residentAction()) return handoff.activity
+    }
     // Keep only the brief committed-action -> next-target handoff in the same activity.
     // A search lasting beyond one second is still visible; this never covers a failure.
     return if (plan.idleReason == "searching-work" && continues) handoff?.activity else null

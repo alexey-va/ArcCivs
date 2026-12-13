@@ -158,7 +158,7 @@ class CivsHolograms internal constructor(
             it.handle.billboard = Display.Billboard.CENTER
             it.handle.alignment = TextDisplay.TextAlignment.CENTER
             it.handle.lineWidth = CIVS_NPC_TEXT_WIDTH
-            it.handle.backgroundColor = Color.fromARGB(105, 28, 24, 19)
+            it.handle.backgroundColor = CIVS_NPC_TEXT_BACKGROUND
             it.handle.isShadowed = true
             it.handle.isSeeThrough = false
             it.handle.viewRange = 1f
@@ -251,6 +251,7 @@ class CivsHolograms internal constructor(
 
 internal const val CIVS_NPC_TEXT_SCALE = 0.55f
 internal const val CIVS_NPC_TEXT_WIDTH = 220
+internal val CIVS_NPC_TEXT_BACKGROUND: Color = Color.fromARGB(200, 28, 24, 19)
 internal const val CIVS_NPC_TEXT_GAP = .20
 // Core packet display viewRange 1f is 64 blocks from its frame, including the carrier's height.
 internal const val CIVS_PUBLIC_DISPLAY_RANGE = 64

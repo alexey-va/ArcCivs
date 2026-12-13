@@ -10,6 +10,21 @@ private fun requireCivs(allowed: Boolean, reason: String) {
 internal object CivsMineOpening {
     // The installed catalog's tallest mine is fortress: sixteen layers in its nine central columns.
     const val MAX_CELLS = 144
+    private const val OAK_WELL = "civs/v2/medievaloak/fundamentals-miner/7c8aacbdbc2ae99ad768/level1"
+
+    /** Observe the four post footings and corners of this well, but never schedule new cuts there. */
+    fun wellRim(building: CivBuilding, point: CivPosition): Boolean {
+        if (point.y != building.entrance.y - 1 || building.level != 1 || building.schematicId != OAK_WELL) return false
+        val center = CivsWorksiteLayouts.point(building, requireNotNull(CivsMinePlan.forBuilding(building)).center)
+        return point.x != center.x || point.z != center.z
+    }
+
+    inline fun proven(type: Material, state: String, rim: Boolean, initial: (String) -> Boolean): Boolean {
+        if (type == Material.COBBLESTONE) return initial(state)
+        if (!rim || type.isAir) return false
+        // A dirt corner may acquire grass while the well is in service.
+        return initial(state) || type == Material.GRASS_BLOCK && initial("minecraft:dirt")
+    }
 
     fun positions(building: CivBuilding): List<CivPosition> {
         requireCivs(building.type == BuildingType.QUARRY && building.phase == BuildingPhase.ACTIVE,
@@ -30,6 +45,7 @@ internal object CivsMineOpening {
 
     /** Never treat a ladder, rim, chest or another authored fitting as an excavation candidate. */
     fun removable(before: String, initial: Boolean): Boolean {
+        if (before == "minecraft:snow[layers=1]") return true
         val material = Material.matchMaterial(before.substringBefore('[')) ?: return false
         return CivsMineSafety.natural(material) || initial && material == Material.COBBLESTONE
     }

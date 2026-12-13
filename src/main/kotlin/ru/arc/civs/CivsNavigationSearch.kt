@@ -25,6 +25,7 @@ internal data class CitizenTerrainBox(
 internal data class CitizenTerrainBlock(
     val loaded: Boolean, val liquid: Boolean, val door: Boolean, val climbable: Boolean,
     val hot: Boolean, val allowed: Boolean, val cost: Double, val boxes: List<CitizenTerrainBox>,
+    val closedGate: CitizenTerrainBox? = null,
 ) {
     companion object {
         val UNAVAILABLE = CitizenTerrainBlock(false, false, false, false, false, false,
@@ -983,6 +984,11 @@ private class CitizenSearchGeometry(
                 for (y in max(minimumY, feetRow - 1)..floor(max(from.y, to.y) + height - .001).toInt()) {
                     val block = blocks[x, y, z] ?: return false
                     if (y !in minimumY until maximumY || !block.loaded) return false
+                    // At foot level only the waypoint's gate can be opened. Keep the below-foot gate policy.
+                    val gate = block.closedGate
+                    if (gate != null && y == feetRow && citizenSidePassage(from, to, x, z))
+                        setSegmentObstacle(obstacleCount++, gate.minX + x, gate.minY + y, gate.minZ + z,
+                            gate.maxX + x, gate.maxY + y, gate.maxZ + z)
                     if (block.hot || block.liquid) hazard = true
                     if (block.liquid) {
                         setSegmentObstacle(obstacleCount++, x.toDouble(), y.toDouble(), z.toDouble(), x + 1.0, y + 1.0, z + 1.0)

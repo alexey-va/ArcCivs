@@ -395,7 +395,9 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
                         plan.sections.getValue("spine").getOrNull(plan.sectionCount("spine", saved.nextStep, sections).toInt()) == ordinal &&
                         observeMineHazard(world, CivsWorksiteLayouts.point(building, sealingOrigin))?.blockData?.asString ==
                             plan.expectedAfter(ordinal - 1, building.rotation))
-            } == true) || adjoiningSpineSeal(building, world, plan, saved, ordinal, sealingOrigin, sealingExcavation, local)) &&
+            } == true) || adjoiningSpineSeal(building, world, plan, saved, ordinal, sealingOrigin, sealingExcavation, local) ||
+                earlySurfaceScope(city, building, plan, saved) && sealingExcavation == sealingOrigin &&
+                    entranceSeal(building, world, plan, saved, ordinal, sealingOrigin, local)) &&
             pendingLandingClearanceEnd(plan, local, saved.nextStep, saved.sectionSteps.orEmpty()) == null
         if (currentSeal) return true
         // A safety repair carries the active frontier ordinal; cover belongs to its exact authored action.
@@ -461,6 +463,61 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
         if ((!oldFrontier && !lowerFrontier) || !exactRung(spine[offset])) return false
         val wall = observeMineHazard(world, CivsWorksiteLayouts.point(building, support.point)) ?: return false
         return wall.type.isOccluding && !wall.type.hasGravity() && wall.type !in UNBREAKABLE
+    }
+
+    /** Only the two ladder pairs straddling the entry floor and that floor's already open approach. */
+    private fun dryEntranceApproach(plan: CivsMinePlan, saved: CivMinePlanState, ordinal: Int): Boolean {
+        val head = saved.excavation ?: return false
+        if (head.y != plan.transferFeetY + 1) return false
+        val step = plan.steps[ordinal]
+        if (step.point.y !in plan.transferFeetY - 1..plan.transferFeetY) return false
+        val spine = plan.sections.getValue("spine")
+        val count = plan.sectionCount("spine", saved.nextStep, saved.sectionSteps.orEmpty()).toInt()
+        if (count >= plan.upperSpine.size + 2) return false
+        if (spine.getOrNull(count) == ordinal) {
+            if (step.point.y == plan.transferFeetY) return head == plan.ladderAt(head.y)
+            return plan.cutOrdinals[head].orEmpty().any {
+                plan.section(it) == "0/shaft/entrance" && plan.completed(it, saved.nextStep, saved.sectionSteps.orEmpty())
+            }
+        }
+        return plan.section(ordinal) == "0/shaft/entrance" && step.point.copy(y = head.y) == head &&
+            (step.after == null || step.after == "minecraft:cobblestone")
+    }
+
+    private fun pendingEntranceWall(plan: CivsMinePlan, point: CivPosition, access: Long, sections: Map<String, Long>) =
+        point.y == plan.transferFeetY && !plan.containsShaft(point) && plan.cutOrdinals[point].orEmpty().any {
+            plan.section(it) == "0/shaft/entrance" && !plan.completed(it, access, sections)
+        }
+
+    /** A paid rung is no longer usable if its backing changed after the work was selected. */
+    private fun supportedRung(building: CivBuilding, world: World, plan: CivsMinePlan, y: Int): Boolean? {
+        val backing = CivsWorksiteLayouts.point(building, plan.backing.copy(y = y))
+        val block = observeMineHazard(world, backing) ?: return null
+        val type = block.type
+        return type.isOccluding && !type.hasGravity() && type !in UNBREAKABLE &&
+            (block.blockData as? Waterlogged)?.isWaterlogged != true
+    }
+
+    /** The paid head cut and the first lower rung can reach the dry vestibule wall before the matching feet cut. */
+    private fun entranceSeal(building: CivBuilding, world: World, plan: CivsMinePlan, saved: CivMinePlanState,
+        ordinal: Int, origin: CivPosition, target: CivPosition): Boolean {
+        if (saved.nextStep != ordinal.toLong() || origin.y != plan.transferFeetY || plan.section(ordinal) != "0/shaft/entrance" ||
+            plan.steps[ordinal].point != origin || plan.steps[ordinal].after != null ||
+            !pendingEntranceWall(plan, target, saved.nextStep, saved.sectionSteps.orEmpty())) return false
+        val head = plan.steps.getOrNull(ordinal - 1) ?: return false
+        if (head.point != saved.excavation || head.after != null || head.point != origin.copy(y = origin.y + 1) ||
+            observeMineHazard(world, CivsWorksiteLayouts.point(building, head.point))?.type?.isAir != true) return false
+        val rung = plan.sections.getValue("spine").getOrNull(plan.upperSpine.size + 1) ?: return false
+        val foot = target.copy(y = target.y - 1)
+        if (!plan.completed(rung, saved.nextStep, saved.sectionSteps.orEmpty()) ||
+            supportedRung(building, world, plan, plan.steps[rung].point.y) != true ||
+            saved.seals?.get(CivsMineProgress.key(foot)) != "minecraft:cobblestone") return false
+        val body = observeMineHazard(world, CivsWorksiteLayouts.point(building, origin)) ?: return false
+        return CivsMineSafety.natural(body.type) && body.type.isOccluding && !body.type.hasGravity() &&
+            context.worldAccess.canMine(body) &&
+            observeMineHazard(world, CivsWorksiteLayouts.point(building, foot))?.blockData?.asString == "minecraft:cobblestone" &&
+            observeMineHazard(world, CivsWorksiteLayouts.point(building, plan.steps[rung].point))?.blockData?.asString ==
+                plan.expectedAfter(rung, building.rotation)
     }
 
     private fun earlySurfaceScope(city: Settlement, building: CivBuilding, plan: CivsMinePlan, saved: CivMinePlanState?) =
@@ -597,6 +654,9 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
         pending.forEach { cell ->
             val block = context.read(city, building, world, cell.position, reserved = reserved) ?: throw CivsRejection("protected-area")
             requireCivs(context.worldAccess.canModify(city.owner, block, Bukkit.createBlockData(cell.after).material), "lands-denied")
+            if (plan.version == 7 && cell.after.startsWith("minecraft:ladder["))
+                requireCivs(supportedRung(building, world, plan, cell.position.y - building.anchor.y)
+                    ?: throw CivsRejection("chunks-unloaded"), "stale-worksite")
             val sealing = work.status == "securing-mine"
             if (sealing) {
                 val origins = work.miningFrontier?.let(::listOf) ?: listOfNotNull(
@@ -620,7 +680,15 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
         if (clearingLava) return
         val excavations = pending.filter { Bukkit.createBlockData(it.after).material.isAir }
             .mapTo(hashSetOf()) { CivsMinePlan.localPoint(building, it.position) }
-        if (excavations.isEmpty()) return
+        if (excavations.isEmpty()) {
+            if (work.miningDeferredSeals == null || !earlySurfaceScope(city, building, plan, saved)) return
+            requireCivs(work.miningDeferredSeals.size <= 54, "stale-worksite")
+            for (point in work.miningDeferredSeals) if (pendingEntranceWall(plan, point, access, sections)) {
+                val wall = observeMineHazard(world, CivsWorksiteLayouts.point(building, point)) ?: throw CivsRejection("chunks-unloaded")
+                requireCivs(wall.type.isAir && context.worldAccess.canMine(wall), "stale-worksite")
+            }
+            return
+        }
         val around = excavations.singleOrNull() ?: throw CivsRejection("stale-worksite")
         val frontier = mineFrontier(city, building, world, plan, around, excavations,
             accessStep = work.miningAccessStep ?: work.miningStep ?: 0, reserved = reserved,
@@ -1001,7 +1069,8 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
             if (soundWall || target?.matches(block.blockData) == true || target == null && (block.type.isAir || retainedLight)) {
                 // Already-dug/legacy cells and unchanged-cursor prerequisites still
                 // need their currently open frontier secured before skipping ahead.
-                val protection = secureMine(city, worker, building, world, geometry, step, progress, emptySet(), next)
+                val protection = secureMine(city, worker, building, world, geometry, step, progress, emptySet(), next,
+                    inAir = block.type.isAir)
                 if (protection != null || context.spotSearchPending || context.currentNeed(city, worker)?.status != "searching-work") return protection
                 execution.sections[selected] = offset.toLong() + 1
                 execution.prefix = geometry.normalizedProgress(execution.basePrefix, execution.sections).first
@@ -1054,7 +1123,8 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
             val mutation = if (actualExcavation != null) change(actualExcavation, "minecraft:air")
                 else change(block, requireNotNull(target).asString)
             if (mineMutationAllowed(city, building, world, mutation, ordinal, worker, budgeted = true) != true) return null
-            val protection = secureMine(city, worker, building, world, geometry, step, next - 1, excavations)
+            val protection = secureMine(city, worker, building, world, geometry, step, next - 1, excavations,
+                inAir = block.type.isAir)
             if (protection != null || context.spotSearchPending || context.currentNeed(city, worker)?.status != "searching-work") return protection
             if (prerequisite != null) {
                 val standing = beside(city, worker, building, world, position(prerequisite), ladder = true,
@@ -1334,7 +1404,7 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
     /** Repair only this frontier. Earlier completed columns never enter another branch's work. */
     private fun secureMine(city: Settlement, worker: CivWorker, building: CivBuilding, world: World,
         geometry: CivsMinePlan, step: CivsMinePlan.Step, progress: Long, excavations: Set<CivPosition>,
-        effectiveProgress: Long = progress): CivWorldWork? {
+        effectiveProgress: Long = progress, inAir: Boolean = false): CivWorldWork? {
         val around = step.point
         val execution = mineExecutions[building.id]
         val access = execution?.prefix ?: effectiveProgress
@@ -1384,6 +1454,17 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
             if (context.read(city, building, world, point, worker = worker) == null) return null
             if (!CivsAutonomousWorksites.supports(city, building) && CivsEquipment.plainCount(worker, task.material.name) == 0)
                 return prepareQuarry(city, worker, building, world)
+            // A dry cave can already open into the surface vestibule below its uncut headroom.
+            // Build only the authored approach in that air. No cut or new fluid exposure can skip this wall.
+            if (inAir && excavations.isEmpty() && task.material == Material.COBBLESTONE && !task.transferFooting &&
+                block.type.isAir && opening.type.isAir && pendingEntranceWall(geometry, task.block, access, sections) &&
+                execution?.saved?.let { saved ->
+                    earlySurfaceScope(city, building, geometry, saved) && dryEntranceApproach(geometry, saved, execution.ordinal)
+                } == true && context.worldAccess.canMine(block)) {
+                scan.deferredAirWalls += task.block
+                scan.next++
+                return@repeat
+            }
             if (mineMutationAllowed(city, building, world, change(block, task.material.createBlockData().asString),
                     execution?.ordinal ?: progress.toInt(), worker, budgeted = true, sealing = true,
                     sealingOrigin = scan.target, sealingExcavation = scan.excavation) != true) return null

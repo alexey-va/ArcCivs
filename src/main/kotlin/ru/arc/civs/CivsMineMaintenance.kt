@@ -65,7 +65,7 @@ internal class CivsMineMaintenance(
         val building = city.building(buildingId) ?: throw CivsRejection("building-not-found")
         requireCivs(city.pendingDeletion == null && city.construction?.buildingId != buildingId &&
             buildingId !in city.constructionQueue.orEmpty(), "construction-busy")
-        CivsMineOpening.positions(building)
+        val checkedCells = CivsMineOpening.positions(building).size
         val result = authority.tracked<Map<String, Any?>>()
         authority.reserveCity(cityId)
         var reserved = true
@@ -79,7 +79,7 @@ internal class CivsMineMaintenance(
                 requireCivs(authority.ready() && !records.closed && records.cities[cityId] == city && !placing(cityId), "stale-city")
                 val changes = requireNotNull(cells)
                 val summary = mapOf("city" to cityId, "building" to buildingId,
-                    "checked_cells" to CivsMineOpening.positions(building).size, "changed_cells" to changes.size)
+                    "checked_cells" to checkedCells, "changed_cells" to changes.size)
                 if (changes.isEmpty()) {
                     checked[buildingId] = identity(city, building)
                     release()
@@ -128,12 +128,15 @@ internal class CivsMineMaintenance(
             val block = native.getBlockAt(point.x, point.y, point.z)
             val current = block.blockData.asString
             val cell = changes[point]
-            if (!block.type.isAir && current != cell?.before) return conflict("mine-opening-native-drift")
+            // A sealed pre-upgrade cut still needs its exact before-image, even on the rim.
+            val rim = cell == null && CivsMineOpening.wellRim(receipt.building, point)
+            if (!rim && !block.type.isAir && current != cell?.before) return conflict("mine-opening-native-drift")
             val rejection = runCatching {
-                world.checkMineOpeningCell(city, receipt.building, block, initialBlock(city, receipt.building, point, current))
+                val initial = CivsMineOpening.proven(block.type, current, rim) { initialBlock(city, receipt.building, point, it) }
+                world.checkMineOpeningCell(city, receipt.building, block, initial, rim)
             }.exceptionOrNull()
             if (rejection != null) return conflict(CivsDiagnostics.rejection(rejection)?.reason ?: "mine-opening-obstructed")
-            if (block.type.isAir) continue
+            if (block.type.isAir || rim) continue
             if (occupied(city.worldId, point) || occupied(city.worldId, point.copy(y = point.y + 1)) ||
                 native.getNearbyEntities(BoundingBox(point.x.toDouble(), point.y.toDouble(), point.z.toDouble(),
                     point.x + 1.0, point.y + 3.0, point.z + 1.0)).any { it is LivingEntity }) return retry("mine-opening-occupied")

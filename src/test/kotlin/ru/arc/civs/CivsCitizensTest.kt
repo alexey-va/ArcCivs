@@ -386,6 +386,24 @@ class CivsCitizensTest : FunSpec({
         citizenWorkActivityStatus(walking, CitizenPhase.TO_WORK, CitizenPoint(.5, 64.0, .5), handoff, 150) shouldBe null
     }
 
+    test("a reserve action and the following handoff never claim the miner is cutting the shaft") {
+        val mine = building(BuildingType.QUARRY, CivPosition(20, 64, 0))
+        val point = CivPosition(24, 64, 2)
+        val work = CivWorldWork(UUID.randomUUID(), 4, mine.id, point, emptyList(),
+            outputs = mapOf("COBBLESTONE" to 1L), durationMillis = 6_000, status = "digging-mine")
+        val plan = CitizenPlan(CitizenToken(mine.id, 4, 0, null), mine.control!!, point,
+            BuildingType.QUARRY, 6_000, null, worldWork = work, completeAtWorkplace = true)
+        citizenWorkStatus(plan, CitizenPhase.WORKING) shouldBe "mine-surface"
+        CivsMineFallback.withCause(work, CivWorkNeedState(mine, 4, "worksite-protected", reason = "mine-thin-cover"))
+        for (phase in listOf(CitizenPhase.WORKING, CitizenPhase.READY, CitizenPhase.DELIVERING))
+            citizenWorkStatus(plan, phase) shouldBe "mine-thin-roof"
+        val last = CitizenWorkHandoff(mine.id, 4, point.point(), 100, "mine-thin-roof")
+        citizenWorkActivityStatus(plan, CitizenPhase.TO_WORK, last.at, last, 101) shouldBe "mine-thin-roof"
+        val real = plan.copy(worldWork = work.copy(miningStep = 2))
+        citizenWorkStatus(real, CitizenPhase.WORKING) shouldBe "digging-mine"
+        citizenWorkActivityStatus(real, CitizenPhase.TO_WORK, last.at, last, 101) shouldBe null
+    }
+
     test("a committed quarry action spans only its brief nearby discovery gap and matching next activity") {
         val quarry = building(BuildingType.QUARRY, CivPosition(20, 64, 0))
         val at = CitizenPoint(23.5, 56.0, 2.5)

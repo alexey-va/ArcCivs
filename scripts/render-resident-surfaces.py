@@ -345,7 +345,8 @@ def render_cart_states(args, client, core, stack, labels, projection):
                 if state["id"] in empty_statuses:
                     label_text = label_text.replace(statuses["carrying-cargo"], statuses[empty_statuses[state["id"]]])
                 lines = [core.render_text_line(line, stack) for line in label_text.split("\n")]
-                texture = Image.new("RGBA", (max(line.width for line in lines) + 4, 18 * len(lines) + 4), (28, 24, 19, 105))
+                texture = Image.new("RGBA", (max(line.width for line in lines) + 4, 18 * len(lines) + 4),
+                                    tuple(labels["npc"]["background"]))
                 for index, line in enumerate(lines):
                     texture.alpha_composite(line, ((texture.width - line.width) // 2, index * 18))
                 bottom = feet + (0, value["offset"], 0)

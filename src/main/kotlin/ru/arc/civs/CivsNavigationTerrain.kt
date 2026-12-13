@@ -4,7 +4,7 @@ import java.util.UUID
 
 /** Native shapes only: route permissions and travel costs are always evaluated for the caller. */
 internal data class CitizenTerrainShape(val liquid: Boolean, val door: Boolean, val climbable: Boolean,
-    val hot: Boolean, val boxes: List<CitizenTerrainBox>)
+    val hot: Boolean, val boxes: List<CitizenTerrainBox>, val closedGate: CitizenTerrainBox? = null)
 
 /** Sparse, bounded hot chunks. All access stays on the navigation owner's thread. */
 internal class CivsNavigationTerrain(private val maximumBlocks: Int, private val refreshTicks: Int) {

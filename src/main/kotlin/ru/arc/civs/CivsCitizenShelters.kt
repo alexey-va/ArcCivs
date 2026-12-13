@@ -6,6 +6,8 @@ import org.bukkit.util.BoundingBox
 import ru.arc.paper.npc.PacketNpcPose
 import java.util.concurrent.CompletableFuture
 
+private const val SHELTER_PROBES = 80
+
 /** Route replacement is not progress; only a quarter-block change of the resident's actual feet renews this window. */
 internal class CitizenNightHomeProgress {
     private var home: CivBuilding? = null
@@ -67,6 +69,22 @@ internal class CivsCitizenShelters(
     private fun completedHome(building: CivBuilding): Boolean = building.phase == BuildingPhase.ACTIVE &&
         (building.type.isResidence || building.type == BuildingType.TOWN_HALL)
 
+    private fun crowdedHall(city: Settlement, home: CivBuilding): Boolean {
+        if (home.type != BuildingType.TOWN_HALL || city.workers.size < 3) return false
+        var residents = 0
+        var houseBeds = -1
+        for (index in city.workers.indices) {
+            val id = city.workers[index].homeId
+            if (id == null) {
+                // Before homes are assigned, citizenHomeBuilding uses the worker's index in the bed list.
+                if (houseBeds < 0) houseBeds = CivsRules.beds(city) - CivsPopulation.IMMIGRANT_POPULATION
+                if (index < houseBeds) continue
+            } else if (id != home.id) continue
+            if (++residents == 3) return true
+        }
+        return false
+    }
+
     private fun eligibleHome(building: CivBuilding, preferred: CivBuilding?): Boolean = completedHome(building) &&
         (preferred?.phase != BuildingPhase.ACTIVE || preferred.id == building.id || building.type == BuildingType.TOWN_HALL)
 
@@ -83,11 +101,13 @@ internal class CivsCitizenShelters(
         actor.shelterHome = null
         actor.shelterFeet = null
         actor.shelterLastReason = null
+        actor.exhaustedHall = null
         actor.nightHomeProgress.clear()
     }
 
     fun shelter(actor: CitizenActor, city: Settlement, worker: CivWorker, world: World, now: Long) {
-        if (!actor.sheltering) {
+        val entering = !actor.sheltering
+        if (entering) {
             routes.cancelRoute(actor)
             actor.returningToWarehouse = false
             actor.sheltering = true
@@ -100,6 +120,8 @@ internal class CivsCitizenShelters(
             if (!wake(actor)) return
         }
         val home = citizenHomeBuilding(city, worker)
+        // Progress past blocked places within a night, but start the next hall layout from its edge.
+        if (entering && home?.type == BuildingType.TOWN_HALL) actor.shelterHomeSearch.remove(home.id)
         if (city.autonomy != null && world.time in 12_000L..23_000L && !actor.alarmSheltering && actor.attacker == null &&
             home?.phase != BuildingPhase.ACTIVE && city.buildings.none(::completedHome)) {
             // Grounded bootstrap sleep exists only until any completed eligible home can provide indoor shelter.
@@ -137,18 +159,22 @@ internal class CivsCitizenShelters(
             routes.cancelRoute(actor)
             clearReservation(actor)
         }
+        runtime.statuses[actor.workerId] = "sheltering"
         if (actor.shelter == null && runtime.wanderBudget > 0) {
+            // Only a fully searched, single eligible hall can wait. Recovery and reserved places stay live.
+            if (home != null && actor.exhaustedHall == home && now - actor.exhaustedHallAt in 0L until 5_000L &&
+                !actor.alarmSheltering && actor.attacker == null) return
             runtime.wanderBudget--
             citizenRotateAfterAdmission(runtime.actors, actor.workerId)
             reserveShelter(actor, city, worker, world)
         }
-        runtime.statuses[actor.workerId] = "sheltering"
         val target = actor.shelter ?: return
         val targetFeet = actor.shelterFeet ?: return
         if (citizenArrived(actor.npc.location, targetFeet)) {
             val origin = actor.npc.location
             val offset = targetFeet.x != target.x + .5 || targetFeet.z != target.z + .5
-            val needsAlignment = offset && origin.distanceSquared(targetFeet) > .000001
+            // The ordinary arrival radius includes stances outside the reserved sleeping footprint.
+            val needsAlignment = origin.distanceSquared(targetFeet) > .000001
             if (!needsAlignment && (!offset || citizenSleepStanding(world, target, origin))) {
                 val pose = shelterPose(actor, city, worker, origin, collisions.shelterOccupied(actor))
                 if (pose != null) { sleep(actor, origin, pose); return }
@@ -267,10 +293,11 @@ internal class CivsCitizenShelters(
 
     fun reserveShelter(actor: CitizenActor, city: Settlement, worker: CivWorker, world: World,
                        safe: (CivPosition, Location) -> Boolean = { _, _ -> true }): CivPosition? {
+        actor.exhaustedHall = null
         val occupied = sleepOccupied(actor, city)
         val at = actor.npc.location
         val ready = hashMapOf<CitizenChunks, Boolean>()
-        var remaining = 80
+        var remaining = SHELTER_PROBES
         var reason = "mask-unavailable"
         val onOccupied = { reason = "occupied" }
         val preferred = citizenHomeBuilding(city, worker)
@@ -293,8 +320,11 @@ internal class CivsCitizenShelters(
                 actor.shelterLastReason = "approaching"
                 return point
             }
-            // Preserve a grounded current location only when its entire body belongs to the room.
-            for (y in listOf(at.blockY, at.blockY + 1)) {
+            // Only reorder compact rooms. Preserve a safe current position immediately in a spacious hall.
+            val shared = mask.points.size <= SHELTER_PROBES && crowdedHall(city, home)
+            val stances = mask.points.size * sleepOffsets.size
+            // A central arrival can consume both sides of a shared room. Keep exact off-grid feet as fallback.
+            if (!shared || actor.shelterHomeSearch.getOrDefault(home.id, 0) >= stances) for (y in at.blockY..at.blockY + 1) {
                 val current = CivPosition(at.blockX, y, at.blockZ)
                 if (current !in mask.cells || remaining <= 0) continue
                 remaining--
@@ -302,7 +332,6 @@ internal class CivsCitizenShelters(
                     reserve(current, at)?.let { return it }
             }
             // Let the preferred room use its share on quarter poses before trying the communal hall.
-            val stances = mask.points.size * sleepOffsets.size
             val limit = if (home == preferred && homes.size > 1) stances else mask.points.size
             val probes = minOf(limit, remaining, maxOf(1, remaining / (homes.size - homeIndex)))
             repeat(probes) {
@@ -310,14 +339,20 @@ internal class CivsCitizenShelters(
                 val index = actor.shelterHomeSearch.getOrDefault(home.id, 0)
                 actor.shelterHomeSearch[home.id] = index + 1
                 actor.shelterSearchIndex++
-                // Finish the center sweep before trying each lateral offset. Each stance costs one probe.
+                // Use opposite side stances before a central one consumes a shared three-wide bay.
                 val stance = Math.floorMod(index, stances)
-                val point = mask.points[stance % mask.points.size]
-                val (dx, dz) = sleepOffsets[stance / mask.points.size]
+                val point = mask.points[if (shared) stance / sleepOffsets.size else stance % mask.points.size]
+                val sweep = if (shared) (stance + 1) % sleepOffsets.size else stance / mask.points.size
+                val (dx, dz) = sleepOffsets[sweep]
                 val chunks = CitizenChunks.between(at.blockX, at.blockZ, point.x, point.z)
                 if (citizenControlClear(city, point) && ready.getOrPut(chunks) { chunks.ready(world) }) {
                     citizenSleepFeet(world, point, dx, dz)?.let { feet -> reserve(point, feet)?.let { return it } }
                 }
+            }
+            if (homes.size == 1 && home == preferred && home.type == BuildingType.TOWN_HALL &&
+                actor.shelterHomeSearch.getOrDefault(home.id, 0) >= stances) {
+                actor.exhaustedHall = home
+                actor.exhaustedHallAt = runtime.residentObservedAt
             }
             if (remaining <= 0) break
         }

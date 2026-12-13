@@ -126,6 +126,16 @@ internal fun citizenRouteOpenable(data: BlockData): Openable? = when (data) {
     else -> null
 }
 
+// Closed fence gates have a 4/16-wide panel extending 1.5 blocks above the base, including in-wall variants.
+private val northSouthGate = CitizenTerrainBox(0.0, 0.0, .375, 1.0, 1.5, .625)
+private val eastWestGate = CitizenTerrainBox(.375, 0.0, 0.0, .625, 1.5, 1.0)
+internal fun citizenClosedGate(passage: Openable?): CitizenTerrainBox? =
+    if (passage !is Gate || passage.isOpen) null else if (passage.facing.modX == 0) northSouthGate else eastWestGate
+
+internal fun citizenSidePassage(from: CitizenPoint, to: CitizenPoint, x: Int, z: Int): Boolean =
+    (x != floor(from.x).toInt() || z != floor(from.z).toInt()) &&
+        (x != floor(to.x).toInt() || z != floor(to.z).toInt())
+
 internal fun citizenCollisionSnapshot(world: World, x: Int, y: Int, z: Int): CitizenCollisionSnapshot =
     citizenCollisionSnapshot(world, x, y, z, Double.NEGATIVE_INFINITY)
 
@@ -148,7 +158,7 @@ private fun citizenCollisionSnapshot(world: World, x: Int, y: Int, z: Int, feet:
 }
 
 /** Visit each chunk at its first column. An external callback may change the world between columns. */
-private inline fun citizenColumnsClear(world: World, minX: Double, maxX: Double, minZ: Double, maxZ: Double,
+internal inline fun citizenColumnsClear(world: World, minX: Double, maxX: Double, minZ: Double, maxZ: Double,
                                        dynamic: Boolean = false, check: (Int, Int) -> Unit): Boolean {
     val firstX = floor(minX).toInt()
     val firstZ = floor(minZ).toInt()
@@ -400,7 +410,7 @@ private fun citizenSegmentClear(world: World, from: CitizenPoint, to: CitizenPoi
             val state = captured?.invoke(x, y, z) ?: citizenCollisionSnapshot(world, x, y, z)
             if (state.campfire) campfire = true
             if (state.liquid) obstacles += BoundingBox(x.toDouble(), y.toDouble(), z.toDouble(), x + 1.0, y + 1.0, z + 1.0)
-            else if (!allowDoors || !state.door) for (index in state.boxes.indices) {
+            else if (!allowDoors || !state.door || y == feetRow && citizenSidePassage(from, to, x, z)) for (index in state.boxes.indices) {
                 val box = state.boxes[index]
                 // The swept body starts .001 above the feet, including on lowered paths.
                 if (!covered || box.maxY > feet) obstacles += box

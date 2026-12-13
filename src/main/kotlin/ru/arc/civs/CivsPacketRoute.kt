@@ -558,7 +558,7 @@ internal class CitizenPacketRoute(
                 }
             }
             CitizenTerrainShape(block.isLiquid, passage != null,
-                Tag.CLIMBABLE.isTagged(type), citizenCampfireLit(block), boxes)
+                Tag.CLIMBABLE.isTagged(type), citizenCampfireLit(block), boxes, citizenClosedGate(passage))
         }
         val shape = shapes?.read(world.uid, point, org.bukkit.Bukkit.getCurrentTick().toLong(), capture) ?: capture()
         capturedBlocks++
@@ -568,7 +568,7 @@ internal class CitizenPacketRoute(
             point.y + 1 < maximumY &&
             Tag.CLIMBABLE.isTagged(world.getBlockAt(point.x, point.y + 1, point.z).type)
         return CitizenTerrainBlock(true, shape.liquid, shape.door, shape.climbable,
-            shape.hot, allowed(point), if (surface) travelCost(block) else 1.0, shape.boxes)
+            shape.hot, allowed(point), if (surface) travelCost(block) else 1.0, shape.boxes, shape.closedGate)
     }
 
     internal fun capturePermission(from: CitizenPoint, to: CitizenPoint): Boolean = stepAllowed(from, to)

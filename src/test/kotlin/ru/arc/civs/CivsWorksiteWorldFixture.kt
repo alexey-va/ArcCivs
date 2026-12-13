@@ -220,6 +220,7 @@ internal open class CivsWorksiteServerFixture : ServerMock() {
             data.startsWith("minecraft:ladder[") -> Material.LADDER
             data == "minecraft:cobblestone" -> Material.COBBLESTONE
             data == "minecraft:torch" -> Material.TORCH
+            data == "minecraft:snow[layers=1]" || data == "minecraft:snow[layers=2]" -> Material.SNOW
             data in CAPTURED_COBBLESTONE_WALL_STATES -> Material.COBBLESTONE_WALL
             data == CAPTURED_MOSSY_COBBLESTONE_WALL_STATE -> Material.MOSSY_COBBLESTONE_WALL
             data in CAPTURED_GLASS_PANE_STATES -> Material.GLASS_PANE

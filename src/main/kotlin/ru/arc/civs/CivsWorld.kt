@@ -197,10 +197,12 @@ class CivsWorld(
 
     /** Read-only mouth capture. The inventory journal, never this scan, owns the eventual native cuts. */
     internal fun captureMineOpening(city: Settlement, building: CivBuilding,
-        initialBlock: (CivPosition, String) -> Boolean): CompletableFuture<List<CivPlanBlock>> =
-        admit(CivsMineOpening.positions(building), loadedOnly = true) {
-            MineOpeningCapture(city, building, initialBlock)
+        initialBlock: (CivPosition, String) -> Boolean): CompletableFuture<List<CivPlanBlock>> {
+        val targets = CivsMineOpening.positions(building)
+        return admit(targets, loadedOnly = true) {
+            MineOpeningCapture(city, building, targets, initialBlock)
         }
+    }
 
     /** The shared scan budget captures exact native before-images; only the durable journal may place them. */
     internal fun captureAuthoredVegetation(city: Settlement, building: CivBuilding,
@@ -229,7 +231,7 @@ class CivsWorld(
         requireCivs(canModify(city.owner, block, after), "lands-denied")
     }
 
-    internal fun checkMineOpeningCell(city: Settlement, building: CivBuilding, block: Block, initial: Boolean) {
+    internal fun checkMineOpeningCell(city: Settlement, building: CivBuilding, block: Block, initial: Boolean, rim: Boolean) {
         val point = CivPosition(block.x, block.y, block.z)
         requireCivs(city.contains(point.x, point.z) && block.world.worldBorder.isInside(block.location), "outside-city")
         requireCivs(scanCities().filter { it.worldId == city.worldId }.none { other ->
@@ -244,7 +246,15 @@ class CivsWorld(
         }, "building-overlap")
         requireCivs(block.getState(false) !is TileState && !block.isLiquid &&
             (block.blockData as? Waterlogged)?.isWaterlogged != true, "mine-opening-obstructed")
-        requireCivs(block.type.isAir || CivsMineOpening.removable(block.blockData.asString, initial), "mine-opening-obstructed")
+        val accepted = when {
+            block.type.isAir -> true
+            rim -> initial && when (block.type) {
+                Material.COBBLESTONE, Material.DIRT, Material.DIRT_PATH, Material.GRASS_BLOCK -> true
+                else -> false
+            }
+            else -> CivsMineOpening.removable(block.blockData.asString, initial)
+        }
+        requireCivs(accepted, "mine-opening-obstructed")
         requireCivs(canMine(block) && canModify(city.owner, block, Material.AIR), "lands-denied")
     }
 
@@ -505,9 +515,9 @@ class CivsWorld(
     }
 
     private inner class MineOpeningCapture(private val snapshot: Settlement, building: CivBuilding,
+        private val positions: List<CivPosition>,
         private val initialBlock: (CivPosition, String) -> Boolean) :
         CivsWorldScan<List<CivPlanBlock>>(this@CivsWorld, snapshot.id, snapshot.owner, snapshot.worldId, building) {
-        private val positions = CivsMineOpening.positions(building)
         private val cells = mutableListOf<CivPlanBlock>()
 
         override fun validateIdentity(city: Settlement?) {
@@ -520,8 +530,10 @@ class CivsWorld(
             val point = positions[index++]
             val block = read(point)
             val before = block.blockData.asString
-            checkMineOpeningCell(snapshot, building, block, initialBlock(point, before))
-            if (!block.type.isAir) cells += CivPlanBlock(point, before, "minecraft:air")
+            val rim = CivsMineOpening.wellRim(building, point)
+            val initial = CivsMineOpening.proven(block.type, before, rim) { initialBlock(point, it) }
+            checkMineOpeningCell(snapshot, building, block, initial, rim)
+            if (!rim && !block.type.isAir) cells += CivPlanBlock(point, before, "minecraft:air")
         }
     }
 

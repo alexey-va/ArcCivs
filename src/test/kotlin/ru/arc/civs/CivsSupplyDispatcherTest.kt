@@ -107,6 +107,16 @@ class CivsSupplyDispatcherTest : FunSpec({
         allocateCivSupplies(supplied).plans.getValue(SUPPLY_COURIER).cargo.material shouldBe "BREAD"
     }
 
+    test("without couriers the smith still gets a tool order and its missing inputs stay visible") {
+        val input = readyToolPriorityFixture().copy(couriers = emptyList())
+        val result = allocateCivSupplies(input)
+        result.plans shouldBe emptyMap()
+        result.served shouldBe emptySet()
+        result.crafts.values.single().material shouldBe "IRON_PICKAXE"
+        (CivSupplyTask(null, null, SUPPLY_QUARRY, "IRON_PICKAXE", false) in result.seen) shouldBe true
+        (CivSupplyTask(null, null, SUPPLY_BLACKSMITH, "IRON_INGOT", false) in result.seen) shouldBe true
+    }
+
     test("busy couriers retain collection age while vanished source excess is pruned") {
         val original = constructionCollectionFixture()
         val nearby = original.stores.getValue(SUPPLY_TAVERN).copy(stock = mapOf("BOOK" to 8L), outputMaterial = "BOOK")

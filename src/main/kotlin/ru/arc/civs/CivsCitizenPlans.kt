@@ -120,8 +120,11 @@ internal fun citizenHomeBuilding(city: Settlement, worker: CivWorker): CivBuildi
     worker.homeId?.let { id -> city.building(id)?.takeIf { home ->
         home.type == BuildingType.TOWN_HALL || home.type.isResidence && home.phase == BuildingPhase.ACTIVE
     }?.let { return it } }
-    val homes = city.buildings.filter { it.type.isResidence && it.phase == BuildingPhase.ACTIVE }
-        .flatMap { home -> List(CivsPopulation.houseBeds(home)) { home } }
-    return homes.getOrNull(city.workers.indexOfFirst { it.id == worker.id })
-        ?: city.buildings.firstOrNull { it.type == BuildingType.TOWN_HALL }
+    var bed = city.workers.indexOfFirst { it.id == worker.id }
+    if (bed >= 0) for (home in city.buildings) {
+        if (!home.type.isResidence || home.phase != BuildingPhase.ACTIVE) continue
+        bed -= CivsPopulation.houseBeds(home)
+        if (bed < 0) return home
+    }
+    return city.buildings.firstOrNull { it.type == BuildingType.TOWN_HALL }
 }

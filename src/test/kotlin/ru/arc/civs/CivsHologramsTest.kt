@@ -350,6 +350,21 @@ class CivsHologramsTest : FunSpec({
             plainText(label).lines() shouldBe listOf("Фермер Семён", "Работает", vitals)
             val english = CivsText.fromYaml(civsLocaleSource(), "en")
             plainText(civsNpcHologramText(english, npc)).lines() shouldBe listOf("Farmer Семён", "Working", vitals)
+            for ((role, state, ru, en) in listOf(
+                listOf("builder", "no-construction", "Ждёт нового задания", "Waiting for a project"),
+                listOf("builder", "queued-construction", "Стройка в очереди", "Construction queued"),
+                listOf("builder", "placing", "Строит", "Building"),
+                listOf("builder", "repairing-road", "Ремонтирует дорогу", "Maintaining road"),
+                listOf("courier", "waiting-orders", "Ждёт заказа", "Waiting for an order"),
+                listOf("farmer", "watering", "Поливает", "Watering"),
+                listOf("forester", "felling-tree", "Рубит дерево", "Felling a tree"),
+                listOf("unassigned", "talking", "Общается", "Talking"),
+                listOf("unassigned", "unassigned", "Нет работы", "No work"),
+            )) {
+                val sample = npc.copy(profession = role, status = "workers.status.$state")
+                plainText(civsNpcHologramText(text, sample)).lines().drop(1) shouldBe listOf(ru, vitals)
+                plainText(civsNpcHologramText(english, sample)).lines().drop(1) shouldBe listOf(en, vitals)
+            }
             for ((status, caption) in mapOf("route-preparing" to "Готовится идти", "route-searching" to "Ищет путь",
                 "route-blocked" to "Ждёт свободный проход", "route-stopped" to "Остановился")) {
                 plainText(civsNpcHologramText(text, npc.copy(status = status))).lines()[1] shouldBe caption
@@ -400,7 +415,7 @@ class CivsHologramsTest : FunSpec({
                     "npc" to mapOf("text" to serializer.serialize(label), "scale" to CIVS_NPC_TEXT_SCALE,
                         "lineWidth" to CIVS_NPC_TEXT_WIDTH, "offset" to CIVS_NPC_TEXT_OFFSET,
                         "viewRangeBlocks" to 64,
-                        "background" to listOf(28, 24, 19, 105)),
+                        "background" to CIVS_NPC_TEXT_BACKGROUND.run { listOf(red, green, blue, alpha) }),
                     "hungry" to mapOf("text" to serializer.serialize(civsNpcHologramText(text,
                         npc.copy(health = 6.0, hunger = 3, status = "eating"))), "scale" to CIVS_NPC_TEXT_SCALE,
                         "lineWidth" to CIVS_NPC_TEXT_WIDTH, "offset" to CIVS_NPC_TEXT_OFFSET),

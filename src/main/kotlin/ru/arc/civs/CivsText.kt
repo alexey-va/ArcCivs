@@ -125,9 +125,7 @@ class CivsText private constructor(
             CivsRules.slots(city, building) > 0 -> if (workers > 0) "workers" else "vacant"
             else -> "ready"
         }
-        val currentStatus = status?.takeIf { it in messages.getValue("ru") }?.let {
-            buildingStatus(player, city, building, it)
-        }
+        val currentStatus = status?.let { resolvedBuildingStatus(player, city, building, it, emptyList()) }
         val label = render(player, "hologram.label",
             "name" to this.building(player, building.type).color(TextColor.color(0x9BD48D)),
             "level" to render(player, "hologram.level", "level" to building.level),
@@ -144,19 +142,21 @@ class CivsText private constructor(
     fun style(player: Player, style: String): Component =
         if ("style.$style" in messages.getValue("ru")) render(player, "style.$style") else literal(style)
 
-    /** Public activity uses concise labels while diagnostics retain the individual states. */
+    /** A pause in an assigned job is different from an open position. Keep the actual action visible. */
     internal fun publicStatusKey(status: String, hasWork: Boolean = false): String = when (
         val state = status.removePrefix("workers.status.").removePrefix("building-status.")
     ) {
-        "idle", "waiting" -> if (hasWork) "waiting" else "no-work"
+        // The assignment may already have changed while the last observed action is one pulse behind.
+        "idle", "waiting", "unassigned", "no-assignment" -> if (hasWork) "waiting" else "no-work"
         "walking" -> "wandering"
-        "loading-cargo", "collecting-supplies", "delivering", "working-field", "repairing-road", "watering", "fertilizing",
-        "felling-tree", "planting-tree", "digging-mine", "securing-mine", "building", "placing",
-        "serving-guests" -> "working"
-        "unassigned", "no-assignment", "no-construction",
-        "waiting-orders", "waiting-guests", "queued-construction", "waiting-reassignment" -> "no-work"
-        "talking", "campfire", "old-age-retirement",
-        "no-viewers", "capacity", "closed" -> "resting"
+        "loading-cargo", "collecting-supplies", "working-field", "repairing-road", "watering", "fertilizing",
+        "felling-tree", "planting-tree", "digging-mine", "securing-mine", "mine-surface", "mine-thin-roof",
+        "serving-guests" -> if (hasWork) state else "working"
+        "building", "placing" -> if (hasWork) "building" else "working"
+        "delivering" -> "working"
+        "no-construction", "waiting-orders", "waiting-guests", "queued-construction",
+        "waiting-reassignment" -> if (hasWork) state else "no-work"
+        "old-age-retirement", "no-viewers", "capacity", "closed" -> "resting"
         else -> state
     }
 
@@ -171,11 +171,16 @@ class CivsText private constructor(
     }
 
     internal fun buildingStatus(player: Player, city: Settlement, building: CivBuilding, status: String,
-                                inputs: List<String> = emptyList()): Component {
+                                inputs: List<String> = emptyList()): Component =
+        resolvedBuildingStatus(player, city, building, status, inputs) ?: render(player, "workers.status.unavailable")
+
+    private fun resolvedBuildingStatus(player: Player, city: Settlement, building: CivBuilding, status: String,
+                                       inputs: List<String>): Component? {
         val state = buildingStatusKey(city, building, status)
         if (state == "waiting-inputs" && inputs.isNotEmpty()) return this.status(player, state, inputs)
-        val key = listOf("building-status.$state", "workers.status.$state")
-            .firstOrNull { it in messages.getValue("ru") } ?: "workers.status.unavailable"
+        val catalog = messages.getValue("ru")
+        val key = "building-status.$state".takeIf { it in catalog }
+            ?: "workers.status.$state".takeIf { it in catalog } ?: return null
         return render(player, key, "position" to (city.constructionQueue.orEmpty().indexOf(building.id) + 1))
     }
 

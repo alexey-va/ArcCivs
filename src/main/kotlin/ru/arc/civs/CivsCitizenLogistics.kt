@@ -519,7 +519,7 @@ internal class CivsCitizenLogistics(
                     actor.workHandoff = actor.plan.worldWork?.takeUnless {
                         it.status in setOf("waiting-tool", "waiting-materials", "collecting-supplies")
                     }?.let { work -> CitizenWorkHandoff(work.buildingId, worker.completedCycles,
-                        actor.npc.location.point(), runtime.navigationTick, work.status) }
+                        actor.npc.location.point(), runtime.navigationTick, work.residentAction()) }
                     actor.reportedFailure = false
                     runCatching { workRuntime.fieldCareCompleted(actor) }.onFailure { runtime.logFailure(actor, "field-care-feedback", it) }
                 }

@@ -125,8 +125,130 @@ class CivsMineOpeningTest : FunSpec({
         }
     }
 
+    test("the medieval oak well clears its buried cap without dismantling the four post footings and path") {
+        MineOpeningFixture(well = true).use { f ->
+            val before = f.city
+            val top = f.mine.entrance.y - 1
+            val center = CivsWorksiteLayouts.point(f.mine, f.geometry.center).copy(y = top)
+            val rim = buildMap {
+                for (dx in -1..1) for (dz in -1..1) {
+                    if (dx == 0 && dz == 0) continue
+                    val p = center.copy(x = center.x + dx, z = center.z + dz)
+                    put(p, when {
+                        dx == 0 || dz == 0 -> "minecraft:cobblestone"
+                        dx == 1 && dz == -1 -> "minecraft:dirt_path"
+                        else -> "minecraft:dirt"
+                    })
+                }
+            }
+            val grass = "minecraft:grass_block[snowy=false]"
+            val actual = rim.mapValues { (_, data) -> if (data == "minecraft:dirt") grass else data }
+            actual.forEach(f::put)
+            f.initial = rim + (rim.entries.first { it.value == "minecraft:dirt" }.key to grass)
+            val summary = f.await(f.maintenance.request(f.city.id, f.mine.id))
+            summary["checked_cells"] shouldBe 81
+            summary["changed_cells"] shouldBe 9
+            f.written!!.worldChanges!!.map { it.position }.toSet() shouldBe f.cap.toSet()
+            f.cap.forEach { f.state(it) shouldBe "minecraft:air" }
+            actual.forEach { (point, data) -> f.state(point) shouldBe data }
+            f.city.copy(revision = before.revision) shouldBe before
+            f.put(center, "minecraft:dirt_path")
+            shouldThrow<CompletionException> { f.await(f.maintenance.request(f.city.id, f.mine.id)) }
+            f.writes shouldBe 1
+        }
+    }
+
+    test("water, gravity and unproven fittings above a cut stop the whole well even after capture") {
+        for (after in listOf("minecraft:water[level=0]", "minecraft:lava[level=0]",
+            "minecraft:oak_slab[type=top,waterlogged=true]", "minecraft:gravel", "minecraft:cobblestone"))
+            MineOpeningFixture(well = true).use { f ->
+                val center = CivsWorksiteLayouts.point(f.mine, f.geometry.center)
+                val rim = center.copy(x = center.x + 1, y = f.mine.entrance.y - 1)
+                val under = rim.copy(y = rim.y - 1)
+                f.put(under, "minecraft:stone")
+                f.put(rim, after)
+                shouldThrow<CompletionException> { f.await(f.maintenance.request(f.city.id, f.mine.id)) }
+                f.writes shouldBe 0
+                f.put(rim, "minecraft:air")
+                val fence = CompletableFuture<CivInventoryTransaction>()
+                f.journalWrite = fence
+                f.maintenance.request(f.city.id, f.mine.id)
+                f.ticks()
+                val tx = requireNotNull(f.written)
+                f.put(rim, after)
+                (f.maintenance.validateNative(tx) is CivInventoryApplyResult.Conflict) shouldBe true
+                fence.complete(tx)
+                f.ticks()
+                f.state(under) shouldBe "minecraft:stone"
+                f.cap.forEach { f.state(it) shouldBe "minecraft:dirt" }
+            }
+    }
+
+    test("only the first snowfall in the physical V7 mouth below the building is suppressed") {
+        MineOpeningFixture().use { f ->
+            var cities = listOf(f.city)
+            val protection = CivsProtection({ cities })
+            fun forms(point: CivPosition, after: String, before: String = "minecraft:air"): Boolean {
+                f.put(point, before)
+                val block = f.world.getBlockAt(point.x, point.y, point.z)
+                val state = block.getState(false).apply { blockData = Bukkit.createBlockData(after) }
+                val event = org.bukkit.event.block.BlockFormEvent(block, state)
+                protection.form(event)
+                f.state(point) shouldBe before
+                return !event.isCancelled
+            }
+            val snow = "minecraft:snow[layers=1]"
+            val lower = f.positions.filter { it.y < f.mine.bounds.min.y }
+            lower.size shouldBe 18
+            for (point in lower) {
+                protection.isProtected(f.world.uid, point.x, point.y, point.z) shouldBe false
+                forms(point, snow) shouldBe false
+            }
+            val point = lower.first()
+            forms(point.copy(x = point.x + 3), snow) shouldBe true
+            forms(point, "minecraft:snow_block") shouldBe true
+            forms(point, "minecraft:snow[layers=2]", snow) shouldBe true
+            cities = emptyList()
+            protection.refresh() shouldBe true
+            forms(point, snow) shouldBe true
+        }
+    }
+
+    test("a single layer of snow in the V7 mouth is cleared only from a durable exact receipt") {
+        MineOpeningFixture().use { f ->
+            val before = f.city
+            val snow = "minecraft:snow[layers=1]"
+            val bottom = f.positions.minOf(CivPosition::y)
+            val cells = f.positions.filter { it.y == bottom }.take(2)
+                .map { CivPlanBlock(it, snow, "minecraft:air") }
+            f.positions.forEach { f.put(it, "minecraft:air") }
+            cells.forEach { f.put(it.position, snow) }
+            val fence = CompletableFuture<CivInventoryTransaction>()
+            f.journalWrite = fence
+            val repairing = f.maintenance.request(f.city.id, f.mine.id)
+            f.ticks()
+            repairing.isDone shouldBe false
+            cells.forEach { f.state(it.position) shouldBe snow }
+            val tx = requireNotNull(f.written)
+            tx.mineOpening!!.cells shouldBe cells
+            tx.worldChanges shouldBe cells
+            tx.changes shouldBe emptyList()
+            for (invalid in listOf("minecraft:snow", "minecraft:snow[layers=2]", "minecraft:snow_block")) {
+                shouldThrow<IllegalArgumentException> {
+                    CivMineOpeningReceipt(f.mine, listOf(cells.first().copy(before = invalid))).validated(tx.after)
+                }
+            }
+            fence.complete(tx)
+            f.await(repairing)["changed_cells"] shouldBe 2
+            f.positions.forEach { f.state(it) shouldBe "minecraft:air" }
+            f.city.copy(revision = before.revision) shouldBe before
+            f.surroundings.forEach { (point, data) -> f.state(point) shouldBe data }
+        }
+    }
+
     test("foreign construction, containers and liquids stop the entire capture without touching other dirt") {
-        for (obstruction in listOf("minecraft:cobblestone", "minecraft:barrel[facing=up,open=false]",
+        for (obstruction in listOf("minecraft:snow[layers=2]", "minecraft:snow_block",
+            "minecraft:cobblestone", "minecraft:barrel[facing=up,open=false]",
             "minecraft:ladder[facing=north,waterlogged=false]", "minecraft:water[level=0]")) MineOpeningFixture().use { f ->
             val before = f.city
             f.put(f.cap.first(), obstruction)
@@ -227,12 +349,16 @@ class CivsMineOpeningTest : FunSpec({
 })
 
 /** Native Auto2 geometry/cap observed 2026-11-15 21:02:11 UTC; no schematic payload is embedded. */
-private class MineOpeningFixture(tall: Boolean = false) : AutoCloseable {
+private class MineOpeningFixture(tall: Boolean = false, well: Boolean = false) : AutoCloseable {
     val paper = MockBukkitTestRuntime.open(CivsWorksiteServerFixture())
     val world = CivsWorksiteWorldFixture("mine-opening").also(paper.server::addWorld)
     private val plugin = paper.createSimplePlugin("MineOpeningTest")
     private val tasks = LifecycleTaskScope(BukkitTaskScheduler(plugin))
-    private val id = if (tall) "fixture/fortress/native-mine-opening1" else "fixture/medievaloak/native-mine-opening3"
+    private val id = when {
+        tall -> "fixture/fortress/native-mine-opening1"
+        well -> "civs/v2/medievaloak/fundamentals-miner/7c8aacbdbc2ae99ad768/level1"
+        else -> "fixture/medievaloak/native-mine-opening3"
+    }
     val mine: CivBuilding
     val geometry: CivsMinePlan
     val positions: List<CivPosition>
@@ -276,7 +402,8 @@ private class MineOpeningFixture(tall: Boolean = false) : AutoCloseable {
         CivsWorksiteLayouts.installCatalog(mapOf(id to site))
         mine = if (tall) public.copy(level = 1, schematicId = id, anchor = CivPosition(0, 90, 0), rotation = 0,
             bounds = CivBox(CivPosition(-11, 77, -11), CivPosition(6, 103, -1)),
-            entrance = CivPosition(0, 91, 0), control = CivPosition(0, 91, -2)) else public.copy(schematicId = id, anchor = CivPosition(12313, 91, 8358), rotation = 90,
+            entrance = CivPosition(0, 91, 0), control = CivPosition(0, 91, -2)) else public.copy(
+            level = if (well) 1 else public.level, schematicId = id, anchor = CivPosition(12313, 91, 8358), rotation = 90,
             bounds = CivBox(CivPosition(12314, 85, 8352), CivPosition(12333, 105, 8371)),
             entrance = CivPosition(12313, 92, 8358), control = CivPosition(12325, 88, 8368))
         geometry = requireNotNull(CivsMinePlan.forBuilding(mine))

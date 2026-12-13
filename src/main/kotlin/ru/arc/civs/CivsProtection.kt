@@ -58,7 +58,8 @@ class CivsProtection(
         val autonomousControls: Map<Pair<UUID, CivPosition>, Boolean> = emptyMap(),
         val growthWorlds: Map<UUID, IndexNode> = emptyMap(), val growthGeometry: List<Footprint> = emptyList(),
         val autonomousInventoryWorlds: Map<UUID, IndexNode> = emptyMap(),
-        val autonomousInventoryGeometry: List<Footprint> = emptyList())
+        val autonomousInventoryGeometry: List<Footprint> = emptyList(),
+        val snowOpenings: Map<UUID, Set<CivPosition>> = emptyMap())
     internal class IndexNode(val bounds: CivBox, val boxes: List<Footprint>, val left: IndexNode? = null, val right: IndexNode? = null) {
         fun contains(x: Int, y: Int, z: Int, actor: UUID?, restoringBarrel: Boolean = false, admin: Boolean = false): Boolean = bounds.contains(x, y, z) &&
             (boxes.any { it.bounds.contains(x, y, z) &&
@@ -80,7 +81,8 @@ class CivsProtection(
         if (prepared.geometry == snapshot.geometry && prepared.controlEditors == snapshot.controlEditors &&
             prepared.cropCells == snapshot.cropCells && prepared.autonomousControls == snapshot.autonomousControls &&
             prepared.growthGeometry == snapshot.growthGeometry &&
-            prepared.autonomousInventoryGeometry == snapshot.autonomousInventoryGeometry) return false
+            prepared.autonomousInventoryGeometry == snapshot.autonomousInventoryGeometry &&
+            prepared.snowOpenings == snapshot.snowOpenings) return false
         return publish(prepared)
     }
 
@@ -94,6 +96,7 @@ class CivsProtection(
         /** Pure index construction over detached immutable city records. */
         internal fun prepare(cities: Collection<Settlement>): Snapshot {
             val crops = mutableSetOf<Pair<UUID, CivPosition>>()
+            val snowOpenings = mutableMapOf<UUID, MutableSet<CivPosition>>()
             val current = cities.flatMap { city ->
                 val editors = (city.members + city.owner).toSet()
                 buildList {
@@ -107,6 +110,12 @@ class CivsProtection(
                         add(Footprint(city.worldId, building.bounds, if (locked) emptySet() else editors, adminEditable = !locked))
                         if (building.phase == BuildingPhase.ACTIVE) {
                             val closed = CivsAutonomousWorksites.supports(city, building)
+                            // The mouth can extend beneath the authored box. Protect only new snowfall there.
+                            if (!locked && building.type == BuildingType.QUARRY && city.inventory?.mode == CivStorageMode.PHYSICAL) {
+                                val mouth = try { CivsMineOpening.positions(building) } catch (_: CivsRejection) { emptyList() }
+                                for (point in mouth) if (point.y < building.bounds.min.y)
+                                    snowOpenings.getOrPut(city.worldId) { hashSetOf() }.add(point)
+                            }
                             val boxes = when {
                                 closed -> CivsAutonomousWorksites.protectionBounds(building)
                                 !locked && building.type == BuildingType.FARM -> CivsWorksiteLayouts.farmProtectionBounds(building)
@@ -148,7 +157,7 @@ class CivsProtection(
                 cities.filter { it.autonomy != null }.flatMap { city ->
                     city.buildings.mapNotNull { it.control }.map { (city.worldId to it) to (city.pendingDeletion == null) }
                 }.toMap(), growth.groupBy { it.worldId }.mapValues { (_, footprints) -> index(footprints) }, growth,
-                inventories.groupBy { it.worldId }.mapValues { (_, footprints) -> index(footprints) }, inventories)
+                inventories.groupBy { it.worldId }.mapValues { (_, footprints) -> index(footprints) }, inventories, snowOpenings)
         }
 
         /** Area-independent memory preserves old large footprints without enumerating their chunks. */
@@ -347,7 +356,14 @@ class CivsProtection(
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    fun form(event: BlockFormEvent) { if (protected(event.block)) event.isCancelled = true }
+    fun form(event: BlockFormEvent) {
+        val block = event.block
+        if (protected(block)) { event.isCancelled = true; return }
+        val mouth = snapshot.snowOpenings[block.world.uid] ?: return
+        if (event.newState.type == Material.SNOW && block.type.isAir &&
+            CivPosition(block.x, block.y, block.z) in mouth && event.newState.blockData.asString == "minecraft:snow[layers=1]")
+            event.isCancelled = true
+    }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     fun entityForm(event: EntityBlockFormEvent) { if (protected(event.block)) event.isCancelled = true }

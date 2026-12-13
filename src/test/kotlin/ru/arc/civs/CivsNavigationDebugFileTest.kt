@@ -458,7 +458,8 @@ private fun replayNavigationCapture(json: JsonObject) {
     val palette = json["palette"].asJsonArray.map { entry -> entry.asJsonObject.let {
         CitizenTerrainBlock(it["loaded"].asBoolean, it["liquid"].asBoolean, it["door"].asBoolean, it["climbable"].asBoolean,
             it["hot"].asBoolean, it["allowed"].asBoolean, if (it["cost"].isJsonNull) Double.POSITIVE_INFINITY else it["cost"].asDouble,
-            it["boxes"].asJsonArray.map { box -> gson.fromJson(box, CitizenTerrainBox::class.java) })
+            it["boxes"].asJsonArray.map { box -> gson.fromJson(box, CitizenTerrainBox::class.java) },
+            it["closed_gate"]?.let { gate -> gson.fromJson(gate, CitizenTerrainBox::class.java) })
     } }
     fun capture(value: JsonElement): CitizenSearchCapture = value.asJsonObject.let {
         val probe = probe(it["probe"])

@@ -96,19 +96,32 @@ class CivsTextTest : FunSpec({
                 "placing", "building", "collecting-supplies")) {
                 plainText(text.status(null, status, locale = locale)) shouldBe working
             }
-            for (status in listOf("unassigned", "no-assignment", "no-construction", "waiting-orders"))
-                plainText(text.status(null, status, locale = locale, hasWork = true)) shouldBe noWork
-            for (status in listOf("idle", "waiting"))
+            for (status in listOf("unassigned", "no-assignment")) {
                 plainText(text.status(null, status, locale = locale)) shouldBe noWork
-            for (status in listOf("campfire", "talking"))
+                text.status(null, status, locale = locale, hasWork = true) shouldBe text.render("workers.status.waiting", locale)
+            }
+            for (status in listOf("idle", "waiting", "no-construction", "waiting-orders", "waiting-guests",
+                "queued-construction", "waiting-reassignment"))
+                plainText(text.status(null, status, locale = locale)) shouldBe noWork
+            for (status in listOf("no-viewers", "old-age-retirement", "closed"))
                 plainText(text.status(null, status, locale = locale)) shouldBe resting
             for (status in listOf("waiting-materials", "waiting-inputs"))
                 plainText(text.status(null, status, locale = locale)) shouldBe materials
             for (status in listOf("eating", "sleeping", "to-meal", "moving-to-tavern", "moving-to-town-hall",
                 "route-unreachable", "worksite-no-access", "storage-full", "wandering", "meeting", "to-campfire",
-                "no-research", "research-unfunded")) {
+                "no-research", "research-unfunded", "no-construction", "waiting-orders", "waiting-guests",
+                "queued-construction", "waiting-reassignment", "working-field", "watering", "fertilizing",
+                "planting-tree", "felling-tree", "digging-mine", "securing-mine", "mine-thin-roof",
+                "mine-surface", "mine-between-orders", "serving-guests", "repairing-road",
+                "loading-cargo", "collecting-supplies", "building", "talking", "campfire")) {
                 text.status(null, status, locale = locale, hasWork = true) shouldBe text.render("workers.status.$status", locale)
             }
+            for (status in listOf("talking", "campfire"))
+                text.status(null, status, locale = locale) shouldBe text.render("workers.status.$status", locale)
+            text.status(null, "workers.status.placing", locale = locale, hasWork = true) shouldBe
+                text.render("workers.status.building", locale)
+            plainText(text.status(null, "workers.status.idle", locale = locale, hasWork = true)) shouldBe
+                if (locale == "ru") "Ждёт" else "Waiting"
         }
     }
 
@@ -261,6 +274,19 @@ class CivsTextTest : FunSpec({
         plainText(text.buildingHologram(player, city, building)) shouldBe "Ферма\nУр. 2\nНет работников"
         val assigned = city.copy(workers = listOf(CivWorker(UUID(0, 5), "Worker", building.id)))
         plainText(text.buildingHologram(player, assigned, building)) shouldBe "Ферма\nУр. 2\nРаботников: 1"
+        plainText(text.buildingHologram(player, assigned, building, "building-status.future")) shouldBe
+            "Ферма\nУр. 2\nРаботников: 1"
+        for (locale in listOf(Locale.ENGLISH, Locale.forLanguageTag("ru-RU"))) {
+            every { player.locale() } returns locale
+            val tavern = building.copy(type = BuildingType.TAVERN)
+            val staffed = assigned.copy(buildings = listOf(tavern))
+            for (action in listOf("waiting-guests", "serving-guests", "autonomy-paused", "workstation-unavailable")) {
+                val status = "building-status.$action"
+                val menu = plainText(text.buildingStatus(player, staffed, tavern, status))
+                menu shouldBe plainText(text.render("workers.status.$action", locale.language))
+                plainText(text.buildingHologram(player, staffed, tavern, status)).lines().last() shouldBe menu
+            }
+        }
         plainText(text.buildingHologram(player, assigned, building, "building-status.waiting")) shouldBe "Ферма\nУр. 2\nЖдёт"
         for ((status, caption) in mapOf("route-preparing" to "Работник готовится идти", "route-searching" to "Работник ищет путь",
             "route-blocked" to "Работник ждёт свободный проход", "route-stopped" to "Работник остановился",

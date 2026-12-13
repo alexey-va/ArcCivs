@@ -639,6 +639,12 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
         inputs.forEach { (material, count) -> reserve.merge(material, count, Math::addExact) }
         store.copy(desiredStock = reserve)
     }
+    val requests = snapshot.workRequests(crafts.requests)
+    val seen = requests.filterValues { it.needed > it.inTransit }.keys.toMutableSet()
+    // Without trips, waiting sources or a survey, only craft orders and unmet demand remain.
+    if (snapshot.couriers.isEmpty() && snapshot.retained.isEmpty() && ages.isEmpty() &&
+        snapshot.productionSurvey == null && snapshot.provisions == null)
+        return CivSupplyAllocation(emptyMap(), seen.toSet(), emptySet(), crafts.jobs)
     val stock = stores.mapValues { it.value.stock.toMutableMap() }
     fun surplus(source: CivSupplyStore, material: String) =
         ((stock[source.id]?.get(material) ?: 0L) - (source.desiredStock[material] ?: 0L)).coerceAtLeast(0)
@@ -665,7 +671,6 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
     val busySources = hashSetOf<UUID>()
     val evacuated = snapshot.retained.values.filter { it.carrying && it.cargo.redistribution }
         .mapTo(hashSetOf()) { it.cargo.sourceBuildingId }
-    val requests = snapshot.workRequests(crafts.requests)
     val missingWorkTools = requests.values.filter(snapshot::missingWorkTool).mapTo(hashSetOf()) { it.buildingId to it.material }
     val pantryLow = snapshot.urgentMeals && requests.values.any { request ->
         val target = stores[request.buildingId]
@@ -683,7 +688,6 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
         }
     }.keys
     val demand = requests.mapValues { (_, value) -> (value.needed - value.inTransit).coerceAtLeast(0) }.toMutableMap()
-    val seen = requests.filterValues { it.needed > it.inTransit }.keys.toMutableSet()
     val served = hashSetOf<CivSupplyTask>()
     val assigned = linkedMapOf<UUID, CivCourierPlan>()
     val rejectedRetained = hashSetOf<UUID>()

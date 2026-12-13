@@ -183,7 +183,8 @@ class CivsVillageVisitUiTest : FunSpec({
 class CivsBuildingStatusUiTest : FunSpec({
     test("building inspection uses public work labels and preserves concrete mine needs") {
         for (language in listOf("ru", "en")) for ((status, publicStatus) in listOf(
-            "securing-mine" to "working", "returning-output" to "returning-output", "defending" to "defending",
+            "securing-mine" to "securing-mine", "returning-output" to "returning-output", "defending" to "defending",
+            "mine-between-orders" to "mine-between-orders", "mine-surface" to "mine-surface",
             "retreating" to "retreating", "no-research" to "no-research", "research-paused" to "research-paused",
             "research-unfunded" to "research-unfunded", "mine-descending" to "mine-descending", "mine-returning" to "mine-returning",
         )) {
@@ -2407,12 +2408,18 @@ class CivsUiTest : FunSpec({
             val worker = h.city!!.workers.last()
             h.city = CivsRules.assign(h.city!!, h.player.uniqueId, worker.id, h.city!!.buildings.last().id, 0)
             for ((status, label) in listOf(
-                "no-construction" to "No work",
+                "no-construction" to "Waiting for a project",
+                "queued-construction" to "Construction queued",
+                "waiting-orders" to "Waiting for an order",
+                "waiting-guests" to "Waiting for guests",
+                "waiting-reassignment" to "Awaiting reassignment",
                 "sleeping" to "Sleeping",
                 "route-unreachable" to "No accessible route",
                 "waiting-materials" to "Waiting for materials",
-                "collecting-supplies" to "Working",
-                "placing" to "Working",
+                "collecting-supplies" to "Collecting supplies",
+                "placing" to "Building",
+                "repairing-road" to "Maintaining road",
+                "talking" to "Talking",
                 "working" to "Working",
                 "route-preparing" to "Preparing to walk",
                 "route-searching" to "Finding a route",
@@ -4067,7 +4074,8 @@ class CivsUiTest : FunSpec({
             h.city = base.copy(buildings = base.buildings.map { if (it.id == building.id) building else it },
                 workers = base.workers.map { if (it.id == base.workers.last().id) it.copy(assignment = building.id) else it })
             for ((status, label) in listOf("no-workers" to "No workers assigned", "route-unreachable" to "Worker cannot reach the destination",
-                "waiting-materials" to "Waiting for materials", "working" to "Working", "no-construction" to "No work",
+                "waiting-materials" to "Waiting for materials", "working" to "Working", "no-construction" to "No active construction",
+                "waiting-orders" to "Waiting for an order",
                 "waiting" to "Waiting", "paused" to "Construction is paused",
                 "route-preparing" to "Worker is preparing to walk", "route-searching" to "Worker is finding a route",
                 "route-blocked" to "Worker is waiting for a clear passage", "route-stopped" to "Worker has stopped",

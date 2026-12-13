@@ -177,14 +177,16 @@ internal class CivsCitizenObservations(
         if (actor.idleNap != null && actor.npc.isSeated) return "resting"
         if (workRuntime.navigationFailed(actor)) return "route-unreachable"
         actor.mentorVisit?.let { return if (it.arrivedAt == null) "to-lesson" else "learning" }
-        // The leisure owner identifies actual roaming; production reasons stay in the plan/debug.
-        // The travel observer still exposes preparation, blocked motion and stopped segments.
-        actor.route?.wanderWalk?.let { return it.activity }
+        val fullOutput = actor.outputFullPause?.let { it.buildingId == worker.assignment } == true
+        val fullStore = actor.supplyFailure?.second == "storage-full" && actor.supplyRetryAt > runtime.residentObservedAt
+        // A storage pause can outlive the plan that initiated the walk, even after a successful meal.
+        actor.route?.wanderWalk?.let {
+            return if (fullOutput || fullStore) it.activity else citizenOutingStatus(actor.plan, worker, it.activity)
+        }
         if (actor.route == null && actor.cycle.phase == CitizenPhase.IDLE && actor.wander.lookingAround(runtime.residentObservedAt))
             return "looking-around"
-        if (actor.outputFullPause?.let { it.buildingId == worker.assignment } == true &&
-            actor.cycle.phase !in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING)) return "storage-full"
-        if (actor.supplyFailure?.second == "storage-full" && actor.supplyRetryAt > runtime.residentObservedAt) return "storage-full"
+        if (fullOutput && actor.cycle.phase !in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING)) return "storage-full"
+        if (fullStore) return "storage-full"
         if (workRuntime.waitingForMineAccess(actor, city, worker, register = false)) return "mine-waiting"
         val plan = actor.plan
         if (runtime.statuses[actor.workerId] == "workstation-unavailable") return "workstation-unavailable"
@@ -445,7 +447,7 @@ internal class CivsCitizenObservations(
                 status == "talking" -> actor.social.visit?.conversation?.bubble(resident.id, tick)
                 actor.sleeping || actor.sheltering -> null
                 else -> actor.transferRemark?.visible(tick) ?: actor.idleRemark?.visible(tick)?.takeIf {
-                    (intent == "wandering" || intent == actor.route?.wanderWalk?.activity ||
+                    (intent == "wandering" || intent == "mine-between-orders" || intent == actor.route?.wanderWalk?.activity ||
                         intent == actor.plan.idleReason) && citizenIdleForRemark(actor, resident)
                 }
             })
@@ -457,6 +459,11 @@ internal fun citizenSupplyDestinationStatus(type: BuildingType?): String = when 
     BuildingType.TOWN_HALL -> "moving-to-town-hall"
     else -> "moving-to-storage"
 }
+
+internal fun citizenOutingStatus(plan: CitizenPlan, worker: CivWorker, activity: String): String =
+    if (activity != "checking-street" && plan.type == BuildingType.QUARRY && plan.idleReason == "waiting-orders" &&
+        worker.assignment != null && plan.token.assignmentId == worker.assignment && plan.token.completedCycles == worker.completedCycles)
+        "mine-between-orders" else activity
 
 /** A checked section can be walked while the worker is still finding the rest of the route. */
 internal fun citizenObservedTravelStatus(activity: String, route: CitizenRoute?, yielding: Boolean = false): String {
@@ -483,5 +490,5 @@ private val CITIZEN_TRAVEL_STATUSES = setOf(
     "returning-output", "moving-to-pickup", "carrying-cargo", "to-store", "mine-descending", "mine-returning",
     "collecting-items", "wandering", "meeting", "to-campfire", "to-meal", "to-shelter", "to-lesson", "patrolling",
     "walk-park", "walk-board", "walk-bakery", "walk-tavern", "walk-library", "walk-university", "walk-neighbourhood",
-    "checking-street", "walk-street",
+    "checking-street", "walk-street", "mine-between-orders",
 )

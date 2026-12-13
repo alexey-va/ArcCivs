@@ -51,13 +51,13 @@ internal data class CitizenSnapshotKey(val x: Int, val z: Int)
 internal data class CitizenSnapshotSectionKey(val x: Int, val y: Int, val z: Int)
 internal data class CitizenSnapshotState(val shape: CitizenTerrainShape, val dynamic: Boolean) {
     private val permitted = if (dynamic) null else CitizenTerrainBlock(true, shape.liquid, shape.door,
-        shape.climbable, shape.hot, true, 1.0, shape.boxes)
+        shape.climbable, shape.hot, true, 1.0, shape.boxes, shape.closedGate)
     private val denied = permitted?.copy(allowed = false)
 
     /** Permissions are evaluated per cell; only the resulting immutable unit-cost value is shared. */
     fun block(allowed: Boolean, boxes: List<CitizenTerrainBox>): CitizenTerrainBlock =
         (if (allowed) permitted else denied) ?: CitizenTerrainBlock(true, shape.liquid, shape.door,
-            shape.climbable, shape.hot, allowed, 1.0, boxes)
+            shape.climbable, shape.hot, allowed, 1.0, boxes, shape.closedGate)
 }
 
 /** Immutable 16³ payload. Canonical BlockData never escapes to a mutating caller without cloning. */
@@ -394,7 +394,7 @@ internal class CivsNavigationSnapshots(
             CitizenSnapshotState(CitizenTerrainShape(liquid,
                 passage != null, Tag.CLIMBABLE.isTagged(data.material),
                 data.material in setOf(Material.CAMPFIRE, Material.SOUL_CAMPFIRE) && (data as? Lightable)?.isLit == true,
-                boxes), dynamic = !constant)
+                boxes, citizenClosedGate(passage)), dynamic = !constant)
         }
     }
     fun dynamic(world: World, data: BlockData, point: CivPosition): List<CitizenTerrainBox> {

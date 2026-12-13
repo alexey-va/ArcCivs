@@ -225,7 +225,6 @@ internal class CivsCityDiagnostics(
                 when (failure) {
                     null -> if (held?.phase == ConstructionPhase.WAITING_MATERIALS) "waiting-materials" else "queued"
                     "materials-required" -> "waiting-materials"
-                    "world-unavailable", "chunks-unloaded", "chunk-unloaded" -> "chunk-unloaded"
                     "builder-unavailable" -> "builder-unavailable"
                     "world-busy" -> "waiting-placement"
                     else -> constructionFailureStatus(failure)
@@ -243,8 +242,6 @@ internal class CivsCityDiagnostics(
                     val selected = states.firstOrNull { it in setOf("working", "moving-to-work", "moving-to-storage") } ?: states.first()
                     when (selected) {
                         "delivering" -> "working"
-                        "world-unloaded", "chunk-unloaded", "capacity", "closed" -> "sleeping"
-                        "construction-paused", "building-unavailable", "unavailable" -> "paused"
                         else -> selected
                     }
                 }
@@ -258,7 +255,8 @@ internal class CivsCityDiagnostics(
         "work-route-too-long", "lands-denied", "world-changed", "protected-terrain", "building-overlap",
         "outside-city", "protected-area", "placement-failed", "placement-cancelled" -> reason
         "control-position-missing", "control-missing", "control-obstructed" -> "control-missing"
-        "world-unavailable", "chunk-unloaded", "chunks-unloaded" -> "sleeping"
+        "world-unavailable", "world-unloaded" -> "world-unloaded"
+        "chunk-unloaded", "chunks-unloaded" -> "chunk-unloaded"
         else -> "paused"
     }
 

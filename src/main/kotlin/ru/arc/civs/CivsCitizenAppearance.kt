@@ -61,12 +61,20 @@ internal fun citizenFieldCareItem(plan: CitizenPlan): Material? {
     }
 }
 
+/** Presentation only. Keep the durable action and its accounting unchanged. */
+internal fun CivWorldWork.residentAction(): String = when {
+    !CivsMineFallback.matches(this) -> status
+    CivsMineFallback.cause(this)?.reason == "mine-thin-cover" -> "mine-thin-roof"
+    else -> "mine-surface"
+}
+
 internal fun citizenWorkStatus(plan: CitizenPlan, phase: CitizenPhase, servingGuests: Boolean = false): String? =
     if (plan.token.constructionId?.let { citizenConstructionWorking(plan, phase, it) } == true) "building"
     else if (plan.type == BuildingType.GUARD_TOWER && plan.idleReason == null && phase == CitizenPhase.WORKING) "guarding"
     else if (plan.type == BuildingType.TAVERN && plan.idleReason == null && phase == CitizenPhase.WORKING)
         if (servingGuests) "serving-guests" else "waiting-guests"
-    else plan.worldWork?.status?.takeIf { phase in setOf(CitizenPhase.WORKING, CitizenPhase.READY, CitizenPhase.DELIVERING) }
+    else if (phase == CitizenPhase.WORKING || phase == CitizenPhase.READY || phase == CitizenPhase.DELIVERING)
+        plan.worldWork?.residentAction() else null
 
 internal fun citizenConstructionWorking(plan: CitizenPlan, phase: CitizenPhase, orderId: UUID): Boolean =
     plan.type == BuildingType.BUILDER_HUT && plan.token.constructionId == orderId &&

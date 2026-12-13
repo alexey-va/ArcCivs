@@ -344,6 +344,11 @@ world loading, planning or IO; lifecycle close unregisters the source callback.
 Resident nameplates and courier parcels attach to the same packet actor through an admitted per-viewer
 carrier lease. The first nameplate line shows the resident's profession and name,
 the second shows the current action, and the third shows health and hunger.
+The label background uses alpha 200/255. An assigned resident waiting for
+materials, a new order or guests keeps that explanation. A miner's walk
+between orders still reports real navigation failures. Surface production
+and a thin roof have separate captions from actual excavation. The short
+handoff between completed actions carries the same caption.
 Skins are stable per worker UUID; no profile network lookup occurs.
 Successful construction callbacks and the bounded CivsWorld terraforming/repair
 writes publish passive changed-chunk hints. Other native changes remain covered
@@ -791,6 +796,13 @@ With movement collisions disabled, a shelter reservation and the final
 sleeping pose still account for nearby residents' sleeping bodies and
 standing room on waking. The town's reservations are read once per choice,
 outside the floor probes and walking loop.
+In a compact hall shared by three or more residents the search tries quarter
+stances first. After exhausting the only eligible hall it can wait five
+seconds before retrying. Movement to an existing reservation, emergency
+recovery and checks on sleeping residents continue. A resident must align
+with the reserved feet before lying down, including at the centre of a cell.
+One support probe checks each loaded chunk once and keeps no native state
+after returning.
 An unassigned adult with an active home can first appear on a safe public
 cell next to that home. An explicit admission point takes priority. The depot
 remains the fallback within the same 117-candidate cap. Residents already
@@ -961,6 +973,9 @@ requirement, and falls back to cobblestone without rerolling. Actual excavated
 blocks retain their vanilla drops. Old excess miners finish ordinary goods
 returns under their saved assignment before one durable staffing revision;
 critical automatic reassignment cannot bypass that drain.
+Supply allocation can return after reserving crafts and recording unmet
+demand when no courier, trip, aging task, production survey or provisioning
+request remains. Stock validation and publication still use the same snapshot.
 Ordinary hall workers are scribes: one observed 60-second work session at the
 workplace converts three plain PAPER and one LEATHER into one BOOK. Inputs,
 output, cycle token and internal profession point commit in the same receipt.
@@ -1835,6 +1850,22 @@ autonomous terrain work retains its existing empty item outputs.
 An upgraded V7 mouth may reuse the original placement capture only when it matches
 a validated historical active mine. Its projection targets the current mouth, checks
 the exact native before-state, and expires when the building identities, owner or world change.
+The level-one medieval oak well keeps its eight perimeter tiles at the surface.
+The central opening and the full shaft below are inspected. The original
+envelope still covers recovery of an older receipt. A single snow layer is
+removable by an exact mouth receipt. Formation of that layer below the
+building bounds is suppressed only inside the active physical mouth.
+
+At a dry physical level-one V7 entrance, the two ladder pairs around the
+transfer floor can reach an existing air pocket before a side wall can be
+sealed. Only a pending vestibule wall can wait during an action in open air.
+Cutting the next stone still requires a secure frontier. A shallow wall
+repair checks the paid floor, previous head cut, matching lower rung and
+current native materials. This changes which ordered action can run.
+It preserves the mine cursor format, supplies, ordinary tool use and drops.
+Before and after, a reserve cycle produces one item in six seconds. Physical
+excavation can replace that cycle, with no second payout. Vault, emeralds,
+tokens and player XP receive no direct credit in either case.
 
 ## Settlement commerce
 

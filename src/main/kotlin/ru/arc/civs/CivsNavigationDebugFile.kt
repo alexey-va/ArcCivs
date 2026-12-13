@@ -186,7 +186,7 @@ internal class CivsNavigationDebugFile(private val root: Path, private val execu
             "policy" to policyData, "policy_sha256" to sha256(gson.toJson(policyData).toByteArray(Charsets.UTF_8)),
             "palette" to palette.keys.map { value -> mapOf("loaded" to value.loaded, "liquid" to value.liquid,
                 "door" to value.door, "climbable" to value.climbable, "hot" to value.hot, "allowed" to value.allowed,
-                "cost" to value.cost.takeIf(Double::isFinite), "boxes" to value.boxes) },
+                "cost" to value.cost.takeIf(Double::isFinite), "boxes" to value.boxes, "closed_gate" to value.closedGate) },
             "cells" to cells, "resolved_costs" to resolvedCosts, "block_states" to states,
             "rounds" to rounds, "pending_cursor" to cursor,
             "edge_format" to listOf("x", "y", "z", "climbing", "initial", "action", "permitted"),

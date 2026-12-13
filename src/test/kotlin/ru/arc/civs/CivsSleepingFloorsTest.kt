@@ -174,9 +174,12 @@ class CivsSleepingFloorsTest : FunSpec({
                 h.world.time = 13_000
                 h.owner.pulse(3_000)
                 first.sleeping shouldBe firstAtHome
+                first.shelter shouldBe bed
+                second.shelter shouldBe other
                 for (tick in 1..400) {
                     h.navigate()
-                    if (tick % 10 == 0) h.owner.pulse(requireNotNull(h.navigationNow))
+                    // Catch the first in-reach step even when navigation starts on a different tick.
+                    h.owner.pulse(requireNotNull(h.navigationNow))
                     if (first.sleeping && second.sleeping) break
                 }
                 first.npc.pose shouldBe PacketNpcPose.SLEEPING

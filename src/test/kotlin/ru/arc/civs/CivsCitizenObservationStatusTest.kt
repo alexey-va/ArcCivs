@@ -31,6 +31,31 @@ class CivsCitizenObservationStatusTest : FunSpec({
         }
     }
 
+    test("unavailable terrain and workstations retain the actual reason on residents and buildings") {
+        serviceScenario { h ->
+            h.start()
+            val hall = h.city.buildings.first()
+            val farm = h.city.buildings.last().let { it.copy(type = BuildingType.FARM, production = "WHEAT", control = it.entrance) }
+            val worker = h.city.workers.first().copy(assignment = farm.id)
+            val city = h.city.copy(buildings = listOf(hall, farm), workers = listOf(worker),
+                inventory = CivInventory(CivStorageMode.PHYSICAL))
+            h.replaceCityInMemory(city)
+            for (reason in listOf("world-unloaded", "chunk-unloaded", "building-unavailable", "sleeping")) {
+                every { h.citizens.observedStatus(any(), worker) } returns "workers.status.$reason"
+                h.service.buildingStatus(city.id, farm.id) shouldBe "building-status.$reason"
+            }
+            every { h.citizens.observedStatus(any(), worker) } returns null
+            val hut = farm.copy(type = BuildingType.BUILDER_HUT, production = null)
+            val order = CivConstruction(java.util.UUID(0, 6), hall.id, 2, 100, 40, ConstructionPhase.PAUSED, Stock())
+            for ((failure, reason) in mapOf("world-unavailable" to "world-unloaded", "chunks-unloaded" to "chunk-unloaded",
+                "chunk-unloaded" to "chunk-unloaded", "world-changed" to "world-changed")) {
+                h.replaceCityInMemory(city.copy(buildings = listOf(hall, hut), construction = order.copy(failure = failure)))
+                h.service.workerActivity(city.id, worker.id).status shouldBe "workers.status.$reason"
+                h.service.buildingStatus(city.id, hall.id) shouldBe "building-status.$reason"
+            }
+        }
+    }
+
     test("absent residents plan only when their world has a viewer or the town admits background work") {
         residentRuntime { h ->
             val viewer = requireNotNull(h.paper.server.getPlayer(h.city.owner))
@@ -54,6 +79,19 @@ class CivsCitizenObservationStatusTest : FunSpec({
             h.owner.pulse(6_000)
             h.owner.activeCount() shouldBe 1
         }
+    }
+
+    test("a miner reports the order gap only for a matching production plan and a real walk") {
+        val mine = java.util.UUID(4, 0)
+        val worker = CivWorker(java.util.UUID(4, 1), "Miner", mine)
+        val plan = CitizenPlan(CitizenToken(mine, worker.completedCycles, 0, null), CivPosition(2, 60, 3), null,
+            BuildingType.QUARRY, 0, "waiting-orders")
+        citizenOutingStatus(plan, worker, "walk-park") shouldBe "mine-between-orders"
+        citizenOutingStatus(plan, worker, "checking-street") shouldBe "checking-street"
+        citizenOutingStatus(plan, worker.copy(completedCycles = 1), "walk-street") shouldBe "walk-street"
+        citizenOutingStatus(plan, worker.copy(assignment = null), "wandering") shouldBe "wandering"
+        citizenOutingStatus(plan.copy(idleReason = "waiting-tool"), worker, "walk-park") shouldBe "walk-park"
+        citizenOutingStatus(plan.copy(type = BuildingType.FARM), worker, "walk-park") shouldBe "walk-park"
     }
 
     test("travel captions distinguish preparation contact ready movement and stopped segments") {
@@ -81,10 +119,11 @@ class CivsCitizenObservationStatusTest : FunSpec({
         every { motion.searching } returns false
         for (intent in listOf(travel, "moving-to-work", "moving-to-town-hall", "moving-to-tavern",
             "moving-to-pickup", "carrying-cargo", "returning-output", "mine-descending", "mine-returning",
-            "collecting-items", "wandering", "to-shelter")) {
+            "collecting-items", "wandering", "mine-between-orders", "to-shelter")) {
             citizenObservedTravelStatus(intent, route) shouldBe intent
         }
         every { motion.waitingForCollision } returns true
+        citizenObservedTravelStatus("mine-between-orders", route) shouldBe "route-blocked"
         citizenObservedTravelStatus(travel, route) shouldBe "route-blocked"
         every { motion.waitingForCollision } returns false
         every { route.nativeCollisionTicks } returns 1
@@ -232,9 +271,10 @@ class CivsCitizenObservationStatusTest : FunSpec({
             for (state in listOf("walking", "wandering"))
                 plainText(text.status(null, state, locale = locale)) shouldBe wandering
             plainText(text.status(null, "guarding", locale = locale, hasWork = true)) shouldBe guarding
-            for (state in listOf("working", "working-field", "building", "placing")) {
-                plainText(text.status(null, state, locale = locale, hasWork = true)) shouldBe working
-            }
+            plainText(text.status(null, "working", locale = locale, hasWork = true)) shouldBe working
+            for (state in listOf("working-field", "waiting-orders", "repairing-road", "no-construction", "building", "placing"))
+                text.status(null, "workers.status.$state", locale = locale, hasWork = true) shouldBe
+                    text.render("workers.status." + if (state == "placing") "building" else state, locale)
         }
     }
 

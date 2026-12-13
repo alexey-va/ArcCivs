@@ -68,12 +68,20 @@ internal data class CitizenSleepPose(val position: Location, val bounds: org.buk
 internal fun citizenSleepFeet(world: World, point: CivPosition, offsetX: Double = 0.0, offsetZ: Double = 0.0): Location? {
     if (!citizenChunkReady(world, point.x shr 4, point.z shr 4) ||
         point.y <= world.minHeight || point.y + 1 >= world.maxHeight) return null
-    return listOf(point.y - 1, point.y).flatMap { y ->
-        world.getBlockAt(point.x, y, point.z).collisionShape.boundingBoxes.map { y + it.maxY }
-    }.filter { abs(it - point.y) < 1.0 }.distinct().sortedBy { abs(it - point.y) }.asSequence()
-        .map { Location(world, point.x + .5 + offsetX, it, point.z + .5 + offsetZ) }
-        .firstOrNull { citizenSleepStanding(world, point, it) }
+    val heights = ArrayList<Double>(2)
+    for (y in point.y - 1..point.y) for (box in world.getBlockAt(point.x, y, point.z).collisionShape.boundingBoxes) {
+        val top = y + box.maxY
+        if (abs(top - point.y) < 1.0 && top !in heights) heights.add(top)
+    }
+    heights.sortBy { abs(it - point.y) }
+    for (top in heights) {
+        val feet = Location(world, point.x + .5 + offsetX, top, point.z + .5 + offsetZ)
+        if (citizenSleepStanding(world, point, feet)) return feet
+    }
+    return null
 }
+
+private val sleepFootOffsets = doubleArrayOf(-.3, .3)
 
 internal fun citizenSleepStanding(world: World, floor: CivPosition, feet: Location): Boolean {
     if (feet.world?.uid != world.uid || feet.blockX != floor.x || feet.blockZ != floor.z ||
@@ -84,10 +92,17 @@ internal fun citizenSleepStanding(world: World, floor: CivPosition, feet: Locati
     if (support.isLiquid || support.type in CITIZEN_LEISURE_HAZARDS || citizenRouteOpenable(support.blockData) != null ||
         support.collisionShape.boundingBoxes.none { abs(y + it.maxY - feet.y) <= .001 &&
             feet.x - floor.x in it.minX..it.maxX && feet.z - floor.z in it.minZ..it.maxZ }) return false
-    for (dx in listOf(-.3, .3)) for (dz in listOf(-.3, .3))
-        if (!citizenPacketSupported(world, CitizenPoint(feet.x + dx, feet.y, feet.z + dz), false)) return false
-    return citizenPacketSupported(world, feet.point(), false) && citizenPacketCampfireClear(world, feet.point()) &&
-        citizenPacketBodyClear(world, feet.point(), false)
+    val fullFloor = civsFixedTerrainFloor(support.type)
+    for (dx in sleepFootOffsets) for (dz in sleepFootOffsets) {
+        val x = feet.x + dx
+        val z = feet.z + dz
+        // The centre already proved this full top. An offset may still cross onto another block.
+        if (fullFloor && floor(x).toInt() == floor.x && floor(z).toInt() == floor.z) continue
+        if (!citizenPacketSupported(world, CitizenPoint(x, feet.y, z), false)) return false
+    }
+    val centre = feet.point()
+    return citizenPacketSupported(world, centre, false) && citizenPacketCampfireClear(world, centre) &&
+        citizenPacketBodyClear(world, centre, false)
 }
 
 /** The whole lying envelope, including animated arm/armour margins, belongs to one strict room plane. */
@@ -101,42 +116,50 @@ internal fun citizenStandingBounds(feet: Location, scale: Double): BoundingBox =
     feet.x - .3 * scale, feet.y, feet.z - .3 * scale,
     feet.x + .3 * scale, feet.y + 1.8 * scale, feet.z + .3 * scale)
 
+private class SleepFacing(val yaw: Float, val minX: Double, val minZ: Double, val maxX: Double, val maxZ: Double)
+
+// Rotate only the local mesh once. Every probe still scales and places it at the exact live feet.
+private val sleepFacings = Array(4) { turn ->
+    val yaw = turn * 90f
+    val radians = Math.toRadians(yaw.toDouble())
+    val cos = kotlin.math.cos(radians)
+    val sin = kotlin.math.sin(radians)
+    // The armoured hand reaches .591 blocks sideways during the sleeping idle animation.
+    val corners = listOf(-1.96, .07).flatMap { x -> listOf(-.62, .62).map { z ->
+        (x * cos + z * sin) to (-x * sin + z * cos)
+    } }
+    SleepFacing(yaw, corners.minOf { it.first }, corners.minOf { it.second },
+        corners.maxOf { it.first }, corners.maxOf { it.second })
+}
+
 /** Native 1.21.11 sleeping mesh: head toward -X at yaw zero, .9375 model scale.
  * Include outer skin/armour layers and lift the pose above the actual floor. No fake bed metadata. */
 internal fun citizenSleepPose(world: World, feet: Location, scale: Double, floorLift: Double = 0.0,
                              available: (BoundingBox) -> Boolean = { true }): CitizenSleepPose? {
-    if (!citizenPacketSupported(world, feet.point(), allowClimbable = false) ||
-        !citizenPacketBodyClear(world, feet.point(), false)) return null
+    val stance = feet.point()
+    if (!citizenPacketSupported(world, stance, allowClimbable = false) ||
+        !citizenPacketBodyClear(world, stance, false)) return null
     val origin = feet.clone().add(0.0, (.32 + floorLift) * scale + .01, 0.0)
-    for (yaw in listOf(0f, 90f, 180f, 270f)) {
-        val radians = Math.toRadians(yaw.toDouble())
-        val cos = kotlin.math.cos(radians)
-        val sin = kotlin.math.sin(radians)
-        // HumanoidModel keeps its idle arm bob in SLEEPING: the armoured hand reaches
-        // .591 blocks sideways at the .1-radian maximum, beyond its static .527 width.
-        val corners = listOf(-1.96, .07).flatMap { x -> listOf(-.62, .62).map { z ->
-            (origin.x + (x * cos + z * sin) * scale) to (origin.z + (-x * sin + z * cos) * scale)
-        } }
-        val box = org.bukkit.util.BoundingBox(corners.minOf { it.first }, origin.y - .31 * scale,
-            corners.minOf { it.second }, corners.maxOf { it.first }, origin.y + .31 * scale, corners.maxOf { it.second })
-        if (available(box) && citizenSleepClear(world, box)) return CitizenSleepPose(origin.clone().also { it.yaw = yaw; it.pitch = 0f }, box)
+    for (facing in sleepFacings) {
+        val box = BoundingBox(origin.x + facing.minX * scale, origin.y - .31 * scale, origin.z + facing.minZ * scale,
+            origin.x + facing.maxX * scale, origin.y + .31 * scale, origin.z + facing.maxZ * scale)
+        if (available(box) && citizenSleepClear(world, box))
+            return CitizenSleepPose(origin.apply { yaw = facing.yaw; pitch = 0f }, box)
     }
     return null
 }
 
-internal fun citizenSleepClear(world: World, body: org.bukkit.util.BoundingBox): Boolean {
-    for (x in kotlin.math.floor(body.minX).toInt()..kotlin.math.floor(body.maxX).toInt())
-        for (z in kotlin.math.floor(body.minZ).toInt()..kotlin.math.floor(body.maxZ).toInt()) {
-            if (!citizenChunkReady(world, x shr 4, z shr 4)) return false
-            for (y in kotlin.math.floor(body.minY).toInt()..kotlin.math.floor(body.maxY).toInt()) {
-                if (y !in world.minHeight until world.maxHeight) return false
-                val block = world.getBlockAt(x, y, z)
-                if (block.isLiquid || block.type in CITIZEN_LEISURE_HAZARDS ||
-                    block.collisionShape.boundingBoxes.any { it.clone().shift(x.toDouble(), y.toDouble(), z.toDouble()).overlaps(body) }) return false
-            }
+internal fun citizenSleepClear(world: World, body: BoundingBox): Boolean =
+    citizenColumnsClear(world, body.minX, body.maxX, body.minZ, body.maxZ) { x, z ->
+        for (y in floor(body.minY).toInt()..floor(body.maxY).toInt()) {
+            if (y !in world.minHeight until world.maxHeight) return false
+            val block = world.getBlockAt(x, y, z)
+            val type = block.type
+            if (type.isAir) continue
+            if (block.isLiquid || type in CITIZEN_LEISURE_HAZARDS ||
+                block.collisionShape.boundingBoxes.any { it.clone().shift(x.toDouble(), y.toDouble(), z.toDouble()).overlaps(body) }) return false
         }
-    return true
-}
+    }
 
 internal fun citizenShelterTarget(city: Settlement, worker: CivWorker, safe: (CivPosition) -> Boolean): CivPosition? =
     citizenShelterCandidates(city, worker).take(80).firstOrNull(safe)
