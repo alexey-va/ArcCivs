@@ -581,6 +581,10 @@ there is no viewer. Cargo pickup and delivery keep their original priority.
 A guard already at the selected post keeps watch there. Reaching a patrol
 target clears the arrival timer for that target, so the next trip back
 after a long watch has its own deadline. A failed walk keeps its old timer.
+During a working patrol an unpublished road network can hold the guard
+in place for up to five seconds. A withdrawn post or an expired wait
+sends the guard back to work at the tower. Patrol movement checks its
+own accepted grade and territory before stepping onto a changed plot.
 
 Before offering a first turn, the search checks the next live alternative
 within one ordinary step of the proposed cost. If the two streets start
@@ -1977,9 +1981,30 @@ After a builder pays for the first column of a restored grade, the existing
 proof orders the rest of that work. Finish the centre lane with its transition
 stairs, then each shoulder in turn. Only already admitted columns participate.
 An inaccessible column can yield its turn, including after a restart. Ordering
-does not reserve a worker or supersede the shared eight-probe budget. The set
-of payments is unchanged. Replaying the five raised sections from Auto1 still
-costs 181 cobblestone in 148 receipts, with no currency debits or credits.
+does not reserve a worker or supersede the shared eight-probe budget.
+
+On a new street the grader may join two sustained levels over a short dry
+gap of up to five rows. It keeps both outer landings and excludes turns,
+crossings, reserved plots and previously paid lanes. A joined row cannot
+justify another lift. New cut banks taper into exposed soil after reserving
+the mandatory footprint and capture budget. In the 17-row Auto1 terrain
+fixture the two sloping edges take 24 batches instead of 14 and the survey
+covers 7,040 cells instead of 6,896. This is a one-time construction cost.
+
+For retained earthworks the original signed walk remains reproducible.
+Each contour above its first terrace needs at least six consecutive rows.
+An already paid, unshared crest can be lowered only with the previous
+walk, exact stair orientation, full bedding and the original grading record.
+Already sealed work replays against its own before-images. At a long
+one-step landing the builder can also taper a three-block strip outside
+the road. This optional work preserves grass or podzol, leaves a soil
+layer on stone, and yields to active construction. It grants no drops.
+
+In the Auto1 replay the previous 1,031 ordinary receipts still cost 1,031
+cobblestone. The forester and farm use another 15 and 9 respectively for
+the actual lowered columns. Each eligible verge column costs one more,
+up to 59 in the forester fixture, with no extra charge for clearing a
+single short grass plant. No change to coin or premium token balances.
 
 A missing retained floor in a physical city may also restore an AIR-only vertical
 foundation down to its current solid base, within the existing 24-block terraform

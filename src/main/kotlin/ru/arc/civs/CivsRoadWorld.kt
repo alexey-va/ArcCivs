@@ -57,6 +57,12 @@ internal class CivsRoadWorld(
         val p = upkeep.floor
         if (!world.isChunkLoaded(p.x shr 4, p.z shr 4) ||
             p.y !in world.minHeight + 1 until world.maxHeight - CivsRoadMaintenance.MAX_CLEARANCE) return null
+        if (upkeep.verge != null) {
+            val (target, changes) = CivsRoadVerge.cut(upkeep) { at ->
+                if (at.y !in world.minHeight until world.maxHeight) "" else world.getBlockAt(at.x, at.y, at.z).blockData.asString
+            } ?: return null
+            return offer(city, world, worker, target, changes, rejectedStandings, waitingSite, false, emptyMap())
+        }
         val block = world.getBlockAt(p.x, p.y, p.z)
         val after = Bukkit.createBlockData(upkeep.after)
         val shared = CivsGateSharedApproaches.repair(city, upkeep)
@@ -170,10 +176,18 @@ internal class CivsRoadWorld(
             return null
         }
         if (!bankMeetsHill(world, upkeep)) return null
+        return offer(city, world, worker, upkeep, changes, rejectedStandings, waitingSite, foundation.isNotEmpty(),
+            if (forecourt) yard else emptyMap())
+    }
+
+    private fun offer(city: Settlement, world: World, worker: CivWorker, upkeep: CivRoadUpkeep,
+        changes: List<CivPlanBlock>, rejectedStandings: Set<CivPosition>, waitingSite: CivConstructionSite?,
+        foundation: Boolean, yard: Map<CivPosition, String>): CivWorldWork? {
+        val p = upkeep.floor
         val assignment = worker.assignment ?: return null
         // An active building and its planned upgrade can share an ID but have different bounds.
         val protectedBounds by lazy(LazyThreadSafetyMode.NONE) { IdentityHashMap<CivBuilding, CivBox>() }
-        val standingHeights = listOf(1, 0, 2, 3) + if (foundation.isNotEmpty()) listOf(-1, -2, -3) else emptyList()
+        val standingHeights = listOf(1, 0, 2, 3) + if (foundation) listOf(-1, -2, -3) else emptyList()
         for (dy in standingHeights) for ((dx, dz) in listOf(1 to 0, 0 to 1, -1 to 0, 0 to -1)) {
             val standing = CivPosition(p.x + dx, p.y + dy, p.z + dz)
             if (standing in rejectedStandings || waitingSite?.outside(standing) == false) continue
@@ -182,7 +196,7 @@ internal class CivsRoadWorld(
                     CitizenPoint(standing.x + .5, standing.y.toDouble(), standing.z + .5), false)) continue
             if (civsProtectedBuildings(city).any { building ->
                     if (building.type == BuildingType.ROAD) return@any false
-                if (forecourt && building == upkeep.source && standing.copy(y = standing.y - 1) in yard) return@any false
+                if (building == upkeep.source && standing.copy(y = standing.y - 1) in yard) return@any false
                     val bounds = protectedBounds.getOrPut(building) { CivsAutonomousGeometry.futureBounds(city, building) }
                     CivsAutonomousGeometry.horizontalContains(bounds, standing) ||
                         CivsWorksiteLayouts.isField(building, standing.x, standing.z)
@@ -261,6 +275,24 @@ internal class CivsRoadWorld(
             requireCivs(roadUpkeepSideSafe(beside) || hall != null && CivsTownHallApproach.cover(beside.blockData.asString), "protected-terrain")
         }
         val support = read(supportPosition)
+        upkeep.verge?.let { seed ->
+            val edge = read(seed)
+            requireCivs((edge.type == Material.COARSE_DIRT ||
+                edge.type != Material.COBBLESTONE && CivsRoadMaintenance.surface(edge.blockData.asString)) &&
+                read(seed.copy(y = seed.y + 1)).type.isAir && read(seed.copy(y = seed.y + 2)).type.isAir, "world-changed")
+            // The first paid tread opens the override. Wait for the actual three-lane shelf before cutting its banks.
+            val repair = requireNotNull(city.roadRouteOverrides?.get(upkeep.source.id.toString()))
+            val walk = requireNotNull(CivsRoadVerge.proof(repair, upkeep)).walk
+            val mid = walk[walk.size / 2]
+            val dx = walk[1].x - walk[0].x
+            val dz = walk[1].z - walk[0].z
+            for (side in -1..1) {
+                val lane = CivPosition(mid.x + side * dz, mid.y - 1, mid.z - side * dx)
+                requireCivs(read(lane).type == Material.DIRT_PATH && read(lane.copy(y = mid.y)).type.isAir, "world-changed")
+            }
+            requireCivs(CivsRoadMaintenance.clearanceGround(support.blockData.asString) &&
+                (CivsRoadVerge.nominal(upkeep).floor == p || support.type == Material.STONE), "protected-terrain")
+        }
         val supported = if (foundation.isNotEmpty()) roadUpkeepGround(support) else roadUpkeepSupport(support) ||
             support.type.isAir && work.changes.singleOrNull()?.before == "minecraft:coarse_dirt" &&
             upkeep.preparedCentre && flankedPreparedCentre(world, upkeep, after)
@@ -288,7 +320,7 @@ internal class CivsRoadWorld(
                     (head.blockData as? Waterlogged)?.isWaterlogged != true, "protected-terrain")
                 requireCivs(canModify(city.owner, head, Material.AIR), "lands-denied")
                 // Removing a bank must not spill fluid or later detach an unjournalled supported block.
-                if (CivsRoadMaintenance.clearanceGround(clear.before) || CivsRoadMaintenance.surface(clear.before)) {
+                if (upkeep.verge != null || CivsRoadMaintenance.clearanceGround(clear.before) || CivsRoadMaintenance.surface(clear.before)) {
                     val above = head.y + 1
                     if (p.copy(y = above) !in cover) {
                         val top = read(p.copy(y = above))
@@ -548,7 +580,17 @@ internal class CivsRoadWorld(
                 val old = restored.oldFeet - 1
                 val current = before(old)
                 val finished = before(floor.y) == finish.asString
-                if (floor.y != old || !finished) {
+                val previous = restored.previousFloor(floor)
+                val raised = previous != null && !finished && before(floor.y) == "minecraft:cobblestone"
+                if (raised) {
+                    // This is the paid crest of the previous grade. A matching top alone is
+                    // insufficient: a replaced stair, missing support or foreign layer vetoes the cut.
+                    val top = requireNotNull(previous)
+                    requireCivs(top > floor.y && (current == "minecraft:coarse_dirt" ||
+                        current == "minecraft:dirt_path" || current == "minecraft:cobblestone") &&
+                        (old + 1 until top).all { before(it) == "minecraft:cobblestone" } &&
+                        before(top) in pavement[floor.copy(y = top)].orEmpty(), "world-changed")
+                } else if (floor.y != old || !finished) {
                     val cap = current == "minecraft:coarse_dirt" || current == "minecraft:dirt_path"
                     val original = when {
                         !finished -> cap
@@ -567,7 +609,8 @@ internal class CivsRoadWorld(
                         requireCivs(valid, "world-changed")
                     }
                 }
-                for (y in maxOf(old, floor.y) + 1..floor.y + CivsRoadMaintenance.MAX_CLEARANCE)
+                val clearAbove = if (raised) requireNotNull(previous) else maxOf(old, floor.y)
+                for (y in clearAbove + 1..floor.y + CivsRoadMaintenance.MAX_CLEARANCE)
                     requireCivs(CivsTownHallApproach.air(before(y)), "world-changed")
                 val base = read(floor.copy(y = minOf(old, floor.y) - 1))
                 requireCivs(CivsRoadMaintenance.clearanceGround(base.blockData.asString) &&

@@ -6,8 +6,69 @@ import kotlin.math.abs
 /** One bounded, straight section of the paid walk, including the identity of its first grader.
  * Later owners may share the same street without having rewritten its original surface. */
 data class CivRoadGround(val owner: UUID, val capture: CivPerimeterCapture, val oldFeet: Int,
-    val walk: List<CivPosition>) {
-    internal fun detached() = copy(walk = java.util.List.copyOf(walk))
+    val walk: List<CivPosition>, val priorWalk: List<CivPosition>? = null) {
+    internal fun detached() = copy(walk = java.util.List.copyOf(walk), priorWalk = priorWalk?.let { java.util.List.copyOf(it) })
+
+    /** Keep the first terrace. Each higher contour needs a full run of its own.
+     * Work from the measured walk, not from already edited blocks in the live world. */
+    internal fun eased(): CivRoadGround {
+        if (priorWalk != null || walk.none { it.y.toLong() - oldFeet > 1L }) return this
+        var result: MutableList<CivPosition>? = null
+        for (height in 2..CivsRoadTerraces.MAX_DEPTH) {
+            var start = 0
+            while (start < walk.size) {
+                if (walk[start].y.toLong() - oldFeet < height) { start++; continue }
+                var end = start + 1
+                while (end < walk.size && walk[end].y.toLong() - oldFeet >= height) end++
+                if (end - start <= CivsAutonomousTerraform.SHORT_TERRAIN_RUN) {
+                    if (result == null) result = walk.toMutableList()
+                    for (at in start until end) if (result[at].y.toLong() - oldFeet >= height)
+                        result[at] = walk[at].copy(y = oldFeet + height - 1)
+                }
+                start = end
+            }
+        }
+        return if (result == null) this else copy(walk = java.util.List.copyOf(result))
+    }
+
+    internal fun previous() = priorWalk?.let { copy(walk = it, priorWalk = null) }
+
+    /** Only the three columns of an actually lowered row own a previous raised surface. */
+    internal fun previousFloor(floor: CivPosition): Int? {
+        val previous = priorWalk ?: return null
+        val first = walk.first()
+        val dx = walk[1].x - first.x
+        val dz = walk[1].z - first.z
+        val index = dx * (floor.x - first.x) + dz * (floor.z - first.z)
+        val point = walk.getOrNull(index) ?: return null
+        if (abs(floor.x.toLong() - point.x) + abs(floor.z.toLong() - point.z) > 1 || point == previous[index]) return null
+        return previous[index].y - 1
+    }
+
+    /** Reproduce the old stairs (including facing) and only the buried, paid bedding. */
+    internal fun addPreviousPavement(style: String, result: MutableMap<CivPosition, Set<String>>) {
+        val previous = priorWalk ?: return
+        val profile = CivsAutonomousTerraform.roadProfile(previous)
+        val heights = profile.mapValues { it.value.y }
+        val first = walk.first()
+        val dx = walk[1].x - first.x
+        val dz = walk[1].z - first.z
+        for ((i, point) in walk.withIndex()) {
+            if (previous[i] == point) continue
+            for (lane in -1..1) {
+                val old = CivPosition(point.x + lane * dz, previous[i].y - 1, point.z - lane * dx)
+                result[old] = setOf(CivsSettlementLayout.pathPavement(old, heights, style,
+                    downhill = CivsSettlementLayout.routeDownhill(old, previous)))
+                for (y in point.y until old.y) result[old.copy(y = y)] = setOf("minecraft:cobblestone")
+            }
+        }
+    }
+
+    internal fun derivedFrom(measured: CivRoadGround): Boolean {
+        if (owner != measured.owner || capture != measured.capture || oldFeet != measured.oldFeet) return false
+        if (this == measured) return true // Outstanding work from the previous grader remains resumable.
+        return (priorWalk == null || priorWalk == measured.walk) && measured.eased().walk == walk
+    }
 
     internal fun near(floor: CivPosition) = walk.any { p ->
         abs(p.x.toLong() - floor.x) <= 2 && abs(p.z.toLong() - floor.z) <= 2
@@ -16,6 +77,17 @@ data class CivRoadGround(val owner: UUID, val capture: CivPerimeterCapture, val 
     internal fun matches(original: List<CivPosition>, route: List<CivPosition>, run: IntRange): Boolean {
         if (walk.size !in CivsRoadGrounds.MIN_CHANGED..CivsRoadTerraces.MAX_SPAN || run.count() != walk.size ||
             run.first < 2 || run.last + 2 >= route.size || !capture.valid()) return false
+        if (priorWalk != null) {
+            if (priorWalk.size != walk.size || priorWalk == walk) return false
+            for ((i, p) in priorWalk.withIndex()) {
+                val left = priorWalk.getOrNull(i - 1)?.y ?: oldFeet
+                val right = priorWalk.getOrNull(i + 1)?.y ?: oldFeet
+                if (p.y.toLong() - oldFeet !in 1L..CivsRoadTerraces.MAX_DEPTH.toLong() ||
+                    abs(p.y.toLong() - left) > 1 || abs(p.y.toLong() - right) > 1 ||
+                    p.y > maxOf(left, right) || p.x != walk[i].x || p.z != walk[i].z) return false
+            }
+            if (previous()!!.eased().walk != walk) return false
+        }
         val reversed = walk.last() == route[run.first]
         val dx = original[run.first].x - original[run.first - 1].x
         val dz = original[run.first].z - original[run.first - 1].z
@@ -122,13 +194,16 @@ internal object CivsRoadGrounds {
     }
 
     /** Exact width, excluding any adjacent junction shoulder and the straight entrance aprons. */
-    fun corridor(proof: CivRoadGround): Set<Long> {
+    fun corridor(proof: CivRoadGround, changedOnly: Boolean = false): Set<Long> {
         val first = proof.walk.first()
         val second = proof.walk[1]
         val dx = second.x - first.x
         val dz = second.z - first.z
         return buildSet {
-            for (p in proof.walk) for (side in -1..1) add(civsTerrainKey(p.x + side * dz, p.z - side * dx))
+            for ((i, p) in proof.walk.withIndex()) {
+                if (changedOnly && proof.priorWalk?.get(i) == p) continue
+                for (side in -1..1) add(civsTerrainKey(p.x + side * dz, p.z - side * dx))
+            }
         }
     }
 
@@ -136,24 +211,29 @@ internal object CivsRoadGrounds {
         if (city.inventory?.mode != CivStorageMode.PHYSICAL || capture == null || capture.earthworks.isEmpty()) return emptyList()
         val previous = city.roadRouteOverrides?.get(capture.source.id.toString())
         if (previous != null && previous.restored == null) return emptyList()
-        return capture.earthworks.mapNotNull { proof ->
-            if (proof in previous?.restored.orEmpty()) return@mapNotNull null
+        val paid = previous?.restored.orEmpty()
+        return capture.earthworks.mapNotNull { measured ->
+            val goal = measured.eased()
+            if (paid.any { it.walk == goal.walk && it.derivedFrom(measured) }) return@mapNotNull null
+            val proof = if (measured in paid) goal.copy(priorWalk = measured.walk) else goal
             val first = capture.route.indexOf(proof.walk.first().copy(y = proof.oldFeet))
             if (first < 2 || proof.walk.size + first + 1 >= current.size) return@mapNotNull null
             val next = current.toMutableList()
             proof.walk.forEachIndexed { index, p -> next[first + index] = p }
-            val repair = CivRoadRouteOverride(capture.route, next, restored = previous?.restored.orEmpty() + proof)
+            if (current == next) return@mapNotNull null
+            val repair = CivRoadRouteOverride(capture.route, next, restored = (paid - measured) + proof)
             repair.takeIf { runCatching { it.validated(city, capture.source) }.isSuccess }
         }
     }
 
     /** The receipt also owns the two transition rows. An unrelated stretch keeps its usual verifier. */
     fun needsProof(city: Settlement, upkeep: CivRoadUpkeep): Boolean {
+        if (upkeep.verge != null) return true
         val repair = upkeep.routeOverride ?: city.roadRouteOverrides?.get(upkeep.source.id.toString()) ?: return false
         return repair.restored?.any { it.near(upkeep.floor) } == true
     }
 
-    private fun confirmed(city: Settlement, access: CivAutonomousAccess, key: String, repair: CivRoadRouteOverride,
+    internal fun confirmed(city: Settlement, access: CivAutonomousAccess, key: String, repair: CivRoadRouteOverride,
         proof: CivRoadGround, changes: Map<String, CivRoadRouteOverride>): Boolean {
         val saved = city.roadRouteOverrides.orEmpty()
         val id = UUID.fromString(key)
@@ -163,7 +243,7 @@ internal object CivsRoadGrounds {
         return city.building(id) == owner.source && owner.route == repair.originalRoute &&
             access.routes[id] == (saved[key]?.route ?: owner.route) &&
             city.building(proof.owner) == donor.source && proof.capture == donor.capture &&
-            proof in donor.earthworks && proof in authority.restored.orEmpty() && donor.route == authority.originalRoute &&
+            donor.earthworks.any(proof::derivedFrom) && proof in authority.restored.orEmpty() && donor.route == authority.originalRoute &&
             access.routes[proof.owner] == (saved[proof.owner.toString()]?.route ?: donor.route)
     }
 
@@ -179,6 +259,13 @@ internal object CivsRoadGrounds {
      * Each collaborator must still hold the identical shared part of the accepted street. */
     fun current(city: Settlement, access: CivAutonomousAccess, upkeep: CivRoadUpkeep): Boolean {
         val saved = city.roadRouteOverrides.orEmpty()
+        if (upkeep.verge != null) {
+            val key = upkeep.source.id.toString()
+            val repair = saved[key] ?: return false
+            val proof = CivsRoadVerge.proof(repair, upkeep) ?: return false
+            return repair.route == upkeep.route && confirmed(city, access, key, repair, proof, emptyMap()) &&
+                CivsRoadVerge.available(city, access)(upkeep.floor)
+        }
         val changes = upkeep.overrides()
         val verify = changes.ifEmpty { mapOf(upkeep.source.id.toString() to
             (saved[upkeep.source.id.toString()] ?: return false)) }

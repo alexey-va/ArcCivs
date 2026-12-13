@@ -57,6 +57,50 @@ class CivsCitizenGuardPatrolTest : FunSpec({
         }
     }
 
+    test("Auto2 guard stops before a new construction site on the way to an unchanged gate post") {
+        residentRuntime(workerId = UUID(0, 251366284)) { h ->
+            val start = gatePost.copy(x = 12309, z = 8371)
+            h.admitGateGuard(start)
+            val actor = h.actor()
+            h.phase() shouldBe CitizenPhase.IDLE
+            actor.patrolTarget shouldBe gatePost
+            val previous = h.city
+            val path = CivPosition(12310, 92, 8371)
+            val site = previous.buildings.first { it.type == BuildingType.GUARD_TOWER }.copy(
+                id = UUID(100, 999), type = BuildingType.WAREHOUSE, phase = BuildingPhase.CONSTRUCTING,
+                anchor = path, entrance = path, control = null, bounds = CivBox(path.copy(z = 8370), path.copy(y = 95, z = 8373)))
+            val closed = previous.copy(buildings = previous.buildings + site)
+            h.city = closed
+            h.owner.cityPublished(previous, closed)
+            val territory = CivRouteTerritory(closed)
+            fun pulse() {
+                h.navigationNow = h.navigationNow!! + 1_000
+                h.owner.pulse(h.navigationNow!!)
+            }
+            h.navigate()
+            actor.npc.location.point() shouldBe start.point()
+            h.routeTarget() shouldBe null
+            pulse()
+            repeat(59) {
+                h.navigate()
+                val at = actor.npc.location
+                territory.allows(at.blockX, at.blockY, at.blockZ, emptySet(), null) shouldBe true
+            }
+            h.teleports shouldBe 0
+            h.city = previous
+            h.owner.cityPublished(closed, previous)
+            h.navigate()
+            pulse()
+            repeat(60) {
+                val from = actor.npc.location
+                h.navigate()
+                (actor.npc.location.distance(from) <= .172001) shouldBe true
+            }
+            actor.npc.location.point() shouldBe gatePost.point()
+            actor.nextRecoveryAt shouldBe null
+        }
+    }
+
     test("Auto2 guard starts for a new gate post when the watch interval expires") {
         residentRuntime(workerId = UUID(0, 251366284)) { h ->
             h.admitGateGuard(gatePost)

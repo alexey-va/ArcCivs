@@ -878,6 +878,143 @@ class CivsAutonomousTerraformTest : FunSpec({
         }
     }
 
+    test("two established meadows share one grade across a short dry gap but retain a sixth row") {
+        val city = terraceCity()
+        val option = CivTerraformOption(terraceBuilder(city, distance = 32), 0)
+        for (dy in listOf(-1, 1)) for (gap in listOf(1, 5, 6)) for (span in listOf(5, 6)) {
+            val first = 5 until 5 + span
+            val second = 5 + span + gap until 5 + span * 2 + gap
+            val surface = terraceSurface { _, z -> if (z in first || z in second) 64 + dy else 64 }
+            val draft = CivsAutonomousTerraform.draft(city, option, surface)
+            val floors = CivsAutonomousTerraform.roadProfile(draft.route)
+            for (z in 0..32) {
+                val joined = gap < 6 && z in first.first..second.last
+                val grade = if (span >= 6 && (joined || z in first || z in second)) 64 + dy else 64
+                for (x in -1..1) withClue("dy=$dy, gap=$gap, span=$span, x=$x, z=$z") {
+                    floors[civsTerrainKey(x, z)]?.y shouldBe grade
+                }
+            }
+            if (span == 6 && gap == 1) checkStreetWalk(city, draft.route)
+        }
+    }
+
+    test("a deep opposite relief cannot add flights on the second grading pass") {
+        val city = terraceCity()
+        val option = CivTerraformOption(terraceBuilder(city, distance = 32), 0)
+        for (dy in listOf(-2, 2)) {
+            val surface = terraceSurface { _, z -> when (z) {
+                in 6..12, in 16..22 -> 64 + dy
+                in 13..15 -> 64 - dy
+                else -> 64
+            } }
+            val route = CivsAutonomousTerraform.draft(city, option, surface).route
+            route.zipWithNext().count { (a, b) -> a.y != b.y } shouldBe 4
+            route.filter { it.z in 13..15 }.map { it.y } shouldBe List(3) { 65 }
+        }
+    }
+
+    test("a joined gap and its landings cannot supply another level of excavation") {
+        val city = terraceCity()
+        val option = CivTerraformOption(terraceBuilder(city, distance = 32), 0)
+        val surface = terraceSurface { _, z -> if (z in 6..12 || z in 14..21) 61 else 64 }
+        val route = CivsAutonomousTerraform.draft(city, option, surface).route
+        route.minOf { it.y } shouldBe 63
+        route.zipWithNext().count { (a, b) -> a.y != b.y } shouldBe 4
+        checkStreetWalk(city, route)
+    }
+
+    test("an occupied or unsafe gap cannot join the grades on either side") {
+        val city = terraceCity()
+        val option = CivTerraformOption(terraceBuilder(city, distance = 32), 0)
+        val field = terraceSurface { _, z -> if (z in 5..12 || z in 18..25) 65 else 64 }
+        val key = civsTerrainKey(1, 15)
+        val dry = field.columns.getValue(key)
+        for (edge in listOf(dry.copy(loaded = false), dry.copy(natural = false), dry.copy(waterTopY = 64),
+            dry.copy(dirtPath = true), dry.copy(groundY = 60, topY = 60), dry.copy(topY = 70))) {
+            val terrain = field.copy(columns = field.columns + (key to edge))
+            val draft = CivsAutonomousTerraform.draft(city, option, terrain)
+            draft.route.filter { it.z in 13..17 }.map { it.y } shouldBe List(5) { 65 }
+        }
+        val paid = CivsAutonomousTerraform.draft(city, option, field, protectedRoadColumns = setOf(key))
+        val reserved = CivsAutonomousTerraform.draft(city, option, field, reservedShoulders = setOf(key))
+        for (draft in listOf(paid, reserved)) {
+            draft.route.filter { it.z in 13..17 }.map { it.y } shouldBe List(5) { 65 }
+            draft.columns.none { it.x == 1 && it.z == 15 } shouldBe true
+        }
+        val future = (14..16).map { CivPosition(2, 65, it) }
+        val adopted = CivSettlementPlan(1, 0, 24, emptyList(), mapOf(UUID.randomUUID().toString() to future),
+            emptyList(), listOf(city.buildings.single().bounds), listOf(0))
+        val planned = city.copy(autonomy = CivAutonomy(plan = adopted))
+        CivsSettlementPlans.current(planned) shouldBe adopted
+        CivsAutonomousTerraform.draft(planned, option, field).route.single { it.z == 15 }.y shouldBe 65
+    }
+
+    test("a short crown beside a descent eases into grass on both banks in either direction") {
+        val city = terraceCity()
+        val option = CivTerraformOption(terraceBuilder(city, distance = 16), 0)
+        val centre = listOf(67, 67, 67, 68, 68, 68, 68, 68, 69, 70, 70, 70, 69, 68, 67, 67, 67)
+        val west = listOf(69, 69, 69, 69, 69, 69, 69, 70, 70, 70, 70, 70, 70, 70, 67, 67, 67)
+        val east = listOf(67, 67, 67, 68, 68, 68, 68, 69, 70, 70, 70, 70, 70, 70, 70, 71, 71)
+        for (reverse in listOf(false, true)) {
+            fun index(z: Int) = if (reverse) 16 - z else z
+            val field = terraceSurface { x, z ->
+                val row = when { x <= -2 -> west; x >= 2 -> east; else -> centre }
+                row.getOrElse(index(z)) { 67 } - 3
+            }
+            val draft = CivsAutonomousTerraform.draft(city, option, field)
+            draft.route.map { it.y - 1 } shouldBe (0..16).map { if (it in 3..12) 65 else 64 }
+            val cells = terraceCapture(draft, field)
+            val plan = CivsAutonomousTerraform.materialize(draft, cells)
+            val changes = plan.blocks.associate { it.position to it.after }
+            for (x in listOf(-3, -2, 2, 3)) for (z in 8..12) {
+                val floor = CivPosition(x, if (abs(x) == 2) 65 else 66, index(z))
+                changes[floor] shouldBe "minecraft:grass_block[snowy=false]"
+                changes[floor.copy(y = 67)] shouldBe "minecraft:air"
+            }
+            plan.blocks.none { abs(it.position.x) > 3 && it.position.z in 3..12 } shouldBe true
+            checkTerrace(plan, draft, cells)
+            checkStreetWalk(city, draft.route)
+        }
+    }
+
+    test("a cut at a bend respects the pinned tread and skips occupied or uncertain soil") {
+        val city = terraceCity()
+        val building = terraceBuilder(city).copy(rotation = 90, anchor = CivPosition(16, 64, 14),
+            bounds = CivBox(CivPosition(17, 60, 8), CivPosition(29, 76, 20)),
+            entrance = CivPosition(16, 65, 14), control = null)
+        val route = (0..14).map { z -> CivPosition(0, if (z >= 5) 66 else 65, z) } +
+            (1..16).map { x -> CivPosition(x, if (x == 1) 66 else 65, 14) }
+        val raw = terraceSurface { x, z -> when {
+            x <= 1 && z in 12..16 -> 67
+            x <= 1 && z in 5..11 -> 65
+            else -> 64
+        } }
+        val water = civsTerrainKey(-2, 12)
+        val tree = civsTerrainKey(-2, 13)
+        val field = raw.copy(columns = raw.columns + mapOf(water to CivTerrainSurfaceColumn(67, true, waterTopY = 67),
+            tree to CivTerrainSurfaceColumn(67, true, topY = 72)))
+        val reserved = civsTerrainKey(-3, 14)
+        val paid = civsTerrainKey(0, 16)
+        val draft = CivsAutonomousTerraform.draft(city, CivTerraformOption(building, 0), field, reservedRoute = route,
+            reservedShoulders = setOf(reserved), protectedRoadColumns = setOf(paid))
+        draft.route shouldBe route
+        val protected = setOf(water, tree, reserved, paid)
+        draft.columns.none { civsTerrainKey(it.x, it.z) in protected } shouldBe true
+        val cells = terraceCapture(draft, field)
+        val p = CivPosition(-2, 65, 16)
+        val plan = CivsAutonomousTerraform.materialize(draft, cells)
+        plan.blocks.single { it.position == p }.after shouldBe "minecraft:grass_block[snowy=false]"
+        checkTerrace(plan, draft, cells)
+        checkStreetWalk(city, draft.route)
+        for ((y, material) in listOf(65 to "stone", 66 to "water", 67 to "bricks", 68 to "oak_log")) {
+            val q = p.copy(y = y)
+            val blocked = cells + (q to cells.getValue(q).copy(data = "minecraft:$material", safe = material != "water"))
+            CivsAutonomousTerraform.materialize(draft, blocked).blocks.none {
+                it.position.x == p.x && it.position.z == p.z
+            } shouldBe true
+        }
+    }
+
     test("a narrow ditch or an unavailable verge does not supply a new road level") {
         val city = terraceCity()
         val building = terraceBuilder(city)
@@ -1564,10 +1701,10 @@ private fun terraceCity(hallPhase: BuildingPhase = BuildingPhase.SITE): Settleme
 }
 
 /** Caledonia builder family header: 13 x 17 x 13, offset (-6,-4,-13), turned to face the town hall. */
-private fun terraceBuilder(city: Settlement, ground: Int = 64): CivBuilding = CivBuilding(UUID.randomUUID(),
-    BuildingType.BUILDER_HUT, 1, CivPosition(0, ground, 18), 180, "fixture",
-    CivBox(CivPosition(-6, ground - 4, 19), CivPosition(6, ground + 12, 31)), CivPosition(0, ground + 1, 18),
-    BuildingPhase.CONSTRUCTING, CivPosition(0, ground + 1, 22))
+private fun terraceBuilder(city: Settlement, ground: Int = 64, distance: Int = 18): CivBuilding = CivBuilding(UUID.randomUUID(),
+    BuildingType.BUILDER_HUT, 1, CivPosition(0, ground, distance), 180, "fixture",
+    CivBox(CivPosition(-6, ground - 4, distance + 1), CivPosition(6, ground + 12, distance + 13)),
+    CivPosition(0, ground + 1, distance), BuildingPhase.CONSTRUCTING, CivPosition(0, ground + 1, distance + 4))
 
 private fun terraceSurface(height: (Int, Int) -> Int): CivTerrainSurface = CivTerrainSurface(-64, 320,
     buildMap { for (x in -48..48) for (z in -48..48) put(civsTerrainKey(x, z), CivTerrainSurfaceColumn(height(x, z), true)) })

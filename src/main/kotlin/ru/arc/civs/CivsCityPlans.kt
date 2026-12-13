@@ -118,7 +118,7 @@ internal class CivsCityPlans(
         retainedRoutes.values.any { it.inputs.worldId == worldId && (x to z) in it.columns }
     fun forestryRoute(cityId: UUID): Set<Pair<Int, Int>> = retainedRoutes[cityId]?.columns.orEmpty()
     fun courierRoads(city: Settlement): CivsPaths.RetainedRoads =
-        retainedRoutes[city.id]?.takeIf { it.matches(city) }?.courierRoads ?: CivsPaths.RetainedRoads.EMPTY
+        retainedRoutes[city.id]?.takeIf { it.matches(city) }?.courierRoads ?: CivsPaths.RetainedRoads.UNPUBLISHED
     fun chunkPositions(cityId: UUID): List<CivPosition> = routeChunkPositions[cityId].orEmpty()
     fun clear() { retainedEpoch++; retainedRoutes.clear(); retainedSources.clear(); routeChunkPositions.clear(); initialMines.clear() }
     fun remove(cityId: UUID) {

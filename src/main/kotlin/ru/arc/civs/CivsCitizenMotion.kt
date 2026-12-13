@@ -205,10 +205,12 @@ internal class CivsCitizenMotion(
                 continue
             }
             val waitMillis = routes.observeArrivalWaitMillis(actor, route)
-            if (route.trip?.validFor(city) == false ||
+            val watch = actor.patrolWatch?.takeIf { route.idleAnchor != null && route.idleAnchor == actor.patrolTarget }
+            if (watch?.current(city) == false || route.trip?.validFor(city) == false ||
                 route.traversalTerritory != null && (route.idleAnchor != null || route.motion.nextTraversal != null) &&
                     route.traversalTerritory?.matches(city) == false) {
                 // Replan from the observed position after a building change; this is not a stuck-route recovery.
+                if (route.idleAnchor != null && route.idleAnchor == actor.patrolTarget) actor.patrolTarget = null
                 routes.cancelForContinuation(actor, city, route)
                 continue
             }
@@ -350,6 +352,7 @@ internal class CivsCitizenMotion(
                     route.firstStepMillis = (now - route.startedAt).coerceAtLeast(0)
                 val forward = (motion.forwardProgress - route.observedProgress).coerceAtLeast(0.0)
                 if (forward > .000001) {
+                    watch?.waitUntil = 0L
                     actor.arrivalWait = null
                     if (!motion.bodyContactAllowed && route.bodyContactTick != runtime.navigationTick)
                         collisions.observeWalkAfterContact(actor, before.point(), actual)

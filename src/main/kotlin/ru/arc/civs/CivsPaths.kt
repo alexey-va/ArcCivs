@@ -55,13 +55,13 @@ internal class CivsPaths(private val courierRoads: (Settlement) -> RetainedRoads
 
     /** Paid approach floors and public transit grades, detached from the existing receipts. */
     internal class RetainedRoads private constructor(private val supports: Set<CivPosition>,
-        private val guardApproaches: Map<UUID, List<CivPosition>> = emptyMap(),
+        private val guardApproaches: Map<UUID, List<CivPosition>>? = emptyMap(),
         val strolls: List<CitizenStrollPlace> = emptyList()) {
         // Navigation cost identity depends on the support grades, independently of patrol order.
         private val signature = supports.hashCode()
         internal val index = CivsRoadGraph.Supports(supports)
         operator fun contains(point: CivPosition): Boolean = point in supports
-        fun guardApproach(towerId: UUID): List<CivPosition> = guardApproaches[towerId].orEmpty()
+        fun guardApproach(towerId: UUID): List<CivPosition>? = guardApproaches?.let { it[towerId].orEmpty() }
         internal fun debugSupports(): Set<CivPosition> = supports
         override fun hashCode(): Int = signature
         override fun equals(other: Any?): Boolean = this === other || other is RetainedRoads &&
@@ -69,6 +69,8 @@ internal class CivsPaths(private val courierRoads: (Settlement) -> RetainedRoads
 
         companion object {
             val EMPTY = RetainedRoads(emptySet())
+            // The same empty cost surface, but no current decision about paid watch posts yet.
+            val UNPUBLISHED = RetainedRoads(emptySet(), guardApproaches = null)
 
             fun from(city: Settlement, access: CivAutonomousAccess): RetainedRoads {
                 val publicWays = access.infrastructure.filter { it.type == BuildingType.ROAD || it.type == BuildingType.GATE }

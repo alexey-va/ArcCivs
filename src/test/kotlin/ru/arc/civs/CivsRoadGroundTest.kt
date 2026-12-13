@@ -16,6 +16,115 @@ import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.util.UUID
 
 class CivsRoadGroundTest : FunSpec({
+    test("each contour of the raised access needs its own long run in either direction") {
+        val proof = CivsRoadGrounds.capture(groundStreet(3).second).single()
+        fun heights(vararg steps: Int): List<Int> {
+            val input = proof.copy(walk = steps.mapIndexed { i, y -> CivPosition(i, proof.oldFeet + y, 0) })
+            val result = input.eased()
+            result.eased() shouldBe result
+            input.copy(walk = input.walk.asReversed()).eased().walk shouldBe result.walk.asReversed()
+            return result.walk.map { it.y - result.oldFeet }
+        }
+        heights(1,1,1,1,1,2,3,3,3,2,1) shouldBe List(11) { 1 } // Auto1, forester
+        heights(1,2,2,2,1) shouldBe List(5) { 1 }
+        heights(1,2,3,3,3,3,2,1) shouldBe listOf(1,2,2,2,2,2,2,1)
+        heights(1,2,3,3,3,3,3,3,2,1) shouldBe listOf(1,2,3,3,3,3,3,3,2,1)
+        heights(-1,-2,-2,-1) shouldBe listOf(-1,-2,-2,-1)
+    }
+
+    test("the paid Auto1 crest is lowered once, with exact bedding and restartable three-lane receipts") {
+        MockBukkitTestRuntime.open().use { paper ->
+            val world = CivsWorksiteWorldFixture("crest", ground = Material.AIR, collisionForData = { data ->
+                if (CivsRoadMaintenance.surface(data.asString) || data.material == Material.GRASS_BLOCK)
+                    roadUpkeepBoxes(data).map { it.at(CivPosition(0, 0, 0)) } else null
+            }).also(paper.server::addWorld)
+            val (initial, template) = groundStreet(3, world.uid)
+            val terrain = requireNotNull(template.terrain)
+            val heights = listOf(1,1,1,1,1,1,2,3,3,3,2,1,1)
+            val blocks = buildList {
+                for ((i, h) in heights.withIndex()) for (x in -1..1) {
+                    val floor = CivPosition(x, 64, i + 3)
+                    add(CivPlanBlock(floor, "minecraft:dirt", "minecraft:coarse_dirt"))
+                    for (dy in 1..h) add(CivPlanBlock(floor.copy(y = 64 + dy),
+                        if (dy == h) CivsEntrancePath.GRASS else "minecraft:dirt", "minecraft:air"))
+                }
+            }
+            val plan = template.copy(terrain = terrain.copy(blocks = blocks))
+            val raw = CivsRoadGrounds.capture(plan).single()
+            val prior = terrain.route.toMutableList().apply { raw.walk.forEach { this[it.z] = it } }
+            val old = CivRoadRouteOverride(terrain.route, prior, restored = listOf(raw))
+            val key = plan.building.id.toString()
+            var city = CivsRules.validate(initial.copy(roadRouteOverrides = mapOf(key to old)))
+            val native = CivsRoadWorld(paper.createSimplePlugin("Crest"), { listOf(city) }, { _, _, _ -> true }, { false })
+            for (x in -1..0) for (z in 0..1) world.loadChunk(x, z)
+            val levels = CivsAutonomousTerraform.roadProfile(prior).mapValues { it.value.y }
+            for (x in -2..2) for (z in 1..18) {
+                for (y in 60..63) world.getBlockAt(x, y, z).type = Material.DIRT
+                world.getBlockAt(x, 64, z).type = if (x in -1..1) Material.COARSE_DIRT else Material.GRASS_BLOCK
+                if (x !in -1..1) continue
+                val top = CivPosition(x, prior[z].y - 1, z)
+                for (y in 65 until top.y) world.getBlockAt(x, y, z).type = Material.COBBLESTONE
+                world.getBlockAt(x, top.y, z).setBlockData(Bukkit.createBlockData(
+                    CivsSettlementLayout.pathPavement(top, levels, city.style,
+                        downhill = CivsSettlementLayout.routeDownhill(top, prior))), false)
+            }
+            fun access() = CivAutonomousAccess.from(city, listOf(plan))
+            fun targets() = CivsRoadMaintenance.prepare(city, access()).targets.filter {
+                it.source.id == plan.building.id && it.floor.z in 4..14 && it.floor.x in -1..1 }
+            fun capture(target: CivRoadUpkeep) = native.captureRoadUpkeep(city, city.workers.single(), target)
+            val proposal = targets().single { it.routeOverride != null }
+            val proof = requireNotNull(proposal.routeOverride?.restored).single()
+            proof.priorWalk shouldBe raw.walk
+            val tampered = proof.copy(priorWalk = raw.walk.mapIndexed { i, p -> if (i == 6) p.copy(y = p.y - 1) else p })
+            val forged = requireNotNull(proposal.routeOverride).copy(restored = listOf(tampered))
+            shouldThrowAny { proposal.copy(routeOverride = forged).validated(city) }
+            val first = requireNotNull(capture(proposal))
+            for (y in 65..67) {
+                val test = world.getBlockAt(-1, y, 10)
+                val original = test.blockData
+                for (block in listOf(Material.BRICKS, Material.WATER, Material.OAK_PLANKS, Material.AIR)) {
+                    test.type = block
+                    capture(proposal) shouldBe null
+                    shouldThrowAny { native.validateRoadUpkeep(city, first) }
+                }
+                test.setBlockData(original, false)
+            }
+            val gson = Gson()
+            val paid = linkedSetOf<CivPosition>()
+            while (paid.size <= 15) {
+                val captured = targets().firstNotNullOfOrNull(::capture) ?: break
+                val work = captured.copy(inputs = CivsRoadMaintenance.inputs(city, captured))
+                val target = requireNotNull(work.upkeep)
+                CivsRoadGrounds.current(city, access(), target) shouldBe true
+                paid.add(target.floor) shouldBe true
+                val at = paid.size * 3_000L
+                val after = CivsRoadMaintenance.complete(city, work, at)
+                val tx = CivInventoryTransaction(UUID(394, at), city.id, city.revision, after, emptyList(),
+                    worldChanges = work.changes, upkeep = CivRoadUpkeepReceipt(city.workers.single(), city.stock, work, at)).validated()
+                val saved = gson.fromJson(gson.toJson(tx), CivInventoryTransaction::class.java).validated()
+                val replay = requireNotNull(saved.upkeep)
+                replay.before(saved.after) shouldBe city
+                for (change in saved.worldChanges.orEmpty().asReversed()) {
+                    val p = change.position
+                    world.getBlockAt(p.x, p.y, p.z).setBlockData(Bukkit.createBlockData(change.after), false)
+                    native.validateRoadUpkeep(city, replay.work)
+                }
+                city = saved.after
+            }
+            paid shouldBe (9..13).flatMap { z -> (-1..1).map { x -> CivPosition(x, 65, z) } }.toSet()
+            CivsEquipment.usableCount(city.workers.single(), "COBBLESTONE") shouldBe 49
+            val route = access().routes.getValue(plan.building.id)
+            for (x in -1..1) {
+                val lane = route.slice(3..15).map { it.copy(x = x) }
+                lane.map { it.y } shouldBe listOf(65) + List(11) { 66 } + 65
+                (roadHalfStepWalk(world, lane) != null) shouldBe true
+                (roadHalfStepWalk(world, lane.asReversed()) != null) shouldBe true
+            }
+            targets().none { it.routeOverride != null } shouldBe true
+            targets().firstNotNullOfOrNull(::capture) shouldBe null
+        }
+    }
+
     test("a flat old road needs six full rows of signed earthwork, not a hollow shoulder or a pond") {
         val (city, saved) = groundStreet(-1)
         val terrain = requireNotNull(saved.terrain)
@@ -326,12 +435,12 @@ class CivsRoadGroundTest : FunSpec({
                 city = saved.after
             }
             jobs shouldBe 30
-            cost shouldBe if (height < 0) 30L else 60L
+            cost shouldBe if (height < 0) 30L else 48L
             CivsEquipment.usableCount(city.workers.single(), "COBBLESTONE").toLong() shouldBe 64L - cost
             val route = access().routes.getValue(plan.building.id)
             route.slice(5..14).map { it.y - 1 } shouldBe if (height < 0)
                 listOf(64, 63, 63, 63, 63, 63, 63, 63, 63, 64)
-            else listOf(64, 65, 66, 67, 67, 67, 67, 66, 65, 64)
+            else listOf(64, 65, 66, 66, 66, 66, 66, 66, 65, 64)
             for (x in -1..1) {
                 val lane = route.slice(4..15).map { it.copy(x = x) }
                 (roadHalfStepWalk(world, lane) != null) shouldBe true

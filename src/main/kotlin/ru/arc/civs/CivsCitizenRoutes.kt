@@ -81,8 +81,9 @@ internal class CivsCitizenRoutes(
         return CitizenNavigationDebugIdentity(actor.cityId, actor.workerId, actor.instanceId, actor.worldId, actor.plan.token, goal)
     }
 
-    fun paidGuardApproach(city: Settlement, towerId: UUID): List<CivPosition> =
-        workFrame(city.id)?.takeIf { it.territory.matches(city) }?.roads?.guardApproach(towerId).orEmpty()
+    fun paidGuardApproach(city: Settlement, towerId: UUID): List<CivPosition>? =
+        workFrame(city.id)?.takeIf { it.territory.matches(city) && it.city.roadRouteOverrides == city.roadRouteOverrides }
+            ?.roads?.guardApproach(towerId)
 
     /** Ordinary preparation failures retry quietly; food recovery checks its own physical intent and deadline. */
     fun retryPreparation(actor: CitizenActor, route: CitizenRoute, now: Long): Boolean {
@@ -342,8 +343,10 @@ internal class CivsCitizenRoutes(
                 it.entranceBuilding = gate?.gate ?: shelterEntrance?.first?.id
                 it.deferredGate = gateOption?.takeIf { option -> option.feet == null }?.approach
                 it.triedEntrances = attempted
-                // A directed exit keeps the one-way plot permission even after the local walk ends.
-                if (leaving != null || specialTraversal && trip == null) it.traversalTerritory = territory
+                // Keep the directed exit permission and stop a patrol before it steps onto a superseded layout.
+                if (leaving != null || specialTraversal && trip == null ||
+                    idleAnchor != null && idleAnchor == actor.patrolTarget)
+                    it.traversalTerritory = territory
             }
         workRuntime.bindMineAccess(actor, city, requireNotNull(actor.route))
         actor.route?.progressTick = runtime.navigationTick

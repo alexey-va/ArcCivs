@@ -117,14 +117,16 @@ internal class CivsCitizenCombat(
             .distinct().sortedWith(compareBy<CivPosition> { it.x }.thenBy { it.z }).let { points ->
                 if (points.size <= 4) points else listOf(0, points.size / 3, points.size * 2 / 3, points.lastIndex).map(points::get)
             }
-        val towerPatrol = posts.isEmpty()
-        val approach = if (towerPatrol && actor.cycle.phase == CitizenPhase.WORKING)
-            routes.paidGuardApproach(city, home.id) else emptyList()
-        if (towerPatrol && actor.patrolTarget?.let { it !in approach } == true) {
-            if (actor.route?.idleAnchor == actor.patrolTarget) routes.cancelRoute(actor)
+        val working = actor.cycle.phase == CitizenPhase.WORKING
+        val paidPatrol = posts.isEmpty() && working
+        val points = if (paidPatrol) routes.paidGuardApproach(city, home.id) else posts
+        if (!working) actor.patrolWatch = null
+        if (actor.patrolTarget?.let { it !in points.orEmpty() } == true) {
+            if (actor.route?.idleAnchor == actor.patrolTarget || actor.pendingChunkTarget == actor.patrolTarget)
+                routes.cancelRoute(actor)
             actor.patrolTarget = null
         }
-        if (towerPatrol && approach.isEmpty()) return false
+        if (points.isNullOrEmpty()) return awaitRoadsOrReturn(actor, now, awaitingRoads = points == null)
         val target = actor.patrolTarget
         if (target != null) {
             if (citizenArrived(actor.npc.location, target.location(world))) {
@@ -137,17 +139,35 @@ internal class CivsCitizenCombat(
                 routes.cancelRoute(actor); actor.patrolTarget = null; actor.patrolAfter = now + 5_000; actor.patrolIndex++
             }
         } else if (now >= actor.patrolAfter && runtime.wanderBudget > 0) {
-            val available = if (towerPatrol) guardApproachPosts(approach, home.entrance, radius) else posts
-            if (available.isEmpty()) return false
+            val available = if (paidPatrol) guardApproachPosts(points, home.entrance, radius) else points
+            if (available.isEmpty()) return awaitRoadsOrReturn(actor, now, awaitingRoads = false)
             runtime.wanderBudget--
             val next = available[Math.floorMod(actor.patrolIndex + worker.id.hashCode(), available.size)]
             val destination = next.location(world)
             if (!citizenArrived(actor.npc.location, destination) && citizenStandable(world, next) &&
-                citizenControlClear(city, next) && collisions.idleDestinationFree(actor, destination) &&
-                routes.startRoute(actor, world, next, now, idleAnchor = next)) actor.patrolTarget = next
-            else { actor.patrolAfter = now + 5_000; actor.patrolIndex++ }
+                citizenControlClear(city, next) && collisions.idleDestinationFree(actor, destination)) {
+                actor.patrolTarget = next
+                if (!routes.startRoute(actor, world, next, now, idleAnchor = next)) actor.patrolTarget = null
+                else if (working) actor.patrolWatch = CitizenPatrolWatch(
+                    if (paidPatrol) home.id else null, city, actor.patrolWatch?.waitUntil ?: 0L)
+            }
+            if (actor.patrolTarget == null) { actor.patrolAfter = now + 5_000; actor.patrolIndex++ }
         }
         runtime.statuses[worker.id] = if (actor.patrolTarget == null) "guarding" else "patrolling"
+        return true
+    }
+
+    // Wait through a brief gap in road publication only after a working patrol. A confirmed
+    // withdrawal or an expired wait sends the guard back on the ordinary work route.
+    private fun awaitRoadsOrReturn(actor: CitizenActor, now: Long, awaitingRoads: Boolean): Boolean {
+        val watch = actor.patrolWatch ?: return false
+        if (awaitingRoads && watch.waitUntil == 0L) watch.waitUntil = now + 5_000
+        if (awaitingRoads && now < watch.waitUntil) runtime.statuses[actor.workerId] = "guarding"
+        else {
+            actor.patrolWatch = null
+            actor.cycle = actor.plan.cycle().also { it.start() }
+            runtime.statuses[actor.workerId] = actor.cycle.status()
+        }
         return true
     }
 

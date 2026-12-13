@@ -8,6 +8,13 @@ import org.bukkit.inventory.ItemStack
 import ru.arc.paper.npc.PacketPlayerNpc
 import java.util.UUID
 
+/** Working guards may change posts without returning to their tower. Only a paid leg follows its grade. */
+internal class CitizenPatrolWatch(paidTower: UUID?, city: Settlement, var waitUntil: Long) {
+    private val key = paidTower?.toString()
+    private val grade = key?.let { city.roadRouteOverrides?.get(it) }
+    fun current(city: Settlement): Boolean = key == null || grade == city.roadRouteOverrides?.get(key)
+}
+
 internal data class CitizenOutputFullPause(val buildingId: UUID, val retryAt: Long, var firstRejection: Boolean = true)
 internal data class CitizenBodyContact(val token: CitizenToken, val at: CitizenPoint, var walked: Double = 0.0)
 internal data class CitizenFoodRouteFailure(val token: CitizenToken, val source: CivResidentFoodSource,
@@ -171,6 +178,7 @@ internal class CitizenActor(val cityId: UUID, val workerId: UUID, val worldId: U
     var patrolTarget: CivPosition? = null
     var patrolIndex = 0
     var patrolAfter = 0L
+    var patrolWatch: CitizenPatrolWatch? = null
     var combatUntil = 0L
     var combatDestination: CivPosition? = null
     var combatStatus: String? = null
