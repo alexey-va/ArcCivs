@@ -13,6 +13,82 @@ import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.util.concurrent.Executor
 
 class CivsResidentJourneyNavigationTest : FunSpec({
+    for (alternative in listOf("rejoined", "ahead", "crossing", "reverse", "action", "traversal", "wall"))
+        test("a late route can keep a straight street only up to a shared directed edge ($alternative)") {
+            residentRuntime { h ->
+                var at = Location(h.world, .5, 64.0, .5, -90f, 0f)
+                fun step(x: Int, z: Int, action: CitizenRouteAction = CitizenRouteAction.WALK) =
+                    CitizenPlannedStep(CitizenPoint(x + .5, 64.0, z + .5), action)
+                val offered = (1..8).map { step(it, 0) }
+                val branch = listOf(step(1, 1), step(2, 1), step(3, 0), step(4, 0), step(5, 0), step(6, 0))
+                val final = when (alternative) {
+                    "ahead" -> listOf(step(1, 1), step(2, 1), step(3, 1)) + branch.drop(3)
+                    "crossing" -> listOf(step(1, 1), step(2, 1), step(3, 1), step(4, 0), step(5, -1), step(6, 0))
+                    "reverse" -> listOf(step(1, 1), step(2, 1), step(3, 1), step(4, 0), step(3, 0), step(4, -1), step(5, -1), step(6, 0))
+                    "action" -> branch.toMutableList().apply { set(3, step(4, 0, CitizenRouteAction.STEP)) }
+                    "traversal" -> branch.toMutableList().apply { set(1, step(2, 1, CitizenRouteAction.CRAWL)) }
+                    else -> branch
+                }
+                val route = CitizenPacketRoute(h.world, at, Location(h.world, 6.5, 64.0, .5),
+                    { true }, { _, _ -> true }, { CivsPaths.ORDINARY_COST })
+                var cached: List<CitizenPlannedStep>? = null
+                route.attachReuseObserver({ path, _ -> cached = path }, {})
+                route.recordSearch(CitizenSearchResult(emptyList(), 10, earlyWalk = CitizenEarlyWalk(at.point(), offered)))
+                fun walk() {
+                    val before = at
+                    route.move(before, .8) { true }?.let { next ->
+                        (next.x >= before.x && next.distance(before) <= .172001) shouldBe true
+                        route.observeAcceptedMove(before.point(), next.point())
+                        at = next
+                    }
+                }
+                repeat(18) { walk() }
+                (at.x > 3.5 && at.x < 4.5) shouldBe true
+                val progress = route.forwardProgress
+                route.acceptSearch(CitizenSearchResult(emptyList(), 45, path = final))
+                route.forwardProgress shouldBe progress
+                val joined = alternative in listOf("rejoined", "ahead", "wall")
+                if (joined) {
+                    route.failure shouldBe null
+                    route.destination?.point() shouldBe step(4, 0).point
+                    route.remainingNodes shouldBe 3
+                    if (alternative == "wall") h.world.getBlockAt(5, 64, 0).type = Material.STONE
+                    repeat(38) { walk() }
+                    if (alternative == "wall") {
+                        route.failure shouldBe "movement-blocked"
+                        (at.x < 5) shouldBe true
+                    } else {
+                        route.finished shouldBe true
+                        at.point() shouldBe final.last().point
+                        (kotlin.math.abs(route.forwardProgress - 6.0) < .000001) shouldBe true
+                    }
+                } else route.failure shouldBe "path-changed"
+                cached shouldBe if (joined && alternative != "wall") offered.take(6) else null
+            }
+        }
+
+    for (next in listOf(1, 4)) for (lookahead in listOf(8, 9))
+        test("street join at step $lookahead with live destination $next") {
+            residentRuntime { h ->
+                val join = next + lookahead - 1
+                var at = Location(h.world, .5, 64.0, .5, -90f, 0f)
+                fun walk(x: Int, z: Int) = CitizenPlannedStep(CitizenPoint(x + .5, 64.0, z + .5), CitizenRouteAction.WALK)
+                val early = (1..15).map { walk(it, 0) }
+                val branch = (1..join - 2).map { walk(it, 1) } + (join - 1..13).map { walk(it, 0) }
+                val route = CitizenPacketRoute(h.world, at, Location(h.world, 13.5, 64.0, .5),
+                    { true }, { _, _ -> true }, { CivsPaths.ORDINARY_COST })
+                route.recordSearch(CitizenSearchResult(emptyList(), 16, earlyWalk = CitizenEarlyWalk(at.point(), early)))
+                repeat(if (next == 1) 3 else 18) { route.move(at, .8) { true }?.let { at = it } }
+                route.destination?.point() shouldBe walk(next, 0).point
+                route.acceptSearch(CitizenSearchResult(emptyList(), 45, path = branch))
+                if (lookahead == 8) {
+                    route.failure shouldBe null
+                    route.destination?.point() shouldBe walk(next, 0).point
+                    route.remainingNodes shouldBe 14 - next
+                } else route.failure shouldBe "path-changed"
+            }
+        }
+
     test("the early approach to a distant gate climbs its slab and follows the turn past a blind alley") {
         residentRuntime(server = CivsWorksiteServerFixture()) { h ->
             val gate = CivPosition(24, 64, 0)

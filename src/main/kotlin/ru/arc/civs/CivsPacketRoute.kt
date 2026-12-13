@@ -15,6 +15,7 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 private const val MAX_WALK_YAW_ERROR = 65f
+private const val STREET_JOIN_LOOKAHEAD = 8
 private fun horizontalYaw(dx: Double, dz: Double): Float = Math.toDegrees(atan2(-dx, dz)).toFloat()
 
 /** Live validation belongs to the navigation owner. The worker receives only the container coordinates. */
@@ -593,6 +594,33 @@ internal class CitizenPacketRoute(
         }
     }
 
+    /** The worker found a cheaper route behind us. Retain at most eight unchanged steps on the
+     * current straight until both branches follow the same directed edge. No shortcut or jump. */
+    private fun retainWalkedStreet(walked: List<CitizenPlannedStep>, steps: MutableList<CitizenPlannedStep>): Int? {
+        val head = path.peekFirst() ?: return null
+        val first = walked.size - path.size
+        if (first < 0) return null
+        val pending = path.iterator()
+        for (index in first until minOf(walked.size, first + STREET_JOIN_LOOKAHEAD)) {
+            val edge = pending.next()
+            if (!edge.corner || edge.action != CitizenRouteAction.WALK || edge.start.y != edge.point.y ||
+                edge.start != (walked.getOrNull(index - 1)?.point ?: origin) ||
+                edge.point != walked[index].point || edge.action != walked[index].action ||
+                edge.point.x - edge.start.x != head.point.x - head.start.x ||
+                edge.point.z - edge.start.z != head.point.z - head.start.z) return null
+            for (i in 1 until minOf(steps.size, CivsPaths.MAX_TRIP_CELLS)) {
+                if (steps[i - 1].action != CitizenRouteAction.WALK) break
+                if (steps[i - 1].point == edge.start && steps[i] == walked[index]) {
+                    // The live queue still owns every step up to the join, including the current high-water mark.
+                    steps.subList(0, i).clear()
+                    steps.addAll(0, walked.subList(0, index))
+                    return index + 1
+                }
+            }
+        }
+        return null
+    }
+
     internal fun acceptSearch(result: CitizenSearchResult) {
         if (!searching) return
         roadRouting = result.roadRouting
@@ -609,18 +637,16 @@ internal class CitizenPacketRoute(
         var common = 0
         if (walked != null) {
             while (common < walked.size && common < steps.size && walked[common] == steps[common]) common++
+            if (common < walked.size && walked.size - common >= path.size)
+                common = retainWalkedStreet(walked, steps) ?: return fail("path-changed")
             val discard = walked.size - common
             if (discard > 0) {
                 // Only replace untouched trailing graph steps. Keep the actual in-flight waypoint and its stair profile.
-                val retained = path.size - discard
                 val tail = path.descendingIterator()
-                if (retained <= 0 || (walked.lastIndex downTo common).any { index ->
-                        val queued = tail.next()
-                        !queued.corner || queued.action != walked[index].action || queued.point != walked[index].point ||
-                            queued.start != (walked.getOrNull(index - 1)?.point ?: origin)
-                    }) {
-                    fail("path-changed")
-                    return
+                for (index in walked.lastIndex downTo common) {
+                    val queued = tail.next()
+                    if (!queued.corner || queued.action != walked[index].action || queued.point != walked[index].point ||
+                        queued.start != (walked.getOrNull(index - 1)?.point ?: origin)) return fail("path-changed")
                 }
                 repeat(discard) { path.removeLast() }
             }

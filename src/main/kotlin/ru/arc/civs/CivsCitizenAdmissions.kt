@@ -175,7 +175,7 @@ internal class CivsCitizenAdmissions(
                 citizenChunkReady(world, entrance.x shr 4, entrance.z shr 4))) {
             // A background ticket must not turn a viewer's priority slot into an unseen resident.
             val visible = watchedHomeOnly != null || storage != null && citizenHasViewer(city.worldId, storage.point(), viewers, viewerRange)
-            citizenSpawnCandidates(entrance, ordinal).takeWhile { it.y == entrance.y }.filter { point ->
+            citizenSpawnColumns(entrance, ordinal).filter { point ->
                 point != entrance && (!visible || citizenHasViewer(city.worldId, point.point(), viewers, viewerRange)) &&
                     citizenRouteCellAllowed(city, emptySet(), point.x, point.z)
             }.toSet()
@@ -192,8 +192,7 @@ internal class CivsCitizenAdmissions(
         val candidates = sequence {
             yieldAll(homeCells)
             if (storage == null) return@sequence
-            val nearby = citizenSpawnCandidates(storage, ordinal)
-            val originalFloor = nearby.takeWhile { it.y == storage.y }.toList()
+            val originalFloor = citizenSpawnColumns(storage, ordinal)
             var heightReads = 0
             fun surface(column: CivPosition): CivPosition? {
                 if (heightReads == originalFloor.size || !city.contains(column.x, column.z) ||
@@ -225,14 +224,23 @@ internal class CivsCitizenAdmissions(
                     campExits?.add(exit)
                     yield(start)
                 }
+                // Sleepers can cover the entire first row. Reuse the surveyed second row before
+                // scanning the depot. Each point still needs a distinct, walkable neighbour.
+                // Snapshot the size, since testing a candidate can append another foothold.
+                if (campExits != null) for (index in campExits.indices) yield(campExits[index])
             }
-            yieldAll(originalFloor)
+            // A private column is unavailable at every height. Skip it before spending the
+            // shared check budget so a crowded camp can still reach a covered lower exit.
+            val columns = if (camp == null) originalFloor else originalFloor.filter {
+                citizenRouteCellAllowed(city, emptySet(), it.x, it.z)
+            }
+            yieldAll(columns)
             // A buried depot can be more than four blocks below its actual outdoor footing.
-            for (column in originalFloor) {
+            for (column in columns) {
                 val point = surface(column) ?: continue
                 if (point != column && citizenIdleTerrain(world, point)) yield(point)
             }
-            yieldAll(nearby.drop(originalFloor.size))
+            yieldAll(citizenSpawnOtherFloors(columns))
         }.distinct().take(CITIZEN_SPAWN_CANDIDATE_LIMIT)
         for (point in candidates) {
             inspected++
@@ -310,18 +318,30 @@ internal fun citizenCanShareSlot(active: Int, population: Int, receivingActive: 
     (active - 1L) * receivingPopulation > receivingActive.toLong() * population || receivingActive == 0 && rotationDue
 
 internal const val CITIZEN_SPAWN_CANDIDATE_LIMIT = 13 * 9
+private val spawnOffsets = listOf(0 to 0, 1 to 0, -1 to 0, 0 to 1, 0 to -1, 1 to 1, -1 to 1,
+    1 to -1, -1 to -1, 2 to 0, -2 to 0, 0 to 2, 0 to -2)
 
 /** Preserve the nearest floor first, then inspect only four blocks above and below it. */
 internal fun citizenSpawnCandidates(origin: CivPosition, ordinal: Int): Sequence<CivPosition> = sequence {
-    val offsets = listOf(0 to 0, 1 to 0, -1 to 0, 0 to 1, 0 to -1, 1 to 1, -1 to 1,
-        1 to -1, -1 to -1, 2 to 0, -2 to 0, 0 to 2, 0 to -2)
-    for (dy in listOf(0, 1, -1, 2, -2, 3, -3, 4, -4)) for (index in offsets.indices) {
-        val (dx, dz) = offsets[Math.floorMod(index + ordinal, offsets.size)]
+    val columns = citizenSpawnColumns(origin, ordinal)
+    yieldAll(columns)
+    yieldAll(citizenSpawnOtherFloors(columns))
+}
+
+private fun citizenSpawnColumns(origin: CivPosition, ordinal: Int) = buildList {
+    for (index in spawnOffsets.indices) {
+        val (dx, dz) = spawnOffsets[Math.floorMod(index + ordinal, spawnOffsets.size)]
         val x = origin.x.toLong() + dx
-        val y = origin.y.toLong() + dy
         val z = origin.z.toLong() + dz
-        if (x in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() && y in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() &&
-            z in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) yield(CivPosition(x.toInt(), y.toInt(), z.toInt()))
+        if (x in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() && z in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong())
+            add(CivPosition(x.toInt(), origin.y, z.toInt()))
+    }
+}
+
+private fun citizenSpawnOtherFloors(columns: List<CivPosition>) = sequence {
+    for (dy in intArrayOf(1, -1, 2, -2, 3, -3, 4, -4)) for (column in columns) {
+        val y = column.y.toLong() + dy
+        if (y in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) yield(column.copy(y = y.toInt()))
     }
 }
 

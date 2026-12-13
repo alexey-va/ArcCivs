@@ -75,7 +75,46 @@ class CivsFoundingCampAdmissionTest : FunSpec({
             world.heightReads = 0
             val full = CivsCitizenAdmissions({ _, _, _, _ -> true }, { _, _ -> true }).pioneer(city, world)
             full.point shouldBe null
-            full.inspected shouldBe CITIZEN_SPAWN_CANDIDATE_LIMIT
+            (full.inspected in 1..CITIZEN_SPAWN_CANDIDATE_LIMIT) shouldBe true
+            (world.heightReads <= 13) shouldBe true
+        }
+    }
+
+    test("sleepers across the first row leave the second row of the snowy camp available") {
+        foundingCamp(67, 66) { world, city, _ ->
+            val door = city.buildings.single().entrance
+            // The sleeping bodies at the Auto5 entrance cover all three approach lanes and one side of the door.
+            val sleepers = CivsCitizenAdmissions({ _, _, _, _ -> true }, { _, body ->
+                (-1..1).any { dx -> body.contains(door.x + dx + .5, 67.0, door.z + 1.5) } ||
+                    body.contains(door.x + 1.5, 67.0, door.z + .5)
+            })
+            val residents = city.copy(workers = List(5) { city.workers.single().copy(id = UUID.randomUUID()) })
+            val spawn = sleepers.pioneer(residents, world, 4)
+            spawn.point shouldBe door.copy(z = door.z + 2)
+            spawn.inspected shouldBe 4
+            spawn.rejections["occupied"] shouldBe 3
+            world.heightReads shouldBe 6
+            val second = requireNotNull(spawn.point)
+            citizenPacketStepClear(world, second.point(), second.copy(x = door.x - 1).point(), false) shouldBe true
+        }
+    }
+
+    test("two occupied rows do not crowd out a covered lower exit in the depot scan") {
+        foundingCamp(67, 66) { world, city, _ ->
+            val door = city.buildings.single().entrance
+            val near = door.copy(x = door.x + 1, y = door.y - 4)
+            val far = near.copy(z = near.z + 1)
+            for (p in listOf(near, far)) {
+                world.getBlockAt(p.x, p.y - 1, p.z).type = Material.STONE
+                for (y in p.y..p.y + 2) world.getBlockAt(p.x, y, p.z).type = Material.AIR
+            }
+            val residents = city.copy(workers = List(4) { city.workers.single().copy(id = UUID.randomUUID()) })
+            val camp = CivsCitizenAdmissions({ _, _, _, _ -> true }, { _, body ->
+                listOf(near, far).none { body.minY == it.y.toDouble() && body.contains(it.x + .5, body.minY, it.z + .5) }
+            })
+            val spawn = camp.pioneer(residents, world, 3)
+            spawn.point shouldBe far
+            (spawn.inspected <= CITIZEN_SPAWN_CANDIDATE_LIMIT) shouldBe true
             (world.heightReads <= 13) shouldBe true
         }
     }
@@ -85,12 +124,15 @@ class CivsFoundingCampAdmissionTest : FunSpec({
             val hall = city.buildings.single()
             val control = requireNotNull(hall.control)
             world.getBlockAt(hall.entrance.x, 68, hall.entrance.z).type = Material.DIRT
+            // End the plot at the barrel. The leaf column must be public to exercise footing checks.
+            val edgeHall = hall.copy(bounds = hall.bounds.copy(max = hall.bounds.max.copy(x = control.x)))
             world.getBlockAt(control.x + 1, 68, control.z).type = Material.OAK_LEAVES
             world.isChunkLoaded(0, 1) shouldBe false
-            val search = admission.pioneer(city, world)
+            val atEdge = city.copy(buildings = listOf(edgeHall))
+            val search = admission.pioneer(atEdge, world)
             search.point?.y shouldBe 67
             val spawn = requireNotNull(search.point)
-            citizenRouteCellAllowed(city, emptySet(), spawn.x, spawn.z) shouldBe true
+            citizenRouteCellAllowed(atEdge, emptySet(), spawn.x, spawn.z) shouldBe true
             spawn.z shouldBe hall.entrance.z
             search.rejections["unsafe-footing"] shouldBe 1
             (world.heightReads <= 13) shouldBe true

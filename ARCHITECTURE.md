@@ -457,8 +457,14 @@ credit. The movement controller checks each crossing against the actual blocks.
 On a long public trip the resident can start walking while A* is still looking
 for the destination. As the same search checks more ground along that branch,
 the movement controller can append steps without interrupting the current one.
-These steps grant no arrival or work credit. If the completed route diverges
-from the part already walked, the next search starts at the resident's actual feet.
+These steps grant no arrival or work credit. A cheaper branch found behind the
+resident can rejoin the current straight street. The owner checks at most eight
+queued steps against the first 256 final steps for an identical directed walking
+edge. It preserves the live waypoints through that edge and replaces only the
+unused tail. Every remaining step keeps the usual live validation. A successful
+trip can teach the route actually walked. A crossing at just one point, a
+reversed edge or a different traversal cannot splice the paths. If no safe
+join exists, the next search starts at the resident's actual feet.
 A per-job heuristic weight preserves ordinary cost ordering for trips up to
 32 blocks, then rises linearly to two at 64 blocks. This retains local road
 preferences and follows MineColonies' bounded search approach for longer trips;
@@ -780,6 +786,8 @@ present start walks at their current feet.
 While the founding hall is still a SITE, a free adult without an active home
 can arrive on the ground just outside it, including after a restart. The
 three entrance lanes share the usual limit of 13 loaded heightmap reads.
+When sleeping residents fill the first row, the surveyed second row is also
+eligible under the same visibility, clearance, occupancy and exit checks.
 The starting position and at least one reachable step must both be public.
 A viewer who can see the camp keeps a visible admission. This keeps arrivals
 off isolated doorway ledges and tree crowns while the first street is unfinished.
