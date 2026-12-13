@@ -200,14 +200,17 @@ internal class CivsCitizenMotion(
                 }
                 continue
             }
-            routes.observeArrivalWait(actor, route)
+            val waitMillis = routes.observeArrivalWaitMillis(actor, route)
             if (route.trip?.validFor(city) == false ||
                 route.traversalTerritory != null && route.motion.nextTraversal != null && route.traversalTerritory?.matches(city) == false) {
                 // Replan from the observed position after a building change; this is not a stuck-route recovery.
                 routes.cancelForContinuation(actor, city, route)
                 continue
             }
-            val waitingForSteps = route.motion.searching && route.motion.remainingNodes == 0
+            // Off screen, give the final branch a short head start over a provisional turn.
+            // A spectator can arrive mid-search. Slow trips must keep walking before recovery.
+            val waitingForSteps = route.motion.searching && (route.motion.remainingNodes == 0 ||
+                route.motion.forwardProgress == 0.0 && waitMillis in 0L until 2_000L && !citizenHasViewer(actor, viewers))
             route.observeStepWait(now, waitingForSteps)
             if (waitingForSteps) {
                 if (routes.recoverNavigation(actor, route.target, now, timedOnly = true)) continue

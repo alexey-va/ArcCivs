@@ -8,6 +8,100 @@ import org.bukkit.Material
 import java.util.UUID
 
 class CivsCitizenStrollTest : FunSpec({
+    test("three simultaneous street inspections spread across available stops even with identical first choices") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            val ids = listOf(h.workerId, UUID(0, 45), UUID(0, 48))
+            val hall = h.city.buildings.single()
+            val hut = hall.strollPlace(91, BuildingType.BUILDER_HUT, -28, 10)
+            val forester = hall.strollPlace(92, BuildingType.FORESTER, 56, 10)
+            h.city = h.city.copy(autonomy = CivAutonomy(), buildings = listOf(hall, hut, forester),
+                workers = h.city.workers + ids.drop(1).map { CivWorker(it, "Neighbour", null) })
+            for (cx in -2..3) h.world.loadChunk(cx, 0)
+            val west = (0 downTo -28).map { CivPosition(it, 64, 10) }
+            val east = (0..56).map { CivPosition(it, 64, 10) }
+            for (p in west + east) h.world.getBlockAt(p.x, 63, p.z).type = Material.DIRT_PATH
+            val roads = CivsPaths.RetainedRoads.from(h.city, CivAutonomousAccess(
+                routes = mapOf(hut.id to west, forester.id to east)))
+            roads.strolls.size shouldBe 3
+            val frame = CivSettlementWorkFrame(h.city, CivResidentReadFrame(), CivSettlementSupplyRead.EMPTY, roads,
+                CivRouteTerritory(h.city))
+            h.owner.settlementFrames = { frame }
+            h.owner.reportMissingSurface = { _, _ -> error("intact road") }
+            h.owner.pulse(1_000)
+            val actors = ids.map(h::actor)
+            actors.forEachIndexed { index, actor ->
+                actor.npc.teleport(Location(h.world, .5 + index, 63.9375, 10.5, 90f, 0f))
+            }
+            h.holdNavigation = true
+            h.navigationNow = 2_000
+            val before = h.world.chunkSnapshotCaptures
+            val goals = mutableMapOf<UUID, CitizenPoint>()
+            for (tick in 0..135) {
+                if (tick % 10 == 0) h.owner.pulse(requireNotNull(h.navigationNow))
+                h.navigate()
+                for (actor in actors) actor.route?.wanderWalk?.destination?.let {
+                    goals.putIfAbsent(actor.workerId, it.landmark)
+                }
+                if (goals.size == actors.size) break
+            }
+            withClue("goals=$goals") {
+                goals.size shouldBe 3
+                goals.values.toSet() shouldBe roads.strolls.map { it.landmark }.toSet()
+            }
+            val visitors = mutableMapOf<CitizenPoint, MutableSet<UUID>>()
+            for (tick in 0..1_350) {
+                val now = requireNotNull(h.navigationNow)
+                if (tick % 10 == 0) h.owner.pulse(now)
+                h.navigate()
+                val taken = mutableSetOf<CitizenPoint>()
+                for (actor in actors) {
+                    val stop = actor.wander.restingAt(now)
+                    if (stop != null) visitors.getOrPut(stop) { mutableSetOf() }.add(actor.workerId)
+                    val target = actor.route?.wanderWalk?.destination?.landmark ?: stop ?: continue
+                    withClue("tick=$tick, target=$target") { taken.add(target) shouldBe true }
+                }
+                if (visitors.size == 3 && visitors.values.any { it.size > 1 }) break
+            }
+            withClue("visitors=$visitors") {
+                visitors.size shouldBe 3
+                visitors.values.any { it.size > 1 } shouldBe true
+            }
+            h.world.chunkSnapshotCaptures shouldBe before
+            h.pendingNavigationWorkers shouldBe 0
+        }
+    }
+
+    test("two houses sharing an entrance count as one occupied stop") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            val ids = listOf(h.workerId, UUID(0, 45))
+            val hall = h.city.buildings.single()
+            val north = hall.strollPlace(91, BuildingType.HOUSE, 26, 10).copy(rotation = 180, schematicId = "house1")
+            val south = north.copy(id = UUID(9, 92), rotation = 0,
+                bounds = CivBox(CivPosition(25, 63, 6), CivPosition(27, 68, 9)))
+            val west = hall.strollPlace(93, BuildingType.HOUSE, -24, 10).copy(rotation = 180, schematicId = "house1")
+            h.city = CivsRules.validate(h.city.copy(buildings = listOf(hall, north, south, west),
+                workers = h.city.workers + CivWorker(ids.last(), "Neighbour", null)))
+            for (cx in -2..2) h.world.loadChunk(cx, 0)
+            for (x in -24..26) h.world.getBlockAt(x, 63, 10).type = Material.DIRT_PATH
+            val frame = CivSettlementWorkFrame(h.city, CivResidentReadFrame(), CivSettlementSupplyRead.EMPTY,
+                CivsPaths.RetainedRoads.EMPTY, CivRouteTerritory(h.city))
+            h.owner.settlementFrames = { frame }
+            h.owner.pulse(1_000)
+            val actors = ids.map(h::actor)
+            actors.forEachIndexed { index, actor ->
+                actor.npc.teleport(Location(h.world, .5 + index, 63.9375, 10.5, -90f, 0f))
+            }
+            h.navigationNow = 2_000
+            for (tick in 0..135) {
+                if (tick % 10 == 0) h.owner.pulse(requireNotNull(h.navigationNow))
+                h.navigate()
+                if (actors.all { it.route?.wanderWalk?.destination != null }) break
+            }
+            actors.map { it.route?.wanderWalk?.destination?.landmark }.toSet() shouldBe
+                setOf(north.entrance.point(), west.entrance.point())
+        }
+    }
+
     test("a founding village has different street stops before any leisure building opens") {
         residentRuntime { h ->
             val hall = h.city.buildings.single().copy(phase = BuildingPhase.SITE)

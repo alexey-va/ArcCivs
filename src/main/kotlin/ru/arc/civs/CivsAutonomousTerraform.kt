@@ -169,6 +169,8 @@ internal object CivsAutonomousTerraform {
     private const val MAX_PLATFORM_SHOULDER_COLUMNS = 96
     private const val MAX_PLATFORM_SHOULDER_RISE = 2
     private const val PARALLEL_ROAD_COST = 40
+    // Crossing a proposed wall should cost more than a detour of one typical town radius.
+    private const val PERIMETER_CROSSING_COST = 640
     private const val ROAD_TURN_COST = 6
     private const val ROAD_LEVEL_CHANGE_COST = 40
     private const val ROAD_FLIGHT_START_COST = 48
@@ -327,6 +329,7 @@ internal object CivsAutonomousTerraform {
         reservedShoulders: Set<Long> = emptySet(),
         protectedRoadColumns: Set<Long> = emptySet(),
         paidGateFloors: List<CivPosition> = emptyList(),
+        proposedPerimeter: LongOpenHashSet? = null,
         inspectRoute: (CivRouteSearchStats) -> Unit = {}): CivTerraformDraft {
         val building = option.building
         if (!building.type.isInfrastructure && access.reservedFortificationPorts.any {
@@ -385,7 +388,7 @@ internal object CivsAutonomousTerraform {
                 }
             }
         }
-        val preparedRoute by lazy { RoutePreparation(surface, standing, preferredRoads, building, checkedRoads) }
+        val preparedRoute by lazy { RoutePreparation(surface, standing, preferredRoads, building, checkedRoads, proposedPerimeter) }
         // A short facing link may lack room to grade into the flat apron; the ordinary guarded search can approach from the side.
         val candidate = reservedRoute?.also { points ->
             if (points.isEmpty() || points.size > MAXIMUM_ROUTE_LENGTH || points.last() != building.entrance ||
@@ -863,7 +866,8 @@ internal object CivsAutonomousTerraform {
         val road = access.infrastructure.filter { it.type == BuildingType.ROAD }.flatMap { it.transit }
             .associateBy { civsTerrainKey(it.x, it.z) }
         val roadPreference by lazy { preferred + road.keys }
-        val roadPreparation by lazy { RoutePreparation(surface, standing, roadPreference, building, prepared.checkedRoads) }
+        val roadPreparation by lazy { RoutePreparation(surface, standing, roadPreference, building, prepared.checkedRoads,
+            prepared.proposedPerimeter) }
         for (distance in 2..6) {
             val join = road[civsTerrainKey(entry.x + dx * distance, entry.z + dz * distance)] ?: continue
             if (civsTerrainKey(join.x - dz, join.z - dx) !in road ||
@@ -901,7 +905,7 @@ internal object CivsAutonomousTerraform {
 
     /** One immutable input family; every source depot shares its maps and each destination's reverse field. */
     private class RoutePreparation(surface: CivTerrainSurface, standing: Map<Long, CivPosition>, preferredRoads: Set<Long>,
-        building: CivBuilding, val checkedRoads: LongOpenHashSet = LongOpenHashSet()) {
+        building: CivBuilding, val checkedRoads: LongOpenHashSet = LongOpenHashSet(), val proposedPerimeter: LongOpenHashSet? = null) {
         val columns = surface.copyColumns()
         val retained = Long2ObjectOpenHashMap<CivPosition>(standing)
         val preferred = LongOpenHashSet(preferredRoads)
@@ -1006,9 +1010,11 @@ internal object CivsAutonomousTerraform {
 
         // The gate axis guides new ground. Charging the same penalty on a real parallel street
         // cancels its reuse discount, so the search paves a second lane across every doorstep.
-        fun offStreetCost(x: Int, z: Int): Int =
-            if (streets.isEmpty() || onSharedRoad(civsTerrainKey(x, z)) ||
-                streets.any { if (it.alongX) z == it.center.z else x == it.center.x }) 0 else 4
+        fun offStreetCost(key: Long, x: Int, z: Int): Int = when {
+            prepared.proposedPerimeter?.contains(key) == true -> PERIMETER_CROSSING_COST
+            streets.isEmpty() || onSharedRoad(key) || streets.any { if (it.alongX) z == it.center.z else x == it.center.x } -> 0
+            else -> 4
+        }
 
         // A new road parallel to a nearby shared run can usually branch later. Keep this
         // a cost preference so an obstacle or unsuitable grade can still require the other lane.
@@ -1070,7 +1076,7 @@ internal object CivsAutonomousTerraform {
                 if (!distances.containsKey(key) || distances.get(key) != distance) continue
                 val x = (key shr 32).toInt(); val z = key.toInt()
                 val entering = (if (preferred.contains(key) && retained.containsKey(key)) 6
-                    else 10 + abs(requireNotNull(columns.get(key)).groundY - floors.get(key)) * 2) + offStreetCost(x, z)
+                    else 10 + abs(requireNotNull(columns.get(key)).groundY - floors.get(key)) * 2) + offStreetCost(key, x, z)
                 for ((dx, dz) in DIRECTIONS) {
                     val previous = civsTerrainKey(x + dx, z + dz)
                     val cost = distance + entering
@@ -1176,7 +1182,7 @@ internal object CivsAutonomousTerraform {
                     offSharedTrunk && !shared -> parallelRoadCost(n, candidate, dx, dz)
                     else -> 0
                 }
-                val offStreet = offStreetCost(candidate.x, candidate.z)
+                val offStreet = offStreetCost(column, candidate.x, candidate.z)
                 val turning = n.direction >= 0 && n.direction != direction
                 // Between terraces let the contour and stair landings determine the bends.
                 val bend = if (preferSharedTrunk && start.y == target.y && turning && !shared) ROAD_TURN_COST else 0

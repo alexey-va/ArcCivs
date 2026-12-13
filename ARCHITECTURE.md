@@ -501,6 +501,11 @@ references only in future captures. A standing node can reuse its first
 edge value after each direction has run its own permission check. Connected
 lookahead keeps its original order, including for a single frontier node.
 That order affects both early walking and which tied branches fit the budget.
+During the first two seconds of an unseen trip the resident can wait for
+the final branch instead of stepping onto a provisional one. A ready path
+starts immediately. A viewer entering packet range or a slower search
+allows the early walk to begin. Leaving the area never stops a walk in
+progress. The same monotonic arrival timer still guards genuine stalls.
 
 For level steps the worker can finish after a clear sweep covering every
 sample column. The live mover can do the same for a bounded native check
@@ -798,10 +803,19 @@ Before two public destinations open, the same distance tables can point to
 spaced stops along completed approaches to the builder's hut, forester,
 quarry and farm. These stops must be on the retained grade, away from both
 ends and outside building plots. An eligible public destination takes priority.
+At departure the resident skips stops that a neighbour is walking to or
+visiting. A mask over the shared list marks every entry with the same
+landmark, using the town's existing actors without reading blocks.
+When all stops are taken the resident can walk along a street and
+consider destinations again at a section boundary.
 The next walk prefers a different branch. These stops confer no work credit.
 An outing keeps its destination across short sections. On arrival the resident
 looks towards the landmark and pauses for 2–6.5 seconds before choosing again.
-Contact can interrupt the pause to clear a passage. The worker preparing
+Contact can interrupt the pause to clear a passage. When physical collisions
+are disabled, a visible walker following another on level ground can shorten
+its stride by up to half. Spacing uses the current pedestrian positions.
+At most four passing manoeuvres per frame may check terrain. Work and
+delivery speeds stay unchanged. The worker preparing
 retained streets builds at most 12 shared distance tables of 4096 grades each.
 Smaller settlements and streets without a retained connection can use a
 local direction. A route hint never grants access to a plot or replaces the
@@ -1629,9 +1643,13 @@ is still waiting for stone. Only the controlled level-one hall may remain a SITE
 The complete survey and the retained paid gate crossing still have to qualify,
 and the perimeter stays unbuilt. Quarry planning, queue retries and unpaid
 replacement use the adopted gate opening and keep its side supports clear.
-Existing plots, the garden reservation and paid routes remain in place.
-Reserved SITE
-admission and later activation retain the adopted route and upgrade envelope while
+If a farm or forester must move before any perimeter work is accepted,
+its replacement road favours the planned opening. Crossing a proposed wall
+or post costs the equivalent of 64 ordinary flat steps in the same search.
+A blocked exit or a long detour can justify revising that unpaid outline.
+The 64 candidate limit, native survey and paid approach checks still apply.
+An earlier road through a deferred gate keeps its approved geometry.
+Reserved SITE admission and later activation retain the adopted route and upgrade envelope while
 refreshing native before-images. Infrastructure reads the adopted walls, gates and
 roads, and retains accepted pieces unchanged. A failed full-plan attempt backs off;
 ordinary single-site growth remains available during that backoff. A compact

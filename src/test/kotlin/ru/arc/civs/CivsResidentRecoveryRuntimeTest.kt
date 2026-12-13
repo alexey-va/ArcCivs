@@ -383,6 +383,55 @@ class CivsResidentRecoveryRuntimeTest : FunSpec({
         }
     }
 
+    for ((scenario, length, interval, returns) in listOf(
+        BackgroundTrip("a short unseen search waits for the final branch"),
+        BackgroundTrip("a viewer joining during search sees the early walk", returns = true),
+        BackgroundTrip("a slow unseen search uses the early walk before recovery", length = 76, interval = 1_000),
+    )) test(scenario) {
+        residentRuntime { h ->
+            h.background = true
+            h.world.time = 3_000
+            val cargo = carryingCourier(h, length)
+            h.world.getBlockAt(10, 64, 0).type = Material.AIR
+            val actor = h.actor()
+            val viewer = requireNotNull(h.paper.server.getPlayer("ResidentViewer"))
+            viewer.teleport(Location(h.world, 240.5, 64.0, .5))
+            h.owner.pulse(2_000)
+            var offered = false
+            var movedDuringSearch = false
+            var steps = 0
+            var pulseAt = requireNotNull(h.navigationNow)
+            for (tick in 1..1_200) {
+                if (returns && tick == 2) {
+                    viewer.teleport(Location(h.world, 2.5, 64.0, 6.5))
+                    h.owner.pulse(requireNotNull(h.navigationNow))
+                }
+                val before = actor.npc.location
+                h.navigate(if (steps == 0) interval else 50L)
+                val distance = actor.npc.location.distance(before)
+                (distance <= .172001) shouldBe true
+                if (distance > 0) steps++
+                if (actor.route?.motion?.earlyStartPending == true) {
+                    offered = true
+                    if (distance > 0) movedDuringSearch = true
+                    h.unloads shouldBe 0
+                }
+                if (requireNotNull(h.navigationNow) - pulseAt >= 1_000L) {
+                    pulseAt = requireNotNull(h.navigationNow)
+                    h.owner.pulse(pulseAt)
+                    h.clearRecordedCalls()
+                }
+                if (h.unloads > 0) break
+            }
+            offered shouldBe true
+            movedDuringSearch shouldBe (returns || interval > 50)
+            (steps > length * 4) shouldBe true
+            h.unloads shouldBe 1
+            h.city.workers.single().cargo shouldBe cargo
+            h.pendingUnload.isDone shouldBe false
+        }
+    }
+
     test("a blocked early street step replans from the courier's actual feet with its cargo intact") {
         residentRuntime { h ->
             val cargo = carryingCourier(h)
@@ -679,18 +728,27 @@ private fun startRecoveryRoute(h: ResidentRuntime, target: CivPosition, anchor: 
     routes.startRoute(actor, h.world, target, requireNotNull(h.navigationNow), anchor)
 }
 
-private fun carryingCourier(h: ResidentRuntime): CivCargo {
+private data class BackgroundTrip(val scenario: String, val length: Int = 20, val interval: Long = 50, val returns: Boolean = false)
+
+private fun carryingCourier(h: ResidentRuntime, length: Int = 20): CivCargo {
     h.navigationNow = 2_000
     h.recoveryMillis = 0
-    val warehouse = h.assignFarm().copy(type = BuildingType.WAREHOUSE, schematicId = "warehouse1", production = null)
-    for (x in -2..3) for (z in -2..1) h.world.loadChunk(x, z)
+    val original = h.assignFarm().copy(type = BuildingType.WAREHOUSE, schematicId = "warehouse1", production = null)
+    for (x in -2..maxOf(3, length / 16 + 1)) for (z in -2..1) h.world.loadChunk(x, z)
+    val warehouse = if (length == 20) original else {
+        h.world.getBlockAt(20, 64, 0).type = Material.AIR
+        val entrance = CivPosition(length, 64, 0)
+        h.world.getBlockAt(length, 64, 0).type = Material.BARREL
+        original.copy(anchor = entrance, entrance = entrance, control = entrance,
+            bounds = CivBox(CivPosition(length - 2, 64, -2), CivPosition(length + 6, 68, 2)))
+    }
     val source = h.city.buildings.first()
     val cargo = CivCargo(UUID(0, 106), warehouse.id, source.id, warehouse.id, source.entrance, "OAK_LOG", 8)
     h.city = CivsRules.validate(h.city.copy(buildings = listOf(source, warehouse), workers = h.city.workers.map { it.copy(cargo = cargo) }))
     h.courier = CivCourierPlan(cargo, warehouse.id, warehouse.entrance, true)
-    for (x in -1..23) for (z in -1..1) for (y in 64..66)
-        if (x == -1 || x == 23 || z != 0 || y == 66) h.world.getBlockAt(x, y, z).type = Material.STONE
-    for (x in 18..22) for (z in listOf(-1, 1)) for (y in 64..65)
+    for (x in -1..length + 3) for (z in -1..1) for (y in 64..66)
+        if (x == -1 || x == length + 3 || z != 0 || y == 66) h.world.getBlockAt(x, y, z).type = Material.STONE
+    for (x in length - 2..length + 2) for (z in listOf(-1, 1)) for (y in 64..65)
         h.world.getBlockAt(x, y, z).type = Material.AIR
     h.world.getBlockAt(10, 64, 0).blockData = Bukkit.createBlockData("minecraft:oak_fence_gate[facing=east,in_wall=false,open=false,powered=false]")
     h.passageLocked = true

@@ -11,6 +11,78 @@ import java.util.UUID
 import kotlin.math.abs
 
 class CivsPedestrianPassingTest : FunSpec({
+    test("Auto1 strolls keep their distance on the same street without spending a passing lane") {
+        MockBukkitTestRuntime.open().use { paper ->
+            var reads = 0
+            val world = object : ResidentRuntimeWorld() {
+                override fun getBlockAt(x: Int, y: Int, z: Int) = super.getBlockAt(x, y, z).also { reads++ }
+            }.also(paper.server::addWorld)
+            world.loadChunk(0, 0)
+            fun street(from: Location, end: Int): CitizenPacketRoute {
+                val to = Location(world, end + .5, 64.0, .5)
+                return CitizenPacketRoute(world, from, to, { it.z == 0 }, { _, _ -> true }, { 1.0 }).also {
+                    it.readyWanderPath((from.blockX + 1..end).map { x -> CitizenPoint(x + .5, 64.0, .5) }) { _, _ -> true }
+                }
+            }
+            val fast = UUID(0, 3)
+            val slow = UUID(0, 4)
+            var back = Location(world, .5, 64.0, .5, -90f, 0f)
+            var front = back.clone().add(1.0, 0.0, 0.0)
+            val follower = street(back, 12)
+            val leader = street(front, 14)
+            repeat(150) { tick ->
+                val frame = CitizenPedestrians(tick.toLong())
+                frame.add(fast, world.uid, back.point(), 1.0, 1.8, back.yaw)
+                frame.add(slow, world.uid, front.point(), 1.0, 1.8, front.yaw)
+                val before = reads
+                val pace = follower.passingSpeed(frame, fast, back, .495)
+                val lead = leader.passingSpeed(frame, slow, front, .425)
+                reads shouldBe before
+                lead shouldBe .425
+                (pace in .2475.. .495) shouldBe true
+                follower.passingSpeed(null, fast, back, .495) shouldBe .495
+                val previous = back
+                back = follower.move(back, pace) { true } ?: back
+                front = leader.move(front, lead) { true } ?: front
+                if (!follower.finished) (back.x - previous.x in .053.. .106426) shouldBe true
+                (front.x - back.x >= .6) shouldBe true
+                back.z shouldBe .5
+            }
+            back.x shouldBe 12.5
+            front.x shouldBe 14.5
+            for (route in listOf(follower, leader)) {
+                route.failure shouldBe null
+                route.waitingForCollision shouldBe false
+                route.nodeCount shouldBe 0
+            }
+        }
+    }
+
+    test("a stroll follows on either side of the four-bend budget and never blocks on a stalled heading") {
+        MockBukkitTestRuntime.open().use { paper ->
+            val world = ResidentRuntimeWorld().also(paper.server::addWorld)
+            world.loadChunk(0, 0)
+            val self = UUID(0, 1)
+            val at = Location(world, .5, 64.0, .5, -90f, 0f)
+            val to = at.clone().add(1.0, 0.0, 0.0)
+            val walk = CitizenPacketRoute(world, at, to, { true }, { _, _ -> true }, { 1.0 })
+            walk.readyWanderPath(listOf(to.point())) { _, _ -> true }
+            val frame = CitizenPedestrians(1)
+            frame.add(self, world.uid, at.point(), 1.0, 1.8, at.yaw)
+            frame.add(UUID(0, 2), world.uid, CitizenPoint(.9, 64.0, .5), 1.0, 1.8, at.yaw)
+            val speed = walk.passingSpeed(frame, self, at, .5)
+            (speed in .25.. .49) shouldBe true
+            repeat(5) { i ->
+                val start = at.clone().add(10.0 * (i + 1), 0.0, 0.0)
+                val id = UUID(1, i.toLong())
+                frame.add(id, world.uid, start.point(), 1.0, 1.8, at.yaw)
+                frame.add(UUID(2, i.toLong()), world.uid, start.clone().add(2.0, 0.0, 0.0).point(), 1.0, 1.8, 90f)
+                (frame.encounter(id, start, 1.0, 0.0) != null) shouldBe (i < 4)
+            }
+            walk.passingSpeed(frame, self, at, .5) shouldBe speed
+        }
+    }
+
     test("a work route stays straight when only the middle column of a passing lane is magma") {
         MockBukkitTestRuntime.open().use { paper ->
             val world = ResidentRuntimeWorld().also(paper.server::addWorld)

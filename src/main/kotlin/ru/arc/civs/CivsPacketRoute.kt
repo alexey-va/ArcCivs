@@ -14,6 +14,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
+private const val WALK_STRIDE = .215
 private const val MAX_WALK_YAW_ERROR = 65f
 private const val STREET_JOIN_LOOKAHEAD = 8
 private fun horizontalYaw(dx: Double, dz: Double): Float = Math.toDegrees(atan2(-dx, dz)).toFloat()
@@ -302,13 +303,20 @@ internal class CitizenPacketRoute(
         val first = path.peekFirst() ?: return speed
         if (first.action != CitizenRouteAction.WALK || first.point.y != at.y) return speed
         if (frame.tick < yieldUntil) return speed * .5
-        if (frame.tick < nextPassingAttempt) return speed
+        val canBend = frame.tick >= nextPassingAttempt
+        val strolling = admitLocalStep != null
+        if (!canBend && !strolling) return speed
         val from = at.point()
         val length = sqrt(from.distanceSquared(first.point))
         if (length < .0001) return speed
         val dx = (first.point.x - from.x) / length
         val dz = (first.point.z - from.z) / length
-        val neighbour = frame.encounter(id, at, dx, dz) ?: return speed
+        val neighbour = frame.encounter(id, at, dx, dz, strolling, canBend) ?: return speed
+        if (neighbour.followClearance > 0.0) {
+            // Spend only a share of the free space. A halted or turning leader must never block the route.
+            val room = neighbour.distance - neighbour.followClearance
+            return (room / (4 * WALK_STRIDE)).coerceIn(speed * .5, speed)
+        }
         nextPassingAttempt = frame.tick + 20
         if (!bendWalk(from, dx, dz, neighbour) && neighbour.oncoming && neighbour.yields) {
             // A doorway has no passing lane. One walker eases off briefly, then both keep going.
@@ -694,7 +702,7 @@ internal class CitizenPacketRoute(
         roundCorner(observed)
         // A large handoff turns in place first. Translating backwards while the body
         // catches up makes the native humanoid renderer reverse its own body heading.
-        val stride = .215 * speed.coerceIn(.1, 5.0)
+        val stride = WALK_STRIDE * speed.coerceIn(.1, 5.0)
         // Route gravity has its own budget; a full-block drop must not consume the
         // horizontal walk. Bound each fall to one route level and the player sweep.
         val fallStride = ((fallingSpeed + .08) * .98).coerceAtMost(1.0)

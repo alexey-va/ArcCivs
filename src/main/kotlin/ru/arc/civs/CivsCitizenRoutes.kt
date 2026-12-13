@@ -369,6 +369,23 @@ internal class CivsCitizenRoutes(
         return true
     }
 
+    // At departure only. An existing outing or its short stop already owns the landmark.
+    // A bit per published place is enough, with no world queries or reservations to expire.
+    private fun occupiedStops(actor: CitizenActor, city: Settlement, places: List<CitizenStrollPlace>, now: Long): Int {
+        if (places.isEmpty() || city.workers.size < 2) return 0
+        var occupied = 0
+        for (worker in city.workers) {
+            val other = runtime.actors[worker.id] ?: continue
+            if (other === actor || other.cityId != actor.cityId) continue
+            val stop = other.route?.wanderWalk?.destination?.landmark ?: other.wander.restingAt(now) ?: continue
+            for (i in places.indices) if (places[i].landmark == stop) {
+                // Opposite houses may share an entrance. Mark every matching place.
+                occupied = occupied or (1 shl i)
+            }
+        }
+        return occupied
+    }
+
     fun startWander(actor: CitizenActor, city: Settlement, home: CivBuilding, outsideHome: Boolean, now: Long,
                     shortHandoff: Boolean, touring: Boolean = false) {
         if (actor.traversal != null) return
@@ -383,7 +400,7 @@ internal class CivsCitizenRoutes(
         if (!short) walk.outingLimit = Int.MAX_VALUE
         if (touring && !short) {
             val places = frame.roads.strolls.ifEmpty { frame.territory.localStrolls }
-            walk.destination = actor.wander.destination(places, from.point())
+            walk.destination = actor.wander.destination(places, from.point(), occupiedStops(actor, city, places, now))
             // An undirected outing should notice a newly opened venue without polling every stride.
             if (walk.destination == null) walk.reviewAfter = walk.legLimit
             walk.checkingStreet = reportMissingSurface != null && city.autonomy?.paused == false &&
@@ -1275,21 +1292,24 @@ internal class CivsCitizenRoutes(
         return collisions.residentMoveAllowed(actor, feet, feet)
     }
 
+    private fun observeArrivalWait(actor: CitizenActor, route: CitizenRoute): Boolean =
+        observeArrivalWaitMillis(actor, route) >= 60_000L
+
     /** Only accepted physical travel resets this deadline; capture/search retries may reread the same terrain. */
-    fun observeArrivalWait(actor: CitizenActor, route: CitizenRoute): Boolean {
+    fun observeArrivalWaitMillis(actor: CitizenActor, route: CitizenRoute): Long {
         val clock = recoveryClock()
         if ((route.motion.searching || route.motion.failure == "planner-busy") && canResetNightShelter(actor) ||
             route.motion.waitingForCollision || route.nativeCollisionTicks > 0 || actor.collisionResident != null ||
             route.completion?.cancelReason in setOf("resident-blocked", "player-blocked")) {
             actor.arrivalWait = null
-            return false
+            return -1L
         }
         val previous = actor.arrivalWait
         val wait = previous?.takeIf { it.token == actor.plan.token && it.target == route.authored &&
             it.cargoId == actor.plan.courier?.cargo?.id && it.carrying == actor.plan.courier?.carrying }
             ?: CitizenArrivalWait(actor.plan.token, route.authored, actor.plan.courier?.cargo?.id, actor.plan.courier?.carrying, clock)
                 .also { actor.arrivalWait = it }
-        return clock - wait.progressAt >= 60_000L
+        return clock - wait.progressAt
     }
 
     /** A failed or expired arrival may recover to a freshly validated loaded endpoint, never into a wall. */

@@ -18,8 +18,8 @@ internal class CitizenWander(workerId: UUID) {
     private var previousPlace: UUID? = null
     private var lastStop: CitizenPoint? = null
     private var sightseeing = false
-    fun destination(places: List<CitizenStrollPlace>, at: CitizenPoint): CitizenStrollPlace? =
-        CivsCitizenStroll.choose(places, at, previousPlace, nextPlace, lastStop)
+    fun destination(places: List<CitizenStrollPlace>, at: CitizenPoint, occupied: Int = 0): CitizenStrollPlace? =
+        CivsCitizenStroll.choose(places, at, previousPlace, nextPlace, lastStop, occupied)
 
     fun departed(place: CitizenStrollPlace?) {
         previousPlace = place?.building?.id
@@ -29,6 +29,7 @@ internal class CitizenWander(workerId: UUID) {
     }
 
     fun lookingAround(now: Long): Boolean = sightseeing && now < (nextAt ?: 0L)
+    fun restingAt(now: Long): CitizenPoint? = if (lookingAround(now)) lastStop else null
     fun interruptStop() { sightseeing = false }
     // Only the current directed exit borrows the outing’s floor and plot permissions.
     var exitWalk: CitizenWanderWalk? = null

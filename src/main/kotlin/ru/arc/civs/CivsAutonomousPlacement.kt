@@ -470,6 +470,18 @@ internal class CivsAutonomousPlacement(
         private val quarryBarriers by lazy {
             quarryBarriers(nativeCity, adopted ?: initialPlan, type, buildingId, if (initialPlan != null) access else null)
         }
+        // A relocation temporarily drops its plan. Prefer the existing opening without
+        // spending a second candidate on a blocked exit or moving a paid structure.
+        private val proposedPerimeter by lazy {
+            if (initialPlan == null || type != BuildingType.FARM && type != BuildingType.FORESTER ||
+                !unbuiltPerimeter(nativeCity, initialPlan, access)) return@lazy null
+            val frame = CivsSettlementLayout.frame(nativeCity, initialPlan.halfWidth)
+            LongOpenHashSet().apply {
+                for (box in initialPlan.walls + CivsSettlementLayout.gateConnectionObstacles(frame)) {
+                    for (x in box.min.x..box.max.x) for (z in box.min.z..box.max.z) add(civsTerrainKey(x, z))
+                }
+            }
+        }
         @Volatile private var resolvedCatalogEntry: String? = catalogEntry
         @Volatile private var familiesTried = emptyList<String>()
         private var alternatives: Iterator<String>? = null
@@ -840,7 +852,8 @@ internal class CivsAutonomousPlacement(
                 infrastructureFloors, waterFoundations = piece?.waterFoundations.orEmpty(),
                 reservedRoute = paidApproach?.route ?: reservedRoute,
                 preferredRoads = access.publicRoutes(city).values.flatten().mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) },
-                protectedRoadColumns = protectedRoadColumns, paidGateFloors = piece?.paidGateFloors.orEmpty())
+                protectedRoadColumns = protectedRoadColumns, paidGateFloors = piece?.paidGateFloors.orEmpty(),
+                proposedPerimeter = proposedPerimeter)
                     .copy(requiredGrass = piece?.requiredGrass.orEmpty()) }
             catch (failure: RuntimeException) { retryApproach(failure); return }
             phase = "earthworks"
@@ -923,7 +936,7 @@ internal class CivsAutonomousPlacement(
                 .mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }
             val barriers = quarryBarriers ?: intent.walls
             val planned = CivsAutonomousTerraform.draft(virtual, option, surface, hinted, barriers + blockedApproaches, preferredRoads = roads,
-                protectedRoadColumns = protectedRoadColumns)
+                protectedRoadColumns = protectedRoadColumns, proposedPerimeter = proposedPerimeter)
             // Only this second draft reaches native capture: unpaid intent never claims an already-built road.
             val standing = hinted.standing(virtual, buildingId)
             val actual = CivsAutonomousTerraform.draft(city, option, surface, access,

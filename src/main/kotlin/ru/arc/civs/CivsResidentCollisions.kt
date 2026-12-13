@@ -25,7 +25,8 @@ import kotlin.math.floor
 internal class CitizenPedestrians(val tick: Long) {
     private class Body(val id: UUID, val world: UUID, val at: CitizenPoint, val half: Double, val height: Double,
                        val heading: Float?)
-    class Encounter(val distance: Double, val side: Double, val oncoming: Boolean, val yields: Boolean)
+    class Encounter(val distance: Double, val side: Double, val oncoming: Boolean, val yields: Boolean,
+                    val followClearance: Double = 0.0)
 
     private val cells = Long2ObjectOpenHashMap<MutableList<Body>>()
     private var attempts = 4
@@ -37,12 +38,15 @@ internal class CitizenPedestrians(val tick: Long) {
     }
 
     /** Probe nine four-block cells at most. Only four walkers per frame can check a bend against terrain. */
-    fun encounter(id: UUID, at: Location, dx: Double, dz: Double): Encounter? {
-        if (attempts == 0) return null
+    fun encounter(id: UUID, at: Location, dx: Double, dz: Double, strolling: Boolean = false,
+                  allowBend: Boolean = true): Encounter? {
+        val canBend = allowBend && attempts > 0
+        if (!canBend && !strolling) return null
         val x = at.blockX shr 2
         val z = at.blockZ shr 2
         val self = cells[Chunk.getChunkKey(x, z)]?.firstOrNull { it.id == id } ?: return null
         var nearest: Encounter? = null
+        var leader: Encounter? = null
         for (i in x - 1..x + 1) for (j in z - 1..z + 1) {
             val bucket = cells[Chunk.getChunkKey(i, j)] ?: continue
             for (other in bucket) {
@@ -51,12 +55,20 @@ internal class CitizenPedestrians(val tick: Long) {
                 val rx = other.at.x - at.x
                 val rz = other.at.z - at.z
                 val ahead = rx * dx + rz * dz
-                if (ahead !in .45..2.3 || ahead >= (nearest?.distance ?: Double.MAX_VALUE)) continue
+                if (ahead <= 0.0 || ahead > 2.3 || ahead >= (nearest?.distance ?: Double.MAX_VALUE)) continue
                 val lateral = rz * dx - rx * dz
                 val clearance = (self.half + other.half) * (abs(dx) + abs(dz)) + .06
                 if (abs(lateral) >= clearance) continue
                 val angle = other.heading?.let { abs(citizenAngleChange(at.yaw, it)) }
-                if (angle != null && angle < 45f && ahead > 1.0) continue
+                if (angle != null && angle < 45f) {
+                    if (strolling && at.y == other.at.y) {
+                        if (ahead <= clearance + .5 && ahead < (leader?.distance ?: Double.MAX_VALUE))
+                            leader = Encounter(ahead, 0.0, false, false, clearance)
+                        continue
+                    }
+                    if (ahead > 1.0) continue
+                }
+                if (!canBend || ahead < .45) continue
                 val oncoming = angle != null && angle > 135f
                 // Both approaching walkers keep right. Against a stationary body leave the full width.
                 val shift = (clearance - abs(lateral)) * (if (oncoming) .5 else 1.0)
@@ -64,7 +76,7 @@ internal class CitizenPedestrians(val tick: Long) {
             }
         }
         if (nearest != null) attempts--
-        return nearest
+        return nearest ?: leader
     }
 }
 

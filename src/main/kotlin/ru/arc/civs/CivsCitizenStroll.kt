@@ -151,13 +151,15 @@ internal object CivsCitizenStroll {
     }
 
     fun choose(places: List<CitizenStrollPlace>, at: CitizenPoint, previous: UUID?, turn: Int,
-               lastStop: CitizenPoint? = null): CitizenStrollPlace? {
+               lastStop: CitizenPoint? = null, occupied: Int = 0): CitizenStrollPlace? {
         if (places.isEmpty()) return null
         val first = Math.floorMod(turn, places.size)
         var street: CitizenStrollPlace? = null
         var sameBranch: CitizenStrollPlace? = null
         for (offset in places.indices) {
-            val place = places[(first + offset) % places.size]
+            val index = (first + offset) % places.size
+            if (occupied and (1 shl index) != 0) continue
+            val place = places[index]
             if (place.landmark == lastStop || place.landmark.distanceSquared(at) !in 100.0..5184.0) continue
             if (previous == place.building.id) {
                 if (place.status == STREET && sameBranch == null) sameBranch = place
