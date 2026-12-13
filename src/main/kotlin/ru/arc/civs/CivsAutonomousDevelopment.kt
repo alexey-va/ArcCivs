@@ -60,6 +60,7 @@ internal class CivsAutonomousSearchFailures(private val lifetimeMillis: Long = 3
     }
 
     fun changed(world: UUID, point: CivPosition): Set<UUID> {
+        if (refused.isEmpty()) return emptySet()
         val affected = mutableSetOf<UUID>()
         refused.entries.removeIf { (key, old) ->
             (old.world == world && old.affected(point)).also { if (it) affected += key.city }

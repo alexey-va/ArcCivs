@@ -533,6 +533,7 @@ internal object CivsSettlementPlans {
         var ordinaryWithoutNewPerimeter: CivSettlementPlan? = null
         var civicRefusal: CivsRejection? = null
         var retainedJunction: CivsRejection? = null
+        var currentWidthRefusal: CivsRejection? = null
         var crampedWidth: Int? = null
         var alternatives = 0
         for (width in CivsSettlementGrowth.halfWidths(city)) {
@@ -563,6 +564,7 @@ internal object CivsSettlementPlans {
                 if (compactFounding && deferredRoadPerimeter == null && initialRoadPerimeterMayWait(city, failure))
                     deferredRoadPerimeter = failure
                 last = failure
+                if (continuingExterior != null && width == prior?.halfWidth) currentWidthRefusal = failure
                 val original = forecast
                 if (prior != null && freshExteriorTarget != null && original != null)
                     deferExteriorGate(city, prior, original, retained, freshExteriorTarget, failure)?.let { return it }
@@ -614,6 +616,11 @@ internal object CivsSettlementPlans {
         }
         if (prior != null && retainedJunction != null)
             continueDeferredExterior(city, prior, templates, surface, retained, profile, retainedJunction)?.let { return it }
+        // The widest ring can simply leave no space at the outer edge. Keep the actual obstruction too.
+        if (currentWidthRefusal != null) CivsDiagnostics.event("autonomous_exterior_plan_blocked",
+            "city" to city.id, "type" to exteriorTarget, "half_width" to prior?.halfWidth,
+            "retained_junction" to (retainedJunction != null), "reason" to currentWidthRefusal.reason,
+            "details" to currentWidthRefusal.values)
         civicRefusal?.let { failure ->
             deferCivicParcel(city, templates, surface, retained, profile, failure)?.let { return it }
         }
@@ -707,11 +714,15 @@ internal object CivsSettlementPlans {
         templates: Map<BuildingType, Pair<CivBuilding, CivBuilding>>, surface: CivTerrainSurface,
         retained: CivAutonomousAccess, profile: List<BuildingType>, failure: CivsRejection): CivSettlementPlan? {
         if (!fullyLoadedSurvey(city, surface)) return null
+        // The founding hall itself waits for stone from this first quarry.
+        val foundingQuarry = profile.last() == BuildingType.QUARRY &&
+            prior.deferredPerimeter?.plotId?.let(city::building)?.type == BuildingType.FORESTER
         val retainedPlots = prior.plots.map { old ->
             if (old.isGarden() && city.building(old.building.id) == null) return@map old
-            val active = city.building(old.building.id)?.takeIf { it.phase == BuildingPhase.ACTIVE } ?: return null
+            val existing = city.building(old.building.id) ?: return null
+            if (existing.phase != BuildingPhase.ACTIVE && !(foundingQuarry && civsAutonomousHallSite(city, existing))) return null
             // A completed control relocation updates the active building before its adopted parcel.
-            old.copy(building = old.building.copy(control = active.control))
+            old.copy(building = old.building.copy(control = existing.control))
         }
         val reason = CivsRejection(failure.reason, mapOf("stage" to "infrastructure"))
         val prepared = try {
@@ -826,6 +837,14 @@ internal object CivsSettlementPlans {
         val preferredRoads = (routes - CivsWallApproachCleanup.retired(city, retained.routes)).values.flatten()
             .mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }
         val protectedRoadColumns = if (deferPerimeter == null) emptySet() else retained.roadColumns(city)
+        val routeObstacles = when {
+            adopted == null && retained.infrastructure.isEmpty() -> emptyList()
+            // A paid street can predate an unpaid gate. Never copy a route through its future posts.
+            deferPerimeter != null && profile.lastOrNull() == BuildingType.QUARRY &&
+                adopted?.deferredPerimeter?.stage == "infrastructure" ->
+                frame.wallObstacles + CivsSettlementLayout.gateConnectionObstacles(frame)
+            else -> frame.wallObstacles
+        }
         fun planningAccess() = retained.copy(routes = if (retainedGrowth) routes + retained.routes else routes,
             reservedFortificationPorts = plots.flatMap { it.fortification?.let { metadata -> portReservations(metadata.proof) }.orEmpty() })
         if (count > 0) {
@@ -934,8 +953,7 @@ internal object CivsSettlementPlans {
                 stages["${stage}_options"] = options.size.toString()
                 for (option in options) {
                     if (firstAttempted == null) firstAttempted = option.building
-                    val draft = try { CivsAutonomousTerraform.draft(navigable, option, surface, access,
-                        if (adopted == null && retained.infrastructure.isEmpty()) emptyList() else frame.wallObstacles,
+                    val draft = try { CivsAutonomousTerraform.draft(navigable, option, surface, access, routeObstacles,
                         preferredRoads = preferredRoads, protectedRoadColumns = protectedRoadColumns, inspectRoute = inspectRoute) }
                     catch (failure: CivsRejection) {
                         rejected.merge(failure.reason, 1, Int::plus)

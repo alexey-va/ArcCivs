@@ -295,6 +295,19 @@ internal class CivsAutonomousPlacement(
         type in CivsSettlementLayout.exteriorTypes &&
             (deferred.stage == "infrastructure" || deferred.stage == CivsSettlementPlans.CIVIC_PERIMETER)
 
+    // The unpaid recovery search drops its plan temporarily. Keep the actual gate opening
+    // for the next quarry route even when a native check rejects the reserved approach.
+    private fun quarryBarriers(city: Settlement, plan: CivSettlementPlan?, type: BuildingType, id: UUID,
+        recovering: CivAutonomousAccess? = null): List<CivBox>? {
+        if (type != BuildingType.QUARRY || plan == null) return null
+        val gate = plan.deferredPerimeter
+        if (gate == null) {
+            // Recovering an unpaid quarry can be the first operation to defer the perimeter.
+            if (recovering == null || !unbuiltPerimeter(city, plan, recovering)) return null
+        } else if (gate.stage != "infrastructure" || gate.plotId != id) return null
+        return plan.walls + CivsSettlementLayout.gateConnectionObstacles(CivsSettlementLayout.frame(city, plan.halfWidth))
+    }
+
     /** Replace only the unpaid parcel and its approach. Recovered perimeter membership stays pinned. */
     private fun replaceDeferredParcel(city: Settlement, plan: CivSettlementPlan, seed: CivBuilding, envelope: CivBox,
         terrain: CivTerraformPlan, access: CivAutonomousAccess,
@@ -304,7 +317,7 @@ internal class CivsAutonomousPlacement(
         val standing = access.standing(city, seed.id)
         val paid = access.routes.filterKeys { city.building(it)?.type?.isInfrastructure == false }
         val paidRoads = access.roadColumns(city)
-        val fits = compatibleSlot(city, seed, terrain, plan, envelope) &&
+        val fits = compatibleSlot(city, seed, terrain, plan, envelope, access) &&
             (exterior || (envelope.min.x..envelope.max.x).all { x ->
                 (envelope.min.z..envelope.max.z).all { z -> civsTerrainKey(x, z) in inside }
             }) && city.buildings.any { CivsRules.isDepot(it) && it.entrance == terrain.route.firstOrNull() } &&
@@ -324,10 +337,10 @@ internal class CivsAutonomousPlacement(
 
     /** Native proof owns actual access; a compatible parcel need not reselect its perimeter. */
     private fun compatibleSlot(city: Settlement, seed: CivBuilding, terrain: CivTerraformPlan?, plan: CivSettlementPlan,
-        envelope: CivBox): Boolean {
+        envelope: CivBox, recovering: CivAutonomousAccess? = null): Boolean {
         if (terrain == null || !civsContainsBox(envelope, seed.bounds)) return false
         val otherPlots = plan.plots.filter { it.building.id != seed.id }.map { it.envelope }
-        val obstacles = otherPlots + plan.walls
+        val obstacles = otherPlots + (quarryBarriers(city, plan, seed.type, seed.id, recovering) ?: plan.walls)
         if ((obstacles + plan.gates).any { CivsAutonomousGeometry.overlaps(envelope, it) } ||
             CivsAutonomousGeometry.approach(seed).any { p -> obstacles.any { CivsAutonomousGeometry.horizontalContains(it, p) } }) return false
         val unpaidRoads = plan.routes.filterKeys { it != seed.id.toString() && city.building(UUID.fromString(it)) == null }
@@ -454,6 +467,9 @@ internal class CivsAutonomousPlacement(
         private val wallInfill: CivWallInfillTarget? = null,
         private val acceptedWork: List<CivPlacementPlan> = emptyList()) {
         private val adopted = CivsSettlementPlans.current(city)
+        private val quarryBarriers by lazy {
+            quarryBarriers(nativeCity, adopted ?: initialPlan, type, buildingId, if (initialPlan != null) access else null)
+        }
         @Volatile private var resolvedCatalogEntry: String? = catalogEntry
         @Volatile private var familiesTried = emptyList<String>()
         private var alternatives: Iterator<String>? = null
@@ -819,7 +835,7 @@ internal class CivsAutonomousPlacement(
                 } else retry(failure)
             }
             val draft = try { if (preferredTerrace) preferredDraft(option) else CivsAutonomousTerraform.draft(city, option, surface, access,
-                (if (pinned != null && !infrastructure && pinnedRoute == null) emptyList()
+                (quarryBarriers ?: if (pinned != null && !infrastructure && pinnedRoute == null) emptyList()
                     else frame().wallObstacles) + futureObstacles + (if (reservedRoute == null) blockedApproaches else emptySet()),
                 infrastructureFloors, waterFoundations = piece?.waterFoundations.orEmpty(),
                 reservedRoute = paidApproach?.route ?: reservedRoute,
@@ -905,12 +921,13 @@ internal class CivsAutonomousPlacement(
                     CivsSettlementPlans.portReservations(metadata.proof) }.orEmpty() })
             val roads = (hinted.routes - CivsWallApproachCleanup.retired(city, access.routes)).values.flatten()
                 .mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }
-            val planned = CivsAutonomousTerraform.draft(virtual, option, surface, hinted, intent.walls + blockedApproaches, preferredRoads = roads,
+            val barriers = quarryBarriers ?: intent.walls
+            val planned = CivsAutonomousTerraform.draft(virtual, option, surface, hinted, barriers + blockedApproaches, preferredRoads = roads,
                 protectedRoadColumns = protectedRoadColumns)
             // Only this second draft reaches native capture: unpaid intent never claims an already-built road.
             val standing = hinted.standing(virtual, buildingId)
             val actual = CivsAutonomousTerraform.draft(city, option, surface, access,
-                intent.walls + otherPlots.map { it.envelope }, reservedRoute = planned.route, preferredRoads = roads,
+                barriers + otherPlots.map { it.envelope }, reservedRoute = planned.route, preferredRoads = roads,
                 reservedShoulders = standing.keys, protectedRoadColumns = protectedRoadColumns)
             if (actual.columns.any { column -> standing[civsTerrainKey(column.x, column.z)]?.let {
                     column.groundY != it.y - 1

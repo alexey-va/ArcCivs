@@ -1614,6 +1614,12 @@ the village attempts that single eligible parcel first and retains the workshop
 request. If an already deferred perimeter fails its infrastructure check again,
 the planner tests whether the parcel can use the paid approaches before trying
 speculative wider rings. A later perimeter recovery still needs independent proof.
+The first quarry can follow an active forester while the automatic founding hall
+is still waiting for stone. Only the controlled level-one hall may remain a SITE.
+The complete survey and the retained paid gate crossing still have to qualify,
+and the perimeter stays unbuilt. Quarry planning, queue retries and unpaid
+replacement use the adopted gate opening and keep its side supports clear.
+Existing plots, the garden reservation and paid routes remain in place.
 Reserved SITE
 admission and later activation retain the adopted route and upgrade envelope while
 refreshing native before-images. Infrastructure reads the adopted walls, gates and
@@ -1657,6 +1663,13 @@ choices are proved again and consume the same 64-attempt quota before being
 skipped. One full forecast per retry and its existing delay remain unchanged.
 This continuation belongs only to the captured owner and actual layout; it is
 cleared on context changes, successful adoption or an exhausted sweep.
+
+Local physics, plant growth, fluid ticks and routine work still invalidate
+navigation and worksite observations. They leave the five-minute negative
+site-search cache alone. Accepted player placement, removal, bucket use and
+fertilization can wake an affected search early, as can piston movement,
+fire damage, explosions and tree growth. The ordinary admission delay still
+applies. Each new attempt repeats its native checks.
 
 Recovery first considers the unpaid plot's exact horizontal footprint, rotation and
 schematic family at the ordinary offered terrace heights. These alternatives

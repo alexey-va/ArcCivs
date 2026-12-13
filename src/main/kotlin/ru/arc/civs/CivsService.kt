@@ -445,10 +445,8 @@ class CivsService(
         worksites.deliveringWorldWork = citizens::deliveringWorldWork
         citizens.residentLifeEnabled = true
         citizens.returnResidentOutputs = { cityId, workerId, buildingId -> residentSupplies.returnResidentOutputs(cityId, workerId, buildingId) }
-        citizens.worksiteTerrainChanged = { worldId, point ->
-            worksites.changed(worldId, point)
-            autonomousDevelopment.terrainChanged(worldId, point)
-        }
+        citizens.worksiteTerrainChanged = worksites::changed
+        citizens.siteTerrainEdited = autonomousDevelopment::terrainChanged
         citizens.worksiteWorldUnloaded = worksites::forgetWorld
         citizens.worksiteChunkUnloaded = worksites::forgetChunk
         world.onTerrainChanged = citizens::terrainChanged

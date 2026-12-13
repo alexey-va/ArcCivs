@@ -112,6 +112,7 @@ class CivsCitizens(
     internal var returnResidentOutputs: (UUID, UUID, UUID) -> CompletableFuture<Settlement> = { _, _, _ ->
         CompletableFuture.failedFuture(CivsRejection("storage-unavailable")) }
     internal var worksiteTerrainChanged: (UUID, CivPosition) -> Unit = { _, _ -> }
+    internal var siteTerrainEdited: (UUID, CivPosition) -> Unit = { _, _ -> }
     internal var worksiteWorldUnloaded: (UUID) -> Unit = {}
     internal var worksiteChunkUnloaded: (UUID, Int, Int) -> Unit = { _, _, _ -> }
     private val packets: PaperPacketNpcs
@@ -1135,8 +1136,20 @@ class CivsCitizens(
     }
 
     private fun invalidatePath(block: org.bukkit.block.Block) {
-        paths.invalidateBlock(block.world.uid, CivPosition(block.x, block.y, block.z))
-        invalidateTerrain(block)
+        val world = block.world.uid
+        val point = CivPosition(block.x, block.y, block.z)
+        paths.invalidateBlock(world, point)
+        invalidateEdit(world, point)
+    }
+
+    // Physics notifications, random ticks and routine work must refresh movement and jobs immediately.
+    // Only explicit edits wake a failed site search early. Its normal retry still covers ambient changes.
+    private fun invalidateEdit(block: org.bukkit.block.Block) =
+        invalidateEdit(block.world.uid, CivPosition(block.x, block.y, block.z))
+
+    private fun invalidateEdit(world: UUID, point: CivPosition) {
+        invalidateTerrain(world, point)
+        siteTerrainEdited(world, point)
     }
 
     private fun invalidateTerrain(block: org.bukkit.block.Block) =
@@ -1161,6 +1174,11 @@ class CivsCitizens(
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onBucketFill(event: org.bukkit.event.player.PlayerBucketFillEvent) = invalidateEdit(event.block)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onBucketEmpty(event: org.bukkit.event.player.PlayerBucketEmptyEvent) = invalidateEdit(event.block)
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onCampfireIgnite(event: BlockIgniteEvent) = invalidateCampfire(event.block)
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -1177,7 +1195,7 @@ class CivsCitizens(
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onTerrainDecay(event: org.bukkit.event.block.LeavesDecayEvent) = invalidateTerrain(event.block)
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onTerrainBurn(event: org.bukkit.event.block.BlockBurnEvent) = invalidateTerrain(event.block)
+    fun onTerrainBurn(event: org.bukkit.event.block.BlockBurnEvent) = invalidateEdit(event.block)
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onTerrainPhysics(event: org.bukkit.event.block.BlockPhysicsEvent) = invalidateTerrain(event.block)
     @EventHandler(priority = EventPriority.MONITOR)
@@ -1186,11 +1204,11 @@ class CivsCitizens(
     }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onTerrainBlockExplosion(event: org.bukkit.event.block.BlockExplodeEvent) {
-        event.blockList().forEach(::invalidateTerrain)
+        event.blockList().forEach(::invalidateEdit)
     }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onTerrainEntityExplosion(event: org.bukkit.event.entity.EntityExplodeEvent) {
-        event.blockList().forEach(::invalidateTerrain)
+        event.blockList().forEach(::invalidateEdit)
     }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onTerrainFade(event: org.bukkit.event.block.BlockFadeEvent) = invalidateTerrain(event.block)
@@ -1202,21 +1220,25 @@ class CivsCitizens(
     fun onTerrainEntity(event: org.bukkit.event.entity.EntityChangeBlockEvent) = invalidateTerrain(event.block)
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onTerrainTree(event: org.bukkit.event.world.StructureGrowEvent) {
-        event.blocks.forEach { invalidateTerrain(it.world.uid, CivPosition(it.x, it.y, it.z)) }
+        event.blocks.forEach { invalidateEdit(it.world.uid, CivPosition(it.x, it.y, it.z)) }
+    }
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onFertilize(event: org.bukkit.event.block.BlockFertilizeEvent) {
+        event.blocks.forEach { invalidateEdit(it.world.uid, CivPosition(it.x, it.y, it.z)) }
     }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onTerrainPiston(event: org.bukkit.event.block.BlockPistonExtendEvent) {
-        invalidateTerrain(event.block)
-        invalidateTerrain(event.block.getRelative(event.direction))
-        event.blocks.forEach { invalidateTerrain(it); invalidateTerrain(it.getRelative(event.direction)) }
+        invalidateEdit(event.block)
+        invalidateEdit(event.block.getRelative(event.direction))
+        event.blocks.forEach { invalidateEdit(it); invalidateEdit(it.getRelative(event.direction)) }
     }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onTerrainPistonRetract(event: org.bukkit.event.block.BlockPistonRetractEvent) {
-        invalidateTerrain(event.block)
+        invalidateEdit(event.block)
         // Paper's empty retract event reports facing; populated events report movement.
         val facing = (event.block.blockData as? org.bukkit.block.data.Directional)?.facing ?: event.direction
-        invalidateTerrain(event.block.getRelative(facing))
-        event.blocks.forEach { invalidateTerrain(it); invalidateTerrain(it.getRelative(event.direction)) }
+        invalidateEdit(event.block.getRelative(facing))
+        event.blocks.forEach { invalidateEdit(it); invalidateEdit(it.getRelative(event.direction)) }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
