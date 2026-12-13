@@ -782,6 +782,9 @@ At a private boundary a departing resident first clears the plot on the
 public path before lifting onto a stair. A small drop beside irrigation waits
 until the heels have cleared the water and requires a solid landing.
 Two failed handoffs without movement end the outing with the usual retry delay.
+If a resident retreats a step and the same spot is still blocked on return,
+the same delay applies even when the queued route points beyond the crowd.
+This compares actual feet only on a rejected step. A clear return keeps the outing.
 Residents already inside the shared town hall can move around furniture while idle.
 Workers waiting at a required post still return to their workplace entrance.
 An idle resident can set up a temporary chair on a free spot. Entrance cells

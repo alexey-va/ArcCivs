@@ -475,6 +475,8 @@ internal class CivsCitizenRoutes(
         val first = walk.remaining.firstOrNull()
         if (first == null || walk.legs != 0 && !admit(from.point(), first)) {
             if (!walk.continuous || !refreshWanderLayout(walk, city, extending = true)) return false
+            // Both a rejected queued step and a rejected packet stride can force a U-turn.
+            if ((first != null || walk.failedHandoffs > 0) && walk.repeatedBlock(from.point())) return false
             walk.remaining.clear()
             walk.remaining.addAll(citizenWanderPath(world, from.point(), walk, city.buildings, actor.wander, actor.npc.bodyYaw,
                 halfWidth, walk.outingLimit - walk.legs, shortHandoff = true) { admit(from.point(), it) })

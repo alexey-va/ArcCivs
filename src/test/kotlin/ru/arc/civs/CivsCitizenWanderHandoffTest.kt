@@ -46,6 +46,47 @@ class CivsCitizenWanderHandoffTest : FunSpec({
         }
     }
 
+    for (reopens in listOf(false, true)) test(if (reopens) "a walker passes the crowd when it clears after one retreat"
+        else "a blocked street cannot bounce a walker between two cells while queued steps point beyond the crowd") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            h.wanderCorridor(4)
+            val hall = h.city.buildings.single()
+            val board = hall.copy(id = UUID(0, 93), type = BuildingType.PLAN_BOARD, entrance = CivPosition(4, 64, 24),
+                control = null, bounds = CivBox(CivPosition(3, 63, 25), CivPosition(5, 68, 27)))
+            h.city = h.city.copy(buildings = listOf(hall, board))
+            val street = (0..24).map { CivPosition(4, 64, it) }
+            val roads = CivsPaths.RetainedRoads.from(h.city, CivAutonomousAccess(routes = mapOf(board.id to street)))
+            val frame = CivSettlementWorkFrame(h.city, CivResidentReadFrame(), CivSettlementSupplyRead.EMPTY, roads,
+                CivRouteTerritory(h.city))
+            h.owner.settlementFrames = { frame }
+            val actor = h.actor()
+            val walk = h.readyLocalWalk(actor, 4.5, .5, legLimit = 3, continuous = true)
+            walk.destination = roads.strolls.single()
+            val visited = mutableListOf(0)
+            val before = h.world.chunkSnapshotCaptures
+            // The verified street is clear in the terrain. Only the live admission sees the body at Z=2.
+            h.owner.residentStepAllowed = { _, _, to -> to.blockZ in 0..1 || reopens && visited.size >= 3 }
+            for (tick in 1..230) {
+                if (actor.route?.wanderWalk !== walk || visited.last() >= 3) break
+                h.navigate()
+                val z = actor.npc.location.blockZ
+                if (visited.last() != z) visited += z
+            }
+            withClue("cells=$visited legs=${walk.legs} target=${actor.route?.target}") {
+                if (reopens) {
+                    visited shouldBe listOf(0, 1, 0, 1, 2, 3)
+                    actor.route?.wanderWalk shouldBe walk
+                } else {
+                    visited shouldBe listOf(0, 1, 0, 1)
+                    actor.route shouldBe null
+                    actor.wander.ready(requireNotNull(h.navigationNow) + 2_000L) shouldBe false
+                }
+            }
+            h.world.chunkSnapshotCaptures shouldBe before
+            h.requireNoWanderCredit()
+        }
+    }
+
     test("a failed idle handoff releases the resident without sending an empty cycle to storage") {
         residentRuntime(workerId = UUID(0, 42)) { h ->
             h.background = true

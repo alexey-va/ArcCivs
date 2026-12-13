@@ -140,6 +140,19 @@ internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean
     // A replacement packet route is still part of the same outing.
     var failedHandoffs = 0
     val canRetryStep get() = continuous && failedHandoffs < 2
+    private var blockedAt: CitizenPoint? = null
+    private var blockedLeg = 0
+
+    // Queued street ends can keep advancing past an occupied cell while the
+    // actual walker only retreats one step and tries that same cell again.
+    fun repeatedBlock(at: CitizenPoint): Boolean {
+        val previous = blockedAt
+        val returned = previous != null && legs - blockedLeg in 1..2 && at.distanceSquared(previous) < .25
+        blockedAt = at
+        blockedLeg = legs
+        return returned
+    }
+
     var reachedAt: Long? = null
     var maxHandoffMillis = 0L
 
