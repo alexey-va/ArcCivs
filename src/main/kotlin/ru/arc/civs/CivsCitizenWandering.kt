@@ -325,12 +325,17 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
     val queue = ArrayDeque<WanderNode>()
     queue += first
     var best: WanderNode? = null
-    if (first !== root) { reached += first.floor.feet; best = first }
     var bestScore = Int.MIN_VALUE
     var followStreet = false
     var leavingDeadEnd = false
     val heading = directions.first()
     val exit = walk.departureBuilding?.takeIf { walk.onDeparturePlot(floor(start.x).toInt(), floor(start.z).toInt()) }?.entrance?.point()
+    // An old spawn behind the camp barrel may walk out, never choose a spot within the construction site.
+    val campExit = exit != null && walk.departureBuilding.phase != BuildingPhase.ACTIVE
+    if (first !== root) {
+        reached += first.floor.feet
+        if (!campExit || !walk.onDeparturePlot(floor(first.floor.feet.x).toInt(), floor(first.floor.feet.z).toInt())) best = first
+    }
     var attempted = 0
     // Occasionally favour a nearby park entrance among already checked steps. Never route into its plot.
     val place = if (exit == null) walk.destination else null
@@ -371,6 +376,7 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
             if (feet.x - at.x == heading.first.toDouble() && feet.z - at.z == heading.second.toDouble())
                 queue.addFirst(candidate) else queue.addLast(candidate)
             val exited = walk.departureBuilding != null && !walk.onDeparturePlot(floor(feet.x).toInt(), floor(feet.z).toInt())
+            if (campExit && !exited) continue
             val forward = ((feet.x - start.x) * heading.first + (feet.z - start.z) * heading.second).toInt()
             val towardsExit = exit?.let { (start.distanceSquared(it) - feet.distanceSquared(it)).coerceIn(-32.0, 32.0).toInt() } ?: 0
             val towardsPark = park?.let { (start.distanceSquared(it) - feet.distanceSquared(it)).coerceIn(-36.0, 36.0).toInt() } ?: 0

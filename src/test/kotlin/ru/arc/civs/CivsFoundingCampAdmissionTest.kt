@@ -119,6 +119,41 @@ class CivsFoundingCampAdmissionTest : FunSpec({
         }
     }
 
+    test("an unassigned resident uses the public approach while its founding hall is under construction") {
+        foundingCamp(69, 67) { world, city, admission ->
+            val hall = city.buildings.single().copy(phase = BuildingPhase.CONSTRUCTING)
+            val control = requireNotNull(hall.control)
+            val behindBarrel = control.copy(z = control.z - 1)
+            world.getBlockAt(behindBarrel.x, behindBarrel.y - 1, behindBarrel.z).type = Material.DIRT
+            val order = CivConstruction(UUID.randomUUID(), hall.id, 1, 2, 0, ConstructionPhase.CONSTRUCTING,
+                Stock(), plannedBuilding = hall)
+            val building = city.copy(buildings = listOf(hall), construction = order,
+                workers = List(5) { city.workers.single().copy(id = UUID.randomUUID(), homeId = null) })
+            val entry = hall.entrance
+            val spawn = requireNotNull(admission.pioneer(building, world, 4).point)
+            spawn shouldBe CivPosition(entry.x, entry.y - 1, entry.z + 1)
+            val next = spawn.copy(z = spawn.z + 1)
+            citizenRouteCellAllowed(building, emptySet(), spawn.x, spawn.z) shouldBe true
+            citizenRouteCellAllowed(building, emptySet(), next.x, next.z) shouldBe true
+            citizenStandable(world, next) shouldBe true
+            citizenPacketStepClear(world, spawn.point(), next.point(), false) shouldBe true
+            world.heightReads shouldBe 2
+            val deferred = building.copy(construction = null, deferredConstruction = listOf(order))
+            admission.pioneer(deferred, world, 4).point shouldBe spawn
+            world.heightReads shouldBe 4
+
+            world.heightReads = 0
+            val unrelatedOrder = building.copy(construction = order.copy(plannedBuilding = hall.copy(schematicId = "test/other")))
+            admission.pioneer(unrelatedOrder, world, 4).point shouldBe behindBarrel
+            val active = building.copy(buildings = listOf(hall.copy(phase = BuildingPhase.ACTIVE)), construction = null)
+            val indoor = CivsCitizenAdmissions({ _, _, _, _ -> true }, { _, body ->
+                !body.contains(behindBarrel.x + .5, behindBarrel.y.toDouble(), behindBarrel.z + .5)
+            })
+            indoor.pioneer(active, world, 4).point shouldBe behindBarrel
+            world.heightReads shouldBe 0
+        }
+    }
+
     test("an unloaded approach stays unloaded and the depot fallback refuses leaves and an isolated door") {
         foundingCamp(69, 66, entryZ = 15) { world, city, admission ->
             val hall = city.buildings.single()

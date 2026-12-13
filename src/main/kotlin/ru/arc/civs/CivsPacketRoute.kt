@@ -50,6 +50,7 @@ internal class CitizenPacketRoute(
         var profileChecked = false
         var corridorChecked = false
         var checkLocalStep = false
+        var landingChecked = false
 
         private fun projection(at: CitizenPoint): Double = if (length < .000001) 0.0 else
             (((at.x - start.x) * (point.x - start.x) + (at.y - start.y) * (point.y - start.y) +
@@ -228,9 +229,9 @@ internal class CitizenPacketRoute(
         for (x in floor(min(from.x, to.x) - .299).toInt()..floor(max(from.x, to.x) + .299).toInt())
             for (z in floor(min(from.z, to.z) - .299).toInt()..floor(max(from.z, to.z) + .299).toInt()) {
                 if (passing) {
-                    // A flat bend can cross a hot floor between its ends. Match the damage probe beneath the feet.
+                    // A bend can cross a hot floor between its ends. Match the damage probe beneath the feet.
                     if (!citizenChunkReady(world, x shr 4, z shr 4)) return Double.POSITIVE_INFINITY
-                    for (y in floor(from.y - .1).toInt()..floor(from.y + 1.799).toInt())
+                    for (y in floor(min(from.y, to.y) - .1).toInt()..floor(max(from.y, to.y) + 1.799).toInt())
                         if (y !in minimumY until maximumY || world.getBlockAt(x, y, z).type in CITIZEN_LEISURE_HAZARDS)
                             return Double.POSITIVE_INFINITY
                 }
@@ -297,7 +298,7 @@ internal class CitizenPacketRoute(
         (bodyContactAllowed || citizenSlideBody(org.bukkit.util.Vector(from.x, from.y, from.z), org.bukkit.util.Vector(to.x, to.y, to.z),
             .299, height - .002, .299, avoiding) == null)
 
-    /** A local bend on an already straight walk. Never block a waypoint or submit a search for a neighbour. */
+    /** A local bend on an admitted walk. Never block a waypoint or submit a search for a neighbour. */
     internal fun passingSpeed(frame: CitizenPedestrians?, id: UUID, at: Location, speed: Double): Double {
         if (frame == null || searching || finished || failure != null) return speed
         val first = path.peekFirst() ?: return speed
@@ -306,6 +307,8 @@ internal class CitizenPacketRoute(
         val canBend = frame.tick >= nextPassingAttempt
         val strolling = admitLocalStep != null
         if (!canBend && !strolling) return speed
+        if (strolling && canBend && frame.canCheckLanding && !first.landingChecked &&
+            path.size >= 6 && tryLandingPass(frame, id, at)) return speed
         val from = at.point()
         val length = sqrt(from.distanceSquared(first.point))
         if (length < .0001) return speed
@@ -324,6 +327,64 @@ internal class CitizenPacketRoute(
             return speed * .5
         }
         return speed
+    }
+
+    /** Shift a right-angle turn to the next lane on the same step. Keep both ends and all four local edges. */
+    private fun tryLandingPass(frame: CitizenPedestrians, id: UUID, at: Location): Boolean {
+        val entries = path.iterator()
+        val approach = entries.next()
+        val before = entries.next()
+        val landing = entries.next()
+        val after = entries.next()
+        val down = landing.action == CitizenRouteAction.STEP && landing.point.y < before.point.y
+        if (!down && (after.action != CitizenRouteAction.STEP || after.point.y <= landing.point.y)) return false
+        val end = entries.next()
+        // Only untouched local walk edges and one step. Never replace a traversal or a previous detour.
+        if (!before.checkLocalStep || !landing.checkLocalStep || !after.checkLocalStep || !end.checkLocalStep ||
+            before.action != CitizenRouteAction.WALK || end.action != CitizenRouteAction.WALK ||
+            (if (down) after else landing).action != CitizenRouteAction.WALK) return false
+        // Read the same footprint from the upper corner to the lower street in either travel direction.
+        val high = if (down) approach.point else end.point
+        val top = if (down) before.point else after.point
+        val foot = landing.point
+        val middle = if (down) after.point else before.point
+        val low = if (down) end.point else approach.point
+        // Wait for the queued exit. Folding either end back onto its neighbour makes a U-turn.
+        val next = entries.next().point
+        val highNeighbour = if (down) approach.start else next
+        val lowNeighbour = if (down) next else approach.start
+        val dx = foot.x - top.x
+        val dz = foot.z - top.z
+        val sx = high.x - top.x
+        val sz = high.z - top.z
+        if (high.y != top.y || low.y != foot.y || middle.y != foot.y ||
+            abs(dx) + abs(dz) != 1.0 || abs(sx) + abs(sz) != 1.0 || dx * dz != 0.0 || dx * sx + dz * sz != 0.0 ||
+            middle.x != foot.x + dx || middle.z != foot.z + dz || low.x != middle.x + dx || low.z != middle.z + dz ||
+            (highNeighbour.x - high.x) * dx + (highNeighbour.z - high.z) * dz > .000001 ||
+            (lowNeighbour.x - low.x) * sx + (lowNeighbour.z - low.z) * sz > .000001 ||
+            !frame.reserveLandingPass(id, at, foot, dx, dz, sx, sz)) return false
+        // Consume this approach even on denial. A walker turning in place cannot pay for it twice.
+        approach.landingChecked = true
+        nextPassingAttempt = frame.tick + 20
+        fun across(p: CitizenPoint) = p.copy(x = p.x + sx, z = p.z + sz)
+        val points = if (down) listOf(across(foot), across(middle), across(low), low)
+            else listOf(across(low), across(middle), across(foot), high)
+        var previous = approach.point
+        val admit = requireNotNull(admitLocalStep)
+        val bend = points.map { to ->
+            val action = if (previous.y == to.y) CitizenRouteAction.WALK else CitizenRouteAction.STEP
+            if (!admit(previous, to) ||
+                !checkedStepCost(previous, CitizenPlannedStep(to, action), passing = true).isFinite()) return true
+            Waypoint(previous, to, corner = false, action = action).also {
+                it.corridorChecked = true
+                it.checkLocalStep = true
+                previous = to
+            }
+        }
+        repeat(5) { path.removeFirst() }
+        for (step in bend.asReversed()) path.addFirst(step)
+        path.addFirst(approach)
+        return true
     }
 
     private fun bendWalk(from: CitizenPoint, dx: Double, dz: Double, neighbour: CitizenPedestrians.Encounter): Boolean {
@@ -706,9 +767,9 @@ internal class CitizenPacketRoute(
         // Route gravity has its own budget; a full-block drop must not consume the
         // horizontal walk. Bound each fall to one route level and the player sweep.
         val fallStride = ((fallingSpeed + .08) * .98).coerceAtMost(1.0)
-        fun fallInPlace(): Location? {
+        fun fallInPlace(allowStart: Boolean = false): Location? {
             val entry = path.firstOrNull() ?: return null
-            if (fallingSpeed == 0.0 || !gravityStep(entry, from.y)) return null
+            if (!allowStart && fallingSpeed == 0.0 || !gravityStep(entry, from.y)) return null
             val candidate = fall(from, from.clone().also { it.y = max(entry.point.y, from.y - fallStride) }) ?: return null
             val end = CitizenPoint(candidate.x, candidate.y, candidate.z)
             return candidate.takeIf { it.y < from.y - .000001 && permits(observed, end) &&
@@ -740,6 +801,7 @@ internal class CitizenPacketRoute(
             else finished = true
         }
         var usedGravity = false
+        var settling: Location? = null
         var previousDirection: org.bukkit.util.Vector? = null
         var steppedStair = false
         var checkedProfile: Map<CivPosition, CitizenCollisionSnapshot>? = null
@@ -828,8 +890,21 @@ internal class CitizenPacketRoute(
             // Waypoint support alone cannot authorize a packet step over that hole.
             if (entry.action == CitizenRouteAction.WALK && entry.start.y == next.y && a.y == next.y && b.y == next.y && profile == null &&
                 !flatSupportClear(a, b, movingEnd = true)) { fail("path-changed"); break }
-            if (!permits(a, b) || !(if (descending || profile != null) citizenPacketSegmentClear(world, a, b, false, a, null)
-                    else citizenPacketStepClear(world, a, b, false))) {
+            if (!permits(a, b)) { fail("movement-blocked"); break }
+            val clear = if (descending || profile != null) citizenPacketSegmentClear(world, a, b, false, a, null)
+                else citizenPacketStepClear(world, a, b, false)
+            if (!clear) {
+                // A step can hand off its centre before gravity has settled. A low ceiling ahead
+                // can fit the landed walker while blocking the airborne chord. Finish the drop first.
+                if (descending && a.y > entry.start.y + .0001) {
+                    val landed = a.copy(y = entry.start.y)
+                    if (citizenWalkingSupported(world, landed) &&
+                        citizenPacketSegmentClear(world, landed, b.copy(y = landed.y), false, landed, null)) {
+                        if (moved) break
+                        settling = fallInPlace(allowStart = true)
+                        if (settling != null) break
+                    }
+                }
                 fail("movement-blocked"); break
             }
             val origin = CitizenPoint(from.x, from.y, from.z)
@@ -862,7 +937,7 @@ internal class CitizenPacketRoute(
             if (remaining < .000001 || advance < .000001) break
         }
         if (!moved) {
-            point = fallInPlace() ?: return null
+            point = settling ?: fallInPlace() ?: return null
             earned += path.firstOrNull()?.walked(observed, CitizenPoint(point.x, point.y, point.z)) ?: 0.0
             usedGravity = true
         }

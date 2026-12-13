@@ -9,6 +9,102 @@ import org.bukkit.Material
 import java.util.UUID
 
 class CivsCitizenWanderExitTest : FunSpec({
+    for (upgrade in listOf(false, true)) test("a resident leaves the hall on foot during " +
+        if (upgrade) "a live upgrade" else "its first construction") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            // Relative to the entrance. Auto1 woke behind the barrel, Auto4 nine cells inside.
+            val door = CivPosition(0, 64, 0)
+            val control = CivPosition(1, 64, -1)
+            val hall = h.city.buildings.single().copy(entrance = door, control = control,
+                bounds = CivBox(CivPosition(-12, 61, -21), CivPosition(12, 82, -1)),
+                phase = if (upgrade) BuildingPhase.ACTIVE else BuildingPhase.CONSTRUCTING)
+            val plan = hall.copy(level = if (upgrade) 2 else 1, phase = BuildingPhase.CONSTRUCTING)
+            val order = CivConstruction(UUID(0, 76), hall.id, plan.level, 100, 8, ConstructionPhase.READY_TO_PLACE,
+                Stock(), plannedBuilding = plan)
+            h.city = h.city.copy(autonomy = CivAutonomy(), inventory = CivInventory(CivStorageMode.PHYSICAL),
+                buildings = listOf(hall), construction = order)
+            h.world.getBlockAt(1, 64, -1).type = Material.BARREL
+            h.paper.server.onlinePlayers.single().teleport(Location(h.world, 6.5, 64.0, 2.5))
+            val actor = h.actor()
+            val start = if (upgrade) Location(h.world, .5, 64.0, -8.5) else Location(h.world, 1.5, 64.0, -1.5)
+            actor.npc.teleport(start)
+            citizenDepartureBuilding(h.city, start) shouldBe null
+            val deferred = h.city.copy(construction = null, deferredConstruction = listOf(order))
+            citizenDepartureBuilding(deferred, start, stroll = true) shouldBe hall
+            val extra = plan.copy(bounds = plan.bounds.copy(max = plan.bounds.max.copy(x = 14)))
+            val expanded = deferred.copy(deferredConstruction = listOf(order.copy(plannedBuilding = extra)))
+            citizenDepartureBuilding(expanded, start, stroll = true) shouldBe null
+            citizenDepartureBuilding(expanded, start) shouldBe null
+            citizenDepartureBuilding(h.city, door.location(h.world), stroll = true) shouldBe null
+            h.navigationNow = 2_000
+            val routes = h.owner.javaClass.getDeclaredField("routes").run {
+                isAccessible = true
+                get(h.owner) as CivsCitizenRoutes
+            }
+            routes.startWander(actor, h.city, hall, false, 2_000L, false)
+            val walk = requireNotNull(actor.route?.wanderWalk)
+            walk.allowedBuildings shouldBe setOf(hall.id)
+            walk.permitsStep(door.point(), door.point().copy(z = -.5), .3) shouldBe false
+            for (tick in 1..220) {
+                val before = actor.npc.location
+                h.navigate()
+                val at = actor.npc.location
+                (at.distance(before) < .3) shouldBe true
+                citizenPacketBodyClear(h.world, at.point(), false) shouldBe true
+                if (at.z >= .3) break
+            }
+            withClue(actor.npc.location) { (actor.npc.location.z >= .3) shouldBe true }
+            h.pendingNavigationWorkers shouldBe 0
+            h.deliveries shouldBe 0
+            h.steps shouldBe emptyList()
+        }
+    }
+
+    for (directed in listOf(false, true)) test("a deferred extension stops an in-flight " +
+        if (directed) "exit to the door" else "local stroll") {
+        residentRuntime(workerId = UUID(0, 42)) { h ->
+            for (x in -1..1) for (z in -2..1) h.world.loadChunk(x, z)
+            val door = CivPosition(0, 64, 0)
+            val hall = h.city.buildings.single().copy(entrance = door, anchor = door.copy(y = 63), control = CivPosition(1, 64, -1),
+                bounds = CivBox(CivPosition(-12, 61, -21), CivPosition(12, 82, -1)))
+            val planned = hall.copy(level = 2, phase = BuildingPhase.CONSTRUCTING)
+            val order = CivConstruction(UUID(0, 76), hall.id, 2, 100, 8, ConstructionPhase.READY_TO_PLACE,
+                Stock(), plannedBuilding = planned, batches = CivConstructionBatches(100, 16),
+                materials = mapOf("STONE" to 12L), payment = CivConstructionPayment())
+            h.city = h.city.copy(autonomy = CivAutonomy(), inventory = CivInventory(CivStorageMode.PHYSICAL),
+                buildings = listOf(hall), construction = order)
+            h.paper.server.onlinePlayers.single().teleport(Location(h.world, 6.5, 64.0, 2.5))
+            val actor = h.actor()
+            actor.npc.teleport(Location(h.world, .5, 64.0, -2.5))
+            h.navigationNow = 2_000
+            val routes = h.owner.javaClass.getDeclaredField("routes").run {
+                isAccessible = true
+                get(h.owner) as CivsCitizenRoutes
+            }
+            routes.startWander(actor, h.city, hall, false, 2_000L, false)
+            val walk = requireNotNull(actor.route?.wanderWalk)
+            if (directed) {
+                routes.cancelRoute(actor)
+                actor.wander.exitWalk = walk
+                routes.startRoute(actor, h.world, door, 2_000, idleAnchor = door) shouldBe true
+            }
+            val leaving = requireNotNull(actor.route)
+            h.city = CivsConstructionRules.defer(h.city, order)
+            h.navigate()
+            (actor.route === leaving) shouldBe true
+            val before = actor.npc.location
+            val changed = planned.copy(bounds = planned.bounds.copy(max = planned.bounds.max.copy(z = 0)))
+            h.city = h.city.copy(deferredConstruction = listOf(order.copy(plannedBuilding = changed)))
+            h.navigate()
+            actor.route shouldBe null
+            actor.npc.location.point() shouldBe before.point()
+            if (directed) {
+                actor.wander.exitWalk = walk
+                routes.startRoute(actor, h.world, door, 2_100, idleAnchor = door) shouldBe false
+            }
+        }
+    }
+
     test("a miner outside the post may clear a trailing heel but may not turn back into the plot") {
         residentRuntime { h ->
             val door = CivPosition(14, 64, 10)

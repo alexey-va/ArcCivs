@@ -218,7 +218,25 @@ internal class CivsCitizenShelters(
         val home = reservedHome(actor, city, worker) ?: return null
         val mask = floors.get(city, home) ?: return null
         val floorY = actor.shelter?.y ?: return null
-        return roomPose(actor, home, mask, floorY, feet, occupied)
+        return roomPose(actor, home, mask, floorY, feet, sleepOccupied(actor, city, occupied))
+    }
+
+    // A night place reserves both the lying body and the wake-up stance, even with movement collisions off.
+    // Snapshot this settlement once at selection or final placement, never for a route step or floor probe.
+    private fun sleepOccupied(actor: CitizenActor, city: Settlement,
+                              occupied: List<BoundingBox> = collisions.shelterOccupied(actor)): List<BoundingBox> {
+        if (runtime.entityCollisions) return occupied
+        return buildList {
+            addAll(occupied)
+            for (worker in city.workers) {
+                val other = runtime.actors[worker.id] ?: continue
+                if (other === actor || other.cityId != city.id || other.worldId != actor.worldId) continue
+                val pose = if (other.sleeping) other.sleepPose else other.shelterPose?.takeIf { other.sheltering }
+                if (pose == null || !other.npc.isValid) continue
+                add(pose.bounds)
+                (other.sleepOrigin ?: other.shelterFeet)?.let { add(citizenStandingBounds(it, other.npc.scale)) }
+            }
+        }
     }
 
     private fun roomPose(actor: CitizenActor, home: CivBuilding, mask: CivSleepingFloorMask, floorY: Int,
@@ -249,7 +267,7 @@ internal class CivsCitizenShelters(
 
     fun reserveShelter(actor: CitizenActor, city: Settlement, worker: CivWorker, world: World,
                        safe: (CivPosition, Location) -> Boolean = { _, _ -> true }): CivPosition? {
-        val occupied = collisions.shelterOccupied(actor)
+        val occupied = sleepOccupied(actor, city)
         val at = actor.npc.location
         val ready = hashMapOf<CitizenChunks, Boolean>()
         var remaining = 80

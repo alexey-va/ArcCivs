@@ -202,7 +202,8 @@ internal class CivsCitizenMotion(
             }
             val waitMillis = routes.observeArrivalWaitMillis(actor, route)
             if (route.trip?.validFor(city) == false ||
-                route.traversalTerritory != null && route.motion.nextTraversal != null && route.traversalTerritory?.matches(city) == false) {
+                route.traversalTerritory != null && (route.idleAnchor != null || route.motion.nextTraversal != null) &&
+                    route.traversalTerritory?.matches(city) == false) {
                 // Replan from the observed position after a building change; this is not a stuck-route recovery.
                 routes.cancelForContinuation(actor, city, route)
                 continue

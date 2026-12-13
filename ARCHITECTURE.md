@@ -552,8 +552,11 @@ Movement revalidates live collision and support before accepting a step and
 spends a tick's remaining distance across clear waypoints, without
 banking time behind an obstruction or cutting through a step or corner.
 On descending terrain, horizontal walking speed and bounded falling velocity
-advance independently. Swept feet and the actual packet chord still validate
-collision; reaching a lower intermediate cell does not insert a landing pause.
+advance independently. If a low ceiling blocks the next airborne stride,
+the walker can finish the drop in the current column. This requires actual
+support and clearance ahead at the landed height. Each downward step must
+pass the ordinary permission, body, collision and gravity checks. An open
+descent keeps its normal horizontal stride.
 An interrupted ladder route can settle onto real support in its current column.
 Preparation and replanning never consume the walking timeout or stall clock.
 Capacity, capture and search-budget failures back off and retry without safe
@@ -784,18 +787,27 @@ on waking. Support and standing headroom are rechecked during sleep. If the head
 is blocked, the shared recovery budget can select a clear spot in the same home
 through a clear swept sleeping envelope; without room the low pose is retained
 without work or travel. A cramped shelter does not start a sleeping pose.
+With movement collisions disabled, a shelter reservation and the final
+sleeping pose still account for nearby residents' sleeping bodies and
+standing room on waking. The town's reservations are read once per choice,
+outside the floor probes and walking loop.
 An unassigned adult with an active home can first appear on a safe public
 cell next to that home. An explicit admission point takes priority. The depot
 remains the fallback within the same 117-candidate cap. Residents already
 present start walks at their current feet.
-While the founding hall is still a SITE, a free adult without an active home
-can arrive on the ground just outside it, including after a restart. The
+While the founding hall is a SITE or its first matching construction
+is underway, a free adult without an active home can arrive on the ground
+just outside it, including after a restart. The
 three entrance lanes share the usual limit of 13 loaded heightmap reads.
 When sleeping residents fill the first row, the surveyed second row is also
 eligible under the same visibility, clearance, occupancy and exit checks.
 The starting position and at least one reachable step must both be public.
 A viewer who can see the camp keeps a visible admission. This keeps arrivals
 off isolated doorway ledges and tree crowns while the first street is unfinished.
+Residents already on the camp plot may take a one-way walk out. An active
+home or hall undergoing an upgrade retains this exit only when the plot
+and entrance are unchanged. Both active and deferred orders count. Local
+steps and a handoff to the door navigator recheck the layout before moving.
 
 When watched, free adults can choose different destinations around town,
 including the plan board, park, tavern, bakery, library and residential streets.
@@ -814,7 +826,10 @@ looks towards the landmark and pauses for 2–6.5 seconds before choosing again.
 Contact can interrupt the pause to clear a passage. When physical collisions
 are disabled, a visible walker following another on level ground can shorten
 its stride by up to half. Spacing uses the current pedestrian positions.
-At most four passing manoeuvres per frame may check terrain. Work and
+At most four passing manoeuvres per frame may check terrain. One of these
+can shift a four-edge turn by one block to pass a stationary resident beside
+a step. Both ends are preserved. A full crowd bucket, an occupied detour,
+a reversal or an unsafe floor leaves the original route intact. Work and
 delivery speeds stay unchanged. The worker preparing
 retained streets builds at most 12 shared distance tables of 4096 grades each.
 Smaller settlements and streets without a retained connection can use a

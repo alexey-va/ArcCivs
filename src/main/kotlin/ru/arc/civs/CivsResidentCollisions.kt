@@ -30,11 +30,49 @@ internal class CitizenPedestrians(val tick: Long) {
 
     private val cells = Long2ObjectOpenHashMap<MutableList<Body>>()
     private var attempts = 4
+    private var hasStanding = false
+    private var landingAttempted = false
+    val canCheckLanding get() = hasStanding && !landingAttempted && attempts > 0
 
     fun add(id: UUID, world: UUID, at: CitizenPoint, scale: Double, height: Double, heading: Float?) {
         val key = Chunk.getChunkKey(floor(at.x).toInt() shr 2, floor(at.z).toInt() shr 2)
         val bucket = cells[key] ?: ArrayList<Body>(2).also { cells[key] = it }
-        if (bucket.size < 6) bucket += Body(id, world, at, .3 * scale, height, heading)
+        if (bucket.size < MAX_BODIES_PER_CELL) {
+            bucket += Body(id, world, at, .3 * scale, height, heading)
+            if (heading == null) hasStanding = true
+        }
+    }
+
+    /** One stationary body occupies the lower landing. Do not trade it for a neighbour on the parallel lane. */
+    fun reserveLandingPass(id: UUID, at: Location, foot: CitizenPoint, dx: Double, dz: Double, sx: Double, sz: Double): Boolean {
+        if (!canCheckLanding) return false
+        val self = cells[Chunk.getChunkKey(at.blockX shr 2, at.blockZ shr 2)]?.firstOrNull { it.id == id } ?: return false
+        val x = floor(foot.x).toInt() shr 2
+        val z = floor(foot.z).toInt() shr 2
+        var blocked = false
+        for (i in x - 1..x + 1) for (j in z - 1..z + 1) {
+            val bucket = cells[Chunk.getChunkKey(i, j)] ?: continue
+            // A full cell may have omitted the person blocking the alternative lane.
+            if (bucket.size == MAX_BODIES_PER_CELL) return false
+            for (other in bucket) {
+                if (other === self || other.world != self.world || other.at.y >= foot.y + self.height + 1.0 ||
+                    foot.y >= other.at.y + other.height) continue
+                val rx = other.at.x - foot.x
+                val rz = other.at.z - foot.z
+                val forward = rx * dx + rz * dz
+                val side = rx * sx + rz * sz
+                val clearance = self.half + other.half + .06
+                if (forward in -1.0 - clearance..2.0 + clearance && abs(side - 1.0) < clearance) return false
+                if (abs(forward - 2.0) < clearance && side in -clearance..1.0 + clearance) return false
+                if (other.heading == null && other.at.y == foot.y && forward in 0.0..1.0 && abs(side) < clearance) blocked = true
+            }
+        }
+        if (blocked) {
+            // At most one of the four terrain checks can cover a landing in this frame.
+            landingAttempted = true
+            attempts--
+        }
+        return blocked
     }
 
     /** Probe nine four-block cells at most. Only four walkers per frame can check a bend against terrain. */
@@ -78,6 +116,8 @@ internal class CitizenPedestrians(val tick: Long) {
         if (nearest != null) attempts--
         return nearest ?: leader
     }
+
+    private companion object { const val MAX_BODIES_PER_CELL = 6 }
 }
 
 /**

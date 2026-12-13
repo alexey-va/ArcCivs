@@ -202,6 +202,7 @@ internal class CivsCitizenRoutes(
         val finalFoodFeet = if (nightFeet == null && foodTarget != null)
             storageFeet(world, resolved) ?: return false else null
         val leaving = actor.wander.exitWalk?.takeIf { idleAnchor == target && it.departureBuilding?.entrance == target }
+        if (leaving != null && !leaving.territory.matches(city)) return false
         val exitFeet = leaving?.let { CivsControlRouteProof.standing(world, target, allowDoors = true) ?: return false }
         val entranceFeet = gate?.feet ?: shelterEntrance?.second ?: exitFeet
         val to = nightFeet ?: entranceFeet?.let { Location(world, it.x, it.y, it.z) } ?:
@@ -341,7 +342,8 @@ internal class CivsCitizenRoutes(
                 it.entranceBuilding = gate?.gate ?: shelterEntrance?.first?.id
                 it.deferredGate = gateOption?.takeIf { option -> option.feet == null }?.approach
                 it.triedEntrances = attempted
-                if (specialTraversal && trip == null) it.traversalTerritory = territory
+                // A directed exit keeps the one-way plot permission even after the local walk ends.
+                if (leaving != null || specialTraversal && trip == null) it.traversalTerritory = territory
             }
         workRuntime.bindMineAccess(actor, city, requireNotNull(actor.route))
         actor.route?.progressTick = runtime.navigationTick
@@ -392,7 +394,7 @@ internal class CivsCitizenRoutes(
         val frame = workFrame(city.id)?.takeIf { it.territory.matches(city) } ?: return
         val from = actor.npc.location
         val world = actor.npc.world
-        val departure = citizenDepartureBuilding(city, from)
+        val departure = citizenDepartureBuilding(city, from, stroll = true)
         val short = needsWanderStop(actor, city)
         val walk = CitizenWanderWalk(home, outsideHome, frame.territory, actor.plan.token, now, actor.wander.legLimit(short),
             departure, CivPosition(from.blockX, from.blockY, from.blockZ), frame.roads)
@@ -437,7 +439,7 @@ internal class CivsCitizenRoutes(
         // Consult the shared publication only when choosing more steps or after a plot change.
         if (same && !extending) return true
         if (!same && (!civsSameBuildingGeometry(walk.home, city.building(walk.home.id)) || walk.departureBuilding?.let {
-                !civsSameBuildingGeometry(it, city.building(it.id)) || city.construction?.buildingId == it.id
+                !civsSameBuildingGeometry(it, city.building(it.id)) || !citizenMayLeaveBuilding(city, it, stroll = true)
             } == true)) return false
         val frame = workFrame(city.id)?.takeIf { it.territory.matches(city) } ?: return false
         if (same && frame.roads === walk.streets) return true

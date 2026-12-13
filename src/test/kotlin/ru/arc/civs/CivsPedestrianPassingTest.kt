@@ -11,6 +11,85 @@ import java.util.UUID
 import kotlin.math.abs
 
 class CivsPedestrianPassingTest : FunSpec({
+    test("a full cell cannot vouch for a free lane on the other side of a step") {
+        MockBukkitTestRuntime.open().use { paper ->
+            val world = ResidentRuntimeWorld().also(paper.server::addWorld)
+            val walker = UUID(0, 1)
+            val at = Location(world, 12259.5, 69.0, 9647.5)
+            val foot = CitizenPoint(12257.5, 68.0, 9648.5)
+            val frame = CitizenPedestrians(1)
+            frame.add(walker, world.uid, at.point(), 1.0, 1.8, 90f)
+            frame.add(UUID(0, 2), world.uid, foot.copy(z = 9649.108), 1.0, 1.8, null)
+            for (i in 0..3) frame.add(UUID(1, i.toLong()), world.uid, foot.copy(x = 12256.5, z = foot.z + i), 1.0, 1.8, null)
+            frame.add(UUID(0, 3), world.uid, foot.copy(x = 12259.5, y = 69.0), 1.0, 1.8, null)
+            frame.add(UUID(0, 4), world.uid, foot.copy(x = 12258.5, z = 9649.5), 1.0, 1.8, null)
+            frame.reserveLandingPass(walker, at, foot, 0.0, 1.0, 1.0, 0.0) shouldBe false
+            frame.canCheckLanding shouldBe true
+        }
+    }
+
+    test("Auto1 strolls round a stationary builder on a step once and keep the original way out if unsafe") {
+        MockBukkitTestRuntime.open().use { paper ->
+            var reads = 0
+            val world = object : ResidentRuntimeWorld() {
+                override fun getBlockAt(x: Int, y: Int, z: Int) = super.getBlockAt(x, y, z).also { reads++ }
+            }.also(paper.server::addWorld)
+            for (z in 602..603) world.loadChunk(766, z)
+            // Auto1 south of the hall. Both parallel lanes have a full drop at the corner.
+            for (x in 12257..12259) {
+                world.getBlockAt(x, 68, 9647).type = if (x == 12257) Material.DIRT else Material.COARSE_DIRT
+            }
+            for (x in 12257..12258) for (z in 9648..9651) world.getBlockAt(x, 67, z).type = Material.COARSE_DIRT
+            val street = (12259 downTo 12257).map { CitizenPoint(it + .5, 69.0, 9647.5) } +
+                (9648..9651).map { CitizenPoint(12257.5, 68.0, it + .5) }
+            val builder = CitizenPoint(12257.5, 68.0, 9649.108)
+            val id = UUID(0, 5)
+            fun pass(up: Boolean, obstacle: Material = Material.AIR, turn: Boolean = false) {
+                val safe = obstacle == Material.AIR
+                world.getBlockAt(12258, 67, 9648).type =
+                    if (obstacle == Material.MAGMA_BLOCK) obstacle else Material.COARSE_DIRT
+                for (y in 68..69) world.getBlockAt(12258, y, 9649).type =
+                    if (obstacle == Material.IRON_DOOR) obstacle else Material.AIR
+                val path = if (turn) street.dropLast(1) + CitizenPoint(12258.5, 68.0, 9650.5) else street
+                val points = if (up) path.asReversed() else path
+                var at = points.first().let { Location(world, it.x, it.y, it.z, if (up && !turn) 180f else 90f, 0f) }
+                val end = points.last().let { Location(world, it.x, it.y, it.z) }
+                val route = CitizenPacketRoute(world, at, end, { true }, { _, _ -> true }, { 1.0 })
+                route.readyWanderPath(points.drop(1).take(5)) { _, _ -> true }
+                var attempts = 0
+                var held = 0
+                repeat(170) { tick ->
+                    if (tick == 1) route.appendWanderPath(points.takeLast(1), at.point()) shouldBe true
+                    val frame = CitizenPedestrians(tick.toLong())
+                    frame.add(id, world.uid, at.point(), 1.0, 1.8, at.yaw)
+                    frame.add(UUID(0, 1), world.uid, builder, 1.0, 1.8, null)
+                    val before = reads
+                    val speed = route.passingSpeed(frame, id, at, .5)
+                    if (reads > before) attempts++
+                    if (!safe && attempts > 0 && held < 65) {
+                        held++
+                        return@repeat
+                    }
+                    val next = route.move(at, speed) { true } ?: at
+                    if (turn) (route.finished || next.distanceSquared(at) > .000001) shouldBe true
+                    else if (safe) (abs(next.x - builder.x) >= .6 || abs(next.z - builder.z) >= .6) shouldBe true
+                    else if (next.z > 9647.7) next.x shouldBe builder.x
+                    at = next
+                }
+                attempts shouldBe if (turn) 0 else 1
+                route.failure shouldBe null
+                route.finished shouldBe true
+                (at.distanceSquared(end) < .000001) shouldBe true
+            }
+            for (up in listOf(false, true)) {
+                pass(up)
+                pass(up, Material.MAGMA_BLOCK)
+                pass(up, Material.IRON_DOOR)
+                pass(up, turn = true)
+            }
+        }
+    }
+
     test("Auto1 strolls keep their distance on the same street without spending a passing lane") {
         MockBukkitTestRuntime.open().use { paper ->
             var reads = 0

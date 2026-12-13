@@ -91,9 +91,24 @@ internal fun citizenShelterEntrance(city: Settlement, home: CivBuilding, from: L
     return null
 }
 
-internal fun citizenDepartureBuilding(city: Settlement, at: Location): CivBuilding? = city.buildings.singleOrNull { building ->
-    building.phase == BuildingPhase.ACTIVE && !building.type.isInfrastructure && building.type != BuildingType.DECORATION &&
-        city.construction?.buildingId != building.id && building.bounds.contains(at.blockX, at.blockY, at.blockZ)
+internal fun citizenDepartureBuilding(city: Settlement, at: Location): CivBuilding? =
+    citizenDepartureBuilding(city, at, stroll = false)
+
+internal fun citizenDepartureBuilding(city: Settlement, at: Location, stroll: Boolean): CivBuilding? =
+    city.buildings.singleOrNull { b ->
+        if (b.type.isInfrastructure || b.type == BuildingType.DECORATION ||
+            !b.bounds.contains(at.blockX, at.blockY, at.blockZ)) return@singleOrNull false
+        citizenMayLeaveBuilding(city, b, stroll)
+    }
+
+internal fun citizenMayLeaveBuilding(city: Settlement, building: CivBuilding, stroll: Boolean): Boolean {
+    if (building.phase != BuildingPhase.ACTIVE) return stroll && citizenFoundingCamp(city, building)
+    val order = city.constructionOrder(building.id) ?: return true
+    // A sleeping resident may still be inside an occupied home when the upgrade begins.
+    // Do not extend the departure permission to a new plot or a moved entrance.
+    val planned = order.plannedBuilding
+    return stroll && (building.type == BuildingType.TOWN_HALL || building.type.isResidence) && planned?.id == building.id &&
+        planned.type == building.type && planned.bounds == building.bounds && planned.entrance == building.entrance
 }
 
 /** Choose a loaded public exit if possible. An unobserved exit asks the chunk owner for its approach. */

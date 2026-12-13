@@ -183,7 +183,7 @@ internal class CivsCitizenAdmissions(
         val camp = if (entrance == null && city.autonomy != null && worker != null && plan != null &&
             freeArrival(city, worker, plan)) {
             city.buildings.firstOrNull { it.type == BuildingType.TOWN_HALL }?.takeIf { hall ->
-                hall.control == storage && civsAutonomousHallSite(city, hall) && city.construction?.buildingId != hall.id
+                hall.control == storage && citizenFoundingCamp(city, hall)
             }
         } else null
         val watchedCamp = camp != null && storage != null && citizenHasViewer(city.worldId, storage.point(), viewers, viewerRange)
@@ -293,6 +293,18 @@ internal class CivsCitizenAdmissions(
 }
 
 private const val CITIZEN_SPAWN_SAMPLE_LIMIT = 16
+
+/** The founding camp still needs an outdoor entrance while its first floor is being built. */
+internal fun citizenFoundingCamp(city: Settlement, hall: CivBuilding): Boolean {
+    if (!civsFoundingHall(city, hall)) return false
+    val order = city.constructionOrder(hall.id)
+    return when (hall.phase) {
+        BuildingPhase.SITE -> order == null
+        BuildingPhase.CONSTRUCTING -> order != null && order.targetLevel == 1 &&
+            civsSameBuildingGeometry(hall, order.plannedBuilding)
+        BuildingPhase.ACTIVE -> false
+    }
+}
 
 private data class CitizenAdmission(val cityId: UUID, val workerId: UUID, val plan: CitizenPlan?, val reason: String,
     val at: Long, val chunk: Map<String, Any?>?, val retry: CitizenRetry?, val spawn: CitizenSpawnSearch?)

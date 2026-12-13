@@ -145,6 +145,60 @@ class CivsSleepingFloorsTest : FunSpec({
         }
     }
 
+    for (firstAtHome in listOf(false, true))
+        test("two residents use different sleeping and wake-up places when collisions are off, first at home=$firstAtHome") {
+            residentRuntime(workerId = UUID(0, 1), server = CivsWorksiteServerFixture()) { h ->
+                h.navigationSettings = h.navigationSettings.copy(entityCollisions = false)
+                h.recreateResidents()
+                for (x in -2..2) for (z in -1..1) h.world.loadChunk(x, z)
+                val hall = h.city.buildings.single().copy(bounds =
+                    CivBox(CivPosition(-5, 63, -4), CivPosition(8, 68, 4)))
+                val neighbour = CivWorker(UUID(0, 2), "Neighbour", null, homeId = hall.id)
+                h.city = h.city.copy(buildings = listOf(hall),
+                    workers = h.city.workers.map { it.copy(homeId = hall.id) } + neighbour)
+                val bed = CivPosition(2, 64, 2)
+                val other = CivPosition(6, 64, 2)
+                val floor = buildSet {
+                    add(bed)
+                    add(CivPosition(1, 64, 2)) // Different feet, inside the first lying body.
+                    add(other)
+                    for (x in 0..7) for (z in 1..3) add(CivPosition(x, 64, z))
+                }
+                h.sleepingFloorSource = { CompletableFuture.completedFuture(CivSleepingFloorMask(floor)) }
+                h.owner.pulse(2_000)
+                val first = h.actor()
+                val second = h.actor(neighbour.id)
+                first.npc.teleport(Location(h.world, if (firstAtHome) 2.5 else -3.5, 64.0, 2.5))
+                second.npc.teleport(Location(h.world, 12.5, 64.0, 2.5))
+                h.navigationNow = 3_000
+                h.world.time = 13_000
+                h.owner.pulse(3_000)
+                first.sleeping shouldBe firstAtHome
+                for (tick in 1..400) {
+                    h.navigate()
+                    if (tick % 10 == 0) h.owner.pulse(requireNotNull(h.navigationNow))
+                    if (first.sleeping && second.sleeping) break
+                }
+                first.npc.pose shouldBe PacketNpcPose.SLEEPING
+                second.npc.pose shouldBe PacketNpcPose.SLEEPING
+                val firstOrigin = requireNotNull(first.sleepOrigin)
+                val secondOrigin = requireNotNull(second.sleepOrigin)
+                requireNotNull(first.sleepPose).bounds.overlaps(requireNotNull(second.sleepPose).bounds) shouldBe false
+                h.world.time = 1_000
+                h.owner.pulse(requireNotNull(h.navigationNow) + 1_000)
+                first.npc.pose shouldBe PacketNpcPose.STANDING
+                second.npc.pose shouldBe PacketNpcPose.STANDING
+                first.npc.location.point() shouldBe firstOrigin.point()
+                second.npc.location.point() shouldBe secondOrigin.point()
+                citizenStandingBounds(firstOrigin, first.npc.scale)
+                    .overlaps(citizenStandingBounds(secondOrigin, second.npc.scale)) shouldBe false
+                firstOrigin.blockX shouldBe bed.x
+                secondOrigin.blockX shouldBe other.x
+                h.deliveries shouldBe 0
+                h.unloads shouldBe 0
+            }
+        }
+
     test("a fractional shelter reserves its actual standing envelope for other residents") {
         for (raised in listOf(false, true)) residentRuntime(server = CivsWorksiteServerFixture()) { h ->
             for (x in -2..2) for (z in -1..1) h.world.loadChunk(x, z)

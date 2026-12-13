@@ -5496,7 +5496,7 @@ internal class ResidentRuntime(val paper: MockBukkitTestRuntime, private val use
     val workerId: UUID, worldFactory: () -> ResidentRuntimeWorld = ::ResidentRuntimeWorld) : AutoCloseable {
     private val plugin = paper.createSimplePlugin("ResidentsTest")
     private var navigationTasks = LifecycleTaskScope(BukkitTaskScheduler(plugin))
-    private val navigationSettings = CivsNavigationSettings()
+    var navigationSettings = CivsNavigationSettings()
     private var navigationWork = BudgetedTaskQueue(navigationTasks, navigationSettings.nativeOperationsPerTick,
         (navigationSettings.nativeBudgetMillis * 1_000_000).toLong(), nanoTime = { 0L })
     private val navigationWorkers = ArrayDeque<Runnable>()
@@ -5739,7 +5739,7 @@ internal class ResidentRuntime(val paper: MockBukkitTestRuntime, private val use
                 supplyRequests++
                 pendingSupplies
             }, backgroundActive = { background }, backgroundHydrating = { backgroundHydrating },
-            navigationTasks = navigationTasks, navigationWork = navigationWork,
+            navigationTasks = navigationTasks, navigationWork = navigationWork, navigationSettings = navigationSettings,
             navigationExecutor = if (useOwnedNavigationExecutor) null else Executor { task ->
                 if (navigationRejections > 0) {
                     navigationRejections--

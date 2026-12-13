@@ -4,8 +4,11 @@ import java.util.UUID
 
 /** Only an untouched automatic founding hall can retain its old SITE during a local Y correction. */
 internal fun civsAutonomousHallSite(city: Settlement, building: CivBuilding): Boolean =
+    building.phase == BuildingPhase.SITE && civsFoundingHall(city, building)
+
+internal fun civsFoundingHall(city: Settlement, building: CivBuilding): Boolean =
     city.autonomy != null && city.inventory?.mode == CivStorageMode.PHYSICAL && city.pendingDeletion == null &&
-        building.type == BuildingType.TOWN_HALL && building.level == 1 && building.phase == BuildingPhase.SITE &&
+        building.type == BuildingType.TOWN_HALL && building.level == 1 &&
         building.control != null && building.bounds.contains(building.control.x, building.control.y, building.control.z)
 
 /** Geometry and the existing order identify this transition; no independent migration state is needed. */
