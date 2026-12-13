@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import org.bukkit.Bukkit
 import org.bukkit.HeightMap
 import org.bukkit.Location
@@ -117,7 +118,9 @@ internal class CivsForestryWorksite(
         var lastPlantingCandidate: CivPosition? = null, var lastPlantingPoint: CivPosition? = null,
         var lastPlantingReasons: List<String> = emptyList(), var lastPlantingNeighbour: String? = null,
         var availableSaplings: Map<String, Long> = emptyMap()) {
-        val byColumn = columns.associateBy { it.x to it.z }
+        val byColumn = Long2ObjectOpenHashMap<CivPosition>(columns.size).also { index ->
+            for (column in columns) index.put(civsTerrainKey(column.x, column.z), column)
+        }
         val chunks = columns.mapTo(hashSetOf()) { (it.x shr 4) to (it.z shr 4) }
         fun remember(points: MutableSet<CivPosition>, point: CivPosition) {
             points += point
@@ -164,23 +167,28 @@ internal class CivsForestryWorksite(
     }
     fun approachReopened(workerId: UUID, focus: CivPosition) {
         forestSearches[workerId]?.let { search ->
-            search.byColumn[focus.x to focus.z]?.let { search.dirty += it }
+            search.byColumn[civsTerrainKey(focus.x, focus.z)]?.let { search.dirty += it }
             search.retryAt = null
         }
     }
     fun changed(workerId: UUID, point: CivPosition) {
         forestSearches[workerId]?.let { search ->
-            search.byColumn[point.x to point.z]?.let { column ->
+            search.byColumn[civsTerrainKey(point.x, point.z)]?.let { column ->
                 search.dirty += column
                 search.treeColumns.remove(column)
             }
             fun nearby(root: CivPosition) = kotlin.math.abs(root.x - point.x) <= CivsForestry.MAX_RADIUS &&
                 kotlin.math.abs(root.z - point.z) <= CivsForestry.MAX_RADIUS &&
                 point.y in root.y - 1..root.y + CivsForestry.MAX_HEIGHT
-            search.unsuitable.removeIf(::nearby)
-            search.retryRoots.keys.removeIf(::nearby)
-            search.unplantable.removeIf(::nearby)
-            search.unfunded.keys.removeIf(::nearby)
+            fun removeNearby(points: MutableSet<CivPosition>) {
+                if (points.isEmpty()) return
+                val iterator = points.iterator()
+                while (iterator.hasNext()) if (nearby(iterator.next())) iterator.remove()
+            }
+            removeNearby(search.unsuitable)
+            removeNearby(search.retryRoots.keys)
+            removeNearby(search.unplantable)
+            removeNearby(search.unfunded.keys)
             forestScans[workerId]?.takeIf { nearby(it.scan.root) }?.let { forestScans.remove(workerId) }
             forestPlants[workerId]?.takeIf { it.roots.any(::nearby) }?.reset()
         }
@@ -622,7 +630,7 @@ internal class CivsForestryWorksite(
                 else -> null
             }
             val crowded = timber != null && inCrown
-            forestSearches[worker.id]?.let { search -> search.byColumn[point.x to point.z]?.let { column ->
+            forestSearches[worker.id]?.let { search -> search.byColumn[civsTerrainKey(point.x, point.z)]?.let { column ->
                 if (timber == null) search.treeColumns.remove(column) else search.treeColumns += column
             } }
             if (inCrown && (block == null || above == null)) {
@@ -788,7 +796,7 @@ internal class CivsForestryWorksite(
 
     private fun protectedTreeCell(other: CivBuilding, point: CivPosition): Boolean =
         other.bounds.contains(point.x, point.y, point.z) ||
-            CivsWorksiteLayouts.field(other).any { it.x == point.x && it.z == point.z && point.y in it.y..it.y + 1 }
+            CivsWorksiteLayouts.isSoilOrCrop(other, point)
     private fun drops(block: Block, tool: ItemStack): Map<String, Long> = block.getDrops(tool).filter { !it.type.isAir }
         .groupingBy { it.type.name }.fold(0L) { count, item -> count + item.amount }
     private fun tool(worker: CivWorker): ItemStack = CivsEquipment.slots(worker)[4]?.stack() ?: ItemStack(Material.AIR)

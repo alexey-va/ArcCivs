@@ -13,7 +13,11 @@ import kotlin.math.roundToInt
 
 internal data class CivPendingStockDelivery(val stock: Stock, val destinationBuildingId: UUID)
 
-internal enum class CitizenPhase { IDLE, TO_STORAGE, TO_WORK, WORKING, PICKUP_READY, PICKING_UP, RETURNING, READY, DELIVERING, PAUSED, CLOSED }
+internal enum class CitizenPhase {
+    IDLE, TO_STORAGE, TO_WORK, WORKING, PICKUP_READY, PICKING_UP, RETURNING, READY, DELIVERING, PAUSED, CLOSED;
+
+    val transferring: Boolean get() = this == PICKING_UP || this == DELIVERING
+}
 
 internal data class CitizenToken(val assignmentId: UUID?, val completedCycles: Long, val nextDeliveryAt: Long, val constructionId: UUID?,
     val shipmentId: UUID? = null, val craftJobId: UUID? = null,
@@ -50,7 +54,7 @@ internal fun citizenPlansContinue(previous: CitizenPlan, next: CitizenPlan): Boo
 
 internal fun citizenCurrentPlan(previous: CitizenPlan, phase: CitizenPhase, current: () -> CitizenPlan?): CitizenPlan? {
     if (previous.pendingStockDelivery != null && phase !in setOf(CitizenPhase.IDLE, CitizenPhase.PAUSED, CitizenPhase.CLOSED) ||
-        previous.courier != null && (phase in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING) ||
+        previous.courier != null && (phase.transferring ||
             previous.courier.cargo.sourceWorkerId != null && !previous.courier.carrying &&
                 phase !in setOf(CitizenPhase.IDLE, CitizenPhase.PAUSED, CitizenPhase.CLOSED)) ||
         previous.worldWork != null && (phase == CitizenPhase.DELIVERING ||

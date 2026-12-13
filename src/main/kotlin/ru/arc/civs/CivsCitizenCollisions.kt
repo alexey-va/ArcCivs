@@ -343,7 +343,7 @@ internal class CivsCitizenCollisions(
         val clock = recoveryClock()
         if (runtime.recoveryBudget == 0 || actor.nextRecoveryAt?.let { clock < it } == true ||
             life.residentLifePending(actor) || actor.supplyPickup != null || logistics.collectedPending(actor) ||
-            actor.cycle.phase in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING)) return false
+            actor.cycle.phase.transferring) return false
         runtime.recoveryBudget--
         actor.nextRecoveryAt = clock + 5_000L
         val from = actor.npc.location

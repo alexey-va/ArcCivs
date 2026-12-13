@@ -9,12 +9,13 @@ internal object CivsFarmFields {
         private fun point(x: Int, z: Int) = CivPosition(x + dx, 0, z + dz)
         val originalWater = listOf(point(15, -14))
         val originalSoil = (11..19).flatMap { x -> (-18..-10).map { z -> point(x, z) } } - originalWater.toSet()
-        val water = (-21..-7).map { z -> point(15, z) }
-        val soil = (11..19).filter { it != 15 }.flatMap { x -> (-21..-7).map { z -> point(x, z) } }
-        val columns = (soil + water).mapTo(hashSetOf()) { it.x to it.z }
+        val water = buildList { for (z in -21..-7) add(point(15, z)) }
+        val soil = buildList { for (x in 11..19) if (x != 15) for (z in -21..-7) add(point(x, z)) }
+        val columns = java.util.Collections.unmodifiableSet((soil + water).mapTo(hashSetOf()) { it.x to it.z })
         val draining = originalSoil.filter { it in water }
         val added = (soil + water).filter { it !in originalSoil && it !in originalWater }
         val bounds = CivBox(point(11, -21), point(19, -7))
+        val field = CivsWorksiteLayouts.Field(columns, bounds, soil, water)
         val corners = listOf(bounds.min, point(11, -7), point(19, -21), bounds.max)
         val rim = (10..20).flatMap { x -> listOf(point(x, -22), point(x, -6)) } +
             (-21..-7).flatMap { z -> listOf(point(10, z), point(20, z)) }
@@ -52,6 +53,7 @@ internal object CivsFarmFields {
         retained.level <= active.level && profile(active)?.let { it === profile(retained) } == true &&
             originalMetadata(retained)
 
+    fun localField(building: CivBuilding): CivsWorksiteLayouts.Field? = profile(building)?.field
     fun columns(building: CivBuilding): Set<Pair<Int, Int>> = requireNotNull(profile(building)).columns
     fun soil(building: CivBuilding): List<CivPosition> = world(building, requireNotNull(profile(building)).soil)
     fun water(building: CivBuilding): List<CivPosition> = world(building, requireNotNull(profile(building)).water)

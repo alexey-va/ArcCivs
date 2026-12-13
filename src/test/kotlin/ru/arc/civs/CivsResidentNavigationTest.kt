@@ -1183,9 +1183,8 @@ class CivsResidentNavigationTest : FunSpec({
                     actor.route = CitizenRoute(at.point(), target, CitizenChunks.between(at.blockX, at.blockZ, target.blockX, target.blockZ),
                         0, 90_000, emptySet(), route, null, CivPosition(target.blockX, target.blockY, target.blockZ))
                     runtime.actors[worker] = actor
-                    val audience = mockk<CivsCitizenAudience>(relaxed = true) {
-                        every { activeAt(any(), any(), any(), any()) } returns true
-                    }
+                    val audience = CivsCitizenAudience(runtime, 64, { it == city.id }, { false },
+                        { _, reason -> error("Working resident retired during travel: $reason") })
                     val work = mockk<CivsCitizenWork>(relaxed = true) { every { workingTravel(actor) } returns true }
                     val collisions = mockk<CivsCitizenCollisions>(relaxed = true) {
                         every { routeMoveAllowed(actor, any(), any()) } returns true

@@ -242,7 +242,7 @@ object CivsLogistics {
         return inputs + when (building.type) {
             BuildingType.FARM -> mapOf((when (CivsProduction.material(building)) {
                 "CARROT" -> "CARROT"; "POTATO" -> "POTATO"; else -> "WHEAT_SEEDS"
-            }) to (CivsWorksiteLayouts.field(building).size.toLong().takeIf { it > 0 } ?: 16L), "BONE_MEAL" to 16L)
+            }) to (CivsWorksiteLayouts.soilCount(building).toLong().takeIf { it > 0 } ?: 16L), "BONE_MEAL" to 16L)
             BuildingType.QUARRY -> quarrySupplies(building)
             BuildingType.FORESTER -> withMinimumStock(
                 mapOf(CivsForestry.sapling(requireNotNull(CivsProduction.material(building))) to 4L, "DIRT" to 4L), workInputs)

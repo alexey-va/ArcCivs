@@ -548,6 +548,7 @@ internal fun CivsStore.stubCheckpointAcknowledgements() {
     every { store.hasLocalInventory(any()) } returns false
     every { store.completeInventoryTransaction(any()) } answers { store.save(firstArg<CivInventoryTransaction>().after) }
     every { store.stage(any()) } answers { store.save(firstArg()) }
+    every { store.stageBatch(any(), any()) } answers { store.save(secondArg<CivsBatchProgress>().complete(firstArg())) }
     every { store.flush() } returns CompletableFuture.completedFuture(Unit)
     every { store.flushNext() } returns CompletableFuture.completedFuture(Unit)
     every { store.checkpointStats() } returns CivsCheckpointStats(0, CivsCheckpointReason.entries.associateWith { 0L })

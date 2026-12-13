@@ -51,7 +51,35 @@ internal fun civsAutonomousHallHandoff(city: Settlement, building: CivBuilding,
         to == target.control && from == civsAutonomousHallOriginalControl(building, target)
 }
 
-/** Pure construction admission, exact payment and durable batch transitions. */
+/** Only this command may advance the stored construction cursor without replacing a city file. */
+internal class CivsBatchProgress(
+    private val orderId: UUID,
+    private val index: Int,
+    private val completedCells: Int,
+    private val nextWorkplace: CivPosition?,
+) {
+    // Bound a replay to one ordinary builder session even if several builders have banked credit.
+    fun intermediate(order: CivConstruction): Boolean = order.id == orderId && order.workDone == index &&
+        order.payment != null && order.batches != null && completedCells in 0..16 && index + 1 < order.workRequired &&
+        (index + 1) % CHECKPOINT_ROWS != 0
+
+    fun complete(city: Settlement): Settlement {
+        val order = city.construction
+        if (order == null || order.id != orderId || order.workDone != index) throw CivsRejection("stale-construction")
+        if (order.batches == null) return CivsRules.completeConstruction(city, city.owner, orderId)
+        val completed = CivsRules.completeBatch(city, city.owner, orderId)
+        val remaining = completed.construction ?: return completed
+        return completed.copy(construction = remaining.copy(
+            preparationWorkplace = nextWorkplace,
+            blocksPlaced = remaining.blocksRequired?.let { (order.blocksPlaced ?: 0) + completedCells }))
+    }
+
+    private companion object {
+        const val CHECKPOINT_ROWS = 64
+    }
+}
+
+/** Pure construction admission, exact payment and batch transitions. */
 internal object CivsConstructionRules {
     fun reserveBuild(city: Settlement, actor: UUID, building: CivBuilding, order: CivConstruction,
         selectedQueuedBuilding: UUID? = null): Settlement {

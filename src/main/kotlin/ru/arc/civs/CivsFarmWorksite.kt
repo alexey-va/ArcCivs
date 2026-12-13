@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import org.bukkit.Material
 import org.bukkit.World
 import org.bukkit.block.Block
@@ -13,7 +14,9 @@ internal val CivWorldWork.worksWithFullFarmStore: Boolean get() = !autonomousVis
 /** Retained knowledge and native action selection for one worker's authored field. */
 internal class CivsFarmWorksite(val building: CivBuilding) {
     val plots = CivsWorksiteLayouts.field(building)
-    private val columns = plots.associateBy { it.x to it.z }
+    private val columns = Long2ObjectOpenHashMap<CivPosition>(plots.size).also { index ->
+        for (plot in plots) index.put(civsTerrainKey(plot.x, plot.z), plot)
+    }
     private val addedColumns = if (building.farmFieldVersion == CivsFarmFields.VERSION)
         CivsFarmFields.added(building).toHashSet() else emptySet()
     val chunks = plots.mapTo(hashSetOf()) { (it.x shr 4) to (it.z shr 4) }
@@ -42,7 +45,7 @@ internal class CivsFarmWorksite(val building: CivBuilding) {
     }
 
     fun selected(focus: CivPosition?) { lastFocus = focus }
-    fun changed(point: CivPosition) { columns[point.x to point.z]?.let { dirty += it } }
+    fun changed(point: CivPosition) { columns[civsTerrainKey(point.x, point.z)]?.let { dirty += it } }
     fun protectionChanged(affected: (CivPosition) -> Boolean) { plots.filterTo(dirty, affected) }
 
     private fun establishmentTurn(worker: CivWorker) = addedColumns.isNotEmpty() && worker.completedCycles % 2L == 1L

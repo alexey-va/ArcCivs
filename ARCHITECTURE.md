@@ -133,6 +133,11 @@ A full local workplace never silently overflows its producer reserve into the ha
 Existing native bags, food and equipment are not converted again. Unfinished
 forestry jobs keep their selected tree, cursor and harvested prefix. Historical
 already-paid construction, research and replacement kits retain their saved terms.
+Farm and forest invalidations use the packed X/Z column key. A tree scan
+looks up soil and the crop above it in the current local field geometry.
+Irrigation and former beds stay outside this check. Seed reserves still use
+the number of soil entries, including duplicates, with the same fallback of
+16 and the same compost requirement. No output or currency rate changes.
 Once the city has a physical inventory, workers, research and construction can use
 available slots while other goods wait for space. Auto top-ups account for pending
 units of the requested material at the destination and at depots serving it. Mode change
@@ -568,6 +573,11 @@ starts immediately. A viewer entering packet range or a slower search
 allows the early walk to begin. Leaving the area never stops a walk in
 progress. The same monotonic arrival timer still guards genuine stalls.
 
+The gravity pass reuses the already checked block at the resident's feet for
+fluid, ladder and support decisions. Contact with an adjacent cell still needs
+its own loaded chunk. Idle packets do not need a second position lookup when
+there is no viewer. Cargo pickup and delivery keep their original priority.
+
 A guard already at the selected post keeps watch there. Reaching a patrol
 target clears the arrival timer for that target, so the next trip back
 after a long watch has its own deadline. A failed walk keeps its old timer.
@@ -708,7 +718,7 @@ builders suspend native placement without discarding durable material credit.
 Accepted native writes drive the builder's held material, gaze, swing and local
 feedback; cosmetic failures cannot invalidate an already accepted write.
 The builder remains at one validated exterior stance for the current order through
-native completion and durable commit. The stance excludes the building and exact future
+native completion and acceptance of the next row. The stance excludes the building and exact future
 cut/fill columns; the current native block controls gaze and held material, not a new
 walking destination. Construction never uses safe-teleport recovery to reach that stance.
 Committed batches enqueue neighbour physics for their actual changed cells;
@@ -762,6 +772,10 @@ latest RAM state and is reported explicitly.
 The city writer streams Gson output through a UTF-8 encoder. The SQL catalogue
 size guard counts encoded bytes before admission. File checkpoints retain the
 same byte limit, atomic publication, decoding and verification.
+Coordinate triples in city files use the same decimal JSON fields in the same order.
+The writer sizes its initial byte buffer from route counts and caps that hint at
+the file limit. Loading still uses the original Gson reader, including for old files.
+Receipts, catalogue rows and captured plans keep their existing codecs.
 
 Historical disk receipts and `inventory-completed/<cityUUID>.json` heads remain readable.
 Startup consolidates an acknowledged completed head into the city file before admitting
@@ -781,6 +795,15 @@ to a binary that cannot read the retained state.
 Successful full city writes are counted after file and directory acknowledgement.
 The five-minute schedule governs ordinary dirty city checkpoints, while explicit
 administrative/structural saves and historical recovery may still write earlier.
+An intermediate paid construction row advances on the storage executor from its
+own exact PLACING revision and reservation. General buffered updates still cannot
+modify construction. The store rejects stale cursors and pending inventory. An
+acknowledged progress update replaces the pending checkpoint for that city.
+The placer waits for a full save every 64 completed rows, at the end of earthwork
+before overlapping schematic cells can replace the terrain, when changing storage
+or placing block entities, and on completion. Legacy prepaid orders keep their
+old persistence path. Pauses, deferrals and explicit edits still save immediately.
+Graceful shutdown and reload drain remaining progress along with ordinary changes.
 Ordinary native item operations no longer trigger `BEFORE_NATIVE` checkpoints.
 Normal work, construction, resident state and inventory revisions do not read or
 write SQL. There is no periodic SQL checkpoint or asynchronous city mirror.
@@ -1539,26 +1562,33 @@ New SITE plans and accepted upgrades share a persistent queue. One project per c
 The builder takes the first available project. A missing batch, denied site or unavailable route can yield
 to another project after the current world operation and inventory receipt have settled. The city saves
 the deferred order with its original capture, progress and payment. Resumption revalidates the same row.
-The unique marker cell is omitted from new paste plans;
-matching existing target blocks need no replacement. Core's provider-owned paste
+The unique marker cell is omitted from new paste plans.
+Matching ordinary blocks need no replacement. Core's provider-owned paste
 splits new placement around the control into at most six crops, applied sequentially
-in one batch while preserving the barrel and its inventory. Durable completion
+in one batch while preserving the barrel and its inventory. Accepted completion
 advances the plan, and callback fencing includes the order and expected cursor, not
 only the UUID. Revalidation checks only the batch about to be placed: current order
 identity, loaded chunks/borders, Lands authority, bedrock and nonempty containers.
 It does not compare future cells to their originally captured world preimage or keep
 extra per-cell world snapshots. The immutable captured schematic remains tied to the
 accepted plan, but owners and members may alter its cells at every construction phase.
-Committed batches are not checked or restored if a player later breaks or rebuilds
-them. If a crash interrupts an uncommitted batch, that batch may be applied again;
-its durable material reservation prevents a second charge, but there is no per-cell
-exactly-once guarantee.
+Rows covered by the saved cursor are left alone, including player changes.
+After a crash the placer can replay up to 63 accepted ordinary rows plus the
+interrupted row. It rechecks the plan and the world, so ordinary blocks edited
+since the checkpoint may be replaced. A saved PLACING reservation already
+contains the debit. An older READY snapshot restores the bill and the builder's
+bag together, then charges each replayed row from that restored balance. A
+matching block alone cannot prove payment. As before, independent Minecraft
+autosaves can lag the saved cursor and leave missing blocks or a mismatch with
+external inventory. Construction continues from the recorded row and leaves
+the earlier footprint alone. Occupied containers and protected cells still stop
+an unsafe paste. The cost, coin payout and premium-currency payout do not change.
 
 Paired and multi-block cells such as doors, beds and double blocks are applied as
 one native placement unit, so a batch cannot leave only half of a pair. Finished
 buildings retain native physics; only the active placement and exact item-receipt
 cells are fenced while their operation is in progress, and receipt cells stay locked
-through commit. After the durable build commit, neighbor physics is issued for exact
+through commit. After a successful batch, neighbor physics is issued for exact
 changed plan cells, including updates needed by vines beside removed logs. Cosmetic
 shape repair is limited to exact-source fences, panes and walls; it skips AIR and
 replacement blocks and never rebuilds a removed or remodeled structure.

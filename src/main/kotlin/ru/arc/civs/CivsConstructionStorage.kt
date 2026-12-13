@@ -1,9 +1,11 @@
 package ru.arc.civs
 
 import com.google.gson.Gson
+import org.bukkit.Material
 import org.bukkit.block.BlockState
+import org.bukkit.block.Campfire
 import org.bukkit.block.Chest
-import org.bukkit.block.Container
+import org.bukkit.inventory.InventoryHolder
 import java.util.Base64
 import java.util.UUID
 
@@ -290,8 +292,27 @@ data class CivConstructionStoragePickup(val source: UUID, val workerBefore: CivW
 
 
 /** A neighbouring chest half keeps its independent inventory during a construction replacement. */
-internal fun civsContainerHasItems(state: BlockState?): Boolean = when (state) {
-    is Chest -> !state.blockInventory.isEmpty
-    is Container -> !state.inventory.isEmpty
+internal fun civsContainerHasItems(state: BlockState?): Boolean =
+    if (state is Chest) !state.blockInventory.isEmpty else civsInventoryHasItems(state)
+
+internal fun civsInventoryHasItems(state: BlockState?): Boolean = when {
+    state is InventoryHolder -> !state.inventory.isEmpty
+    state is Campfire -> (0 until state.size).any { state.getItem(it)?.type?.isAir == false }
     else -> false
+}
+
+// Core writes the complete tile state even if the native block data already matches. Keep
+// these rows out of a crash replay. Checked against both 1.21.11 and 26.3 block registries.
+internal fun civsCheckpointTile(material: Material): Boolean = when (val name = material.name) {
+    "BARREL", "BEACON", "BEE_NEST", "BEEHIVE", "BELL", "BLAST_FURNACE", "BREWING_STAND", "CALIBRATED_SCULK_SENSOR",
+    "CAMPFIRE", "CHEST", "CHISELED_BOOKSHELF", "COMMAND_BLOCK", "COMPARATOR", "CONDUIT", "COPPER_GOLEM_STATUE",
+    "CRAFTER", "CREAKING_HEART", "DAYLIGHT_DETECTOR", "DECORATED_POT", "DISPENSER", "DROPPER", "ENCHANTING_TABLE",
+    "END_GATEWAY", "END_PORTAL", "FURNACE", "HOPPER", "JIGSAW", "JUKEBOX", "LECTERN", "MOVING_PISTON", "POTENT_SULFUR",
+    "SCULK_CATALYST", "SCULK_SENSOR", "SCULK_SHRIEKER", "SHULKER_BOX", "SMOKER", "SOUL_CAMPFIRE", "SPAWNER",
+    "STRUCTURE_BLOCK", "SUSPICIOUS_GRAVEL", "SUSPICIOUS_SAND", "TEST_BLOCK", "TEST_INSTANCE_BLOCK", "TRIAL_SPAWNER",
+    "VAULT" -> true
+    "PISTON_HEAD" -> false
+    else -> name.endsWith("_SIGN") || name.endsWith("_BED") || name.endsWith("_BANNER") || name.endsWith("_HEAD") ||
+        name.endsWith("_SKULL") || name.endsWith("_SHULKER_BOX") || name.endsWith("_SHELF") || name.endsWith("_CHEST") ||
+        name.endsWith("_COPPER_GOLEM_STATUE") || name.endsWith("_COMMAND_BLOCK")
 }

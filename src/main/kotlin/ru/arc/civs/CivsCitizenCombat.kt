@@ -88,7 +88,7 @@ internal class CivsCitizenCombat(
             }
             return false
         }
-        if (actor.cycle.phase in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING)) return false
+        if (actor.cycle.phase.transferring) return false
         life.stopMeal(actor)
         actor.mentorVisit = null
         workRuntime.rememberWorkDetour(actor)

@@ -2,11 +2,14 @@ package ru.arc.civs
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import kotlin.math.abs
 
 /** Authored, pinned work areas; live terrain is still checked before every action. */
 internal object CivsWorksiteLayouts {
-    private class Field(val columns: Set<Pair<Int, Int>>, val bounds: CivBox?,
-                        val soil: List<CivPosition> = emptyList(), val water: List<CivPosition> = emptyList())
+    class Field(val columns: Set<Pair<Int, Int>>, val bounds: CivBox?,
+                val soil: List<CivPosition> = emptyList(), val water: List<CivPosition> = emptyList()) {
+        val maxSoilOffset = soil.maxOfOrNull { maxOf(abs(it.x.toLong()), abs(it.y.toLong()), abs(it.z.toLong())) } ?: 0L
+    }
     private data class PreviousFarm(val farm: JsonObject, val bounds: CivBox)
     private data class Catalog(val sites: Map<String, JsonObject>, val fields: Map<String, Field>,
         val previousFarms: Map<String, PreviousFarm> = emptyMap())
@@ -203,6 +206,34 @@ internal object CivsWorksiteLayouts {
         if (x !in bounds.min.x..bounds.max.x || z !in bounds.min.z..bounds.max.z) return false
         fun covers(cells: List<CivPosition>) = cells.any { it.x == x && it.z == z && y in it.y..it.y + 1 }
         return covers(field.soil) || expanded && covers(field.water)
+    }
+
+    private fun soilField(building: CivBuilding): Field? {
+        val expanded = if (building.farmFieldVersion == CivsFarmFields.VERSION) CivsFarmFields.localField(building) else null
+        val field = expanded ?: authoredField(building) ?: return null
+        if (field.soil.isEmpty()) return null
+        // field() transforms every soil cell eagerly. Preserve its checked additions even for an early hit or size query.
+        val a = building.anchor
+        if (maxOf(abs(a.x.toLong()), abs(a.y.toLong()), abs(a.z.toLong())) + field.maxSoilOffset > Int.MAX_VALUE)
+            for (soil in field.soil) point(building, soil)
+        return field
+    }
+
+    fun soilCount(building: CivBuilding): Int = soilField(building)?.soil?.size ?: 0
+
+    /** A tree scan excludes current soil and its crop, never irrigation or a previous field. */
+    fun isSoilOrCrop(building: CivBuilding, point: CivPosition): Boolean {
+        val field = soilField(building) ?: return false
+        val anchor = building.anchor
+        if (abs(point.x.toLong() - anchor.x) > field.maxSoilOffset || abs(point.z.toLong() - anchor.z) > field.maxSoilOffset)
+            return false
+        val (x, z) = localColumn(building, point.x, point.z)
+        for (cell in field.soil) {
+            if (cell.x != x || cell.z != z) continue
+            val y = anchor.y + cell.y
+            if (point.y in y..y + 1) return true
+        }
+        return false
     }
 
     fun field(building: CivBuilding): List<CivPosition> = if (building.farmFieldVersion == CivsFarmFields.VERSION &&

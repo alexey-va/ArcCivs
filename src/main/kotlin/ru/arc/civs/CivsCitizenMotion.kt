@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Tag
@@ -69,9 +70,12 @@ internal class CivsCitizenMotion(
                 }
             }
         val wanderExtensions = ArrayList<() -> Unit>(runtime.wanderHandoffs)
-        for (actor in runtime.actors.values.toList().sortedBy {
+        // Admission can rotate the live map. Keep a single ordered snapshot for this pass.
+        val actors = runtime.actors.values.toMutableList()
+        if (actors.any { it.residentYield != null || it.route?.bodyBlockedSince != null }) actors.sortBy {
             when { it.residentYield != null -> 0; it.route?.bodyBlockedSince != null -> 1; else -> 2 }
-        }) {
+        }
+        for (actor in actors) {
             val npc = actor.npc
             val motionAtStart = actor.route?.motion
             if (actor.traversal != null && npc.isValid) {
@@ -80,7 +84,7 @@ internal class CivsCitizenMotion(
                     continue
                 }
                 if (actor.traversal == CitizenRouteAction.GRAPPLE && motionAtStart?.grapple != null &&
-                    (routes.navigationHeld(actor) || !audience.activeAt(actor.cityId, actor.worldId, npc.location.point(), viewers) ||
+                    (routes.navigationHeld(actor) || !audience.activeAt(actor, viewers) ||
                         actor.route?.demandChunks?.let { chunks.ready(npc.world, it) } == false)) motionAtStart.releaseGrapple()
                 if (motionAtStart?.nextTraversal != actor.traversal) {
                     runtime.traversal.clear(actor)
@@ -101,8 +105,8 @@ internal class CivsCitizenMotion(
             if (separationBudget > 0 && (actor.traversal == null || actor.traversal == CitizenRouteAction.CRAWL &&
                     motionAtStart?.nextTraversal != CitizenRouteAction.CRAWL) && npc.isValid && !actor.sleeping && actor.supplyPickup == null &&
                 !logistics.collectedPending(actor) &&
-                actor.cycle.phase !in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING) &&
-                audience.activeAt(actor.cityId, actor.worldId, npc.location.point(), viewers)) {
+                !actor.cycle.phase.transferring &&
+                audience.activeAt(actor, viewers)) {
                 separationBudget--
                 citizenRotateAfterAdmission(runtime.actors, actor.workerId)
                 if (collisions.escapeTerrain(actor, now)) continue
@@ -460,10 +464,13 @@ internal class CivsCitizenMotion(
             runtime.wanderHandoffs--
             wanderExtensions[it]()
         }
-        threats.gravity(runtime.actors.values.filter {
-            it.npc.isSeated || it.sleeping || it.traversal != null && routes.transferPending(it) || it.route?.motion?.navigating == true &&
-                (it.traversal == null || it.route?.motion?.nextTraversal == it.traversal)
-        }.mapTo(hashSetOf()) { it.workerId })
+        val exempt = ObjectOpenHashSet<UUID>(runtime.actors.size)
+        for (actor in runtime.actors.values) {
+            if (actor.npc.isSeated || actor.sleeping || actor.traversal != null && routes.transferPending(actor) ||
+                actor.route?.motion?.navigating == true &&
+                (actor.traversal == null || actor.route?.motion?.nextTraversal == actor.traversal)) exempt.add(actor.workerId)
+        }
+        threats.gravity(exempt)
     }
 
     /** Dropping a route doesn't create headroom or a foothold. Gravity owns an unhooked body until it lands. */
@@ -511,7 +518,7 @@ internal class CivsCitizenMotion(
     }
 
     private fun canAdvance(actor: CitizenActor, route: CitizenRoute, viewers: List<CitizenViewer>): Boolean =
-        audience.activeAt(actor.cityId, actor.worldId, actor.npc.location.point(), viewers) ||
+        audience.activeAt(actor, viewers) ||
             audience.canContinueWatchedWalk(actor, route, viewers)
 
     private fun advanceWander(actor: CitizenActor, city: Settlement, route: CitizenRoute, walk: CitizenWanderWalk,

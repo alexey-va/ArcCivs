@@ -152,7 +152,7 @@ internal class CivsCitizenWork(
             return
         }
         if (night && actor.plan.type != BuildingType.GUARD_TOWER &&
-            actor.cycle.phase !in setOf(CitizenPhase.DELIVERING, CitizenPhase.PICKING_UP)) {
+            !actor.cycle.phase.transferring) {
             rememberWorkDetour(actor)
             life.stopMeal(actor)
             actor.mentorVisit = null

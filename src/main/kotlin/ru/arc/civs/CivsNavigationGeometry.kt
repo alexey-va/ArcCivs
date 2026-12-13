@@ -1,8 +1,10 @@
 package ru.arc.civs
 
+import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.Tag
 import org.bukkit.World
+import org.bukkit.block.Block
 import org.bukkit.block.data.Bisected
 import org.bukkit.block.data.BlockData
 import org.bukkit.block.data.Openable
@@ -231,17 +233,18 @@ internal fun citizenPacketSupported(world: World, point: CitizenPoint, allowClim
     citizenPacketSupported(world, point.x, point.y, point.z, allowClimbable)
 
 private fun citizenPacketSupported(world: World, px: Double, py: Double, pz: Double, allowClimbable: Boolean,
-                                   surface: CitizenNativeSurface? = null): Boolean {
+                                   surface: CitizenNativeSurface? = null, readyFeet: Block? = null): Boolean {
     val x = floor(px).toInt()
     val z = floor(pz).toInt()
     val y = floor(py + .001).toInt()
-    val ready = surface?.ready(x shr 4, z shr 4) ?: citizenChunkReady(world, x shr 4, z shr 4)
+    val ready = readyFeet != null || (surface?.ready(x shr 4, z shr 4) ?: citizenChunkReady(world, x shr 4, z shr 4))
     if (!ready || y <= world.minHeight || y >= world.maxHeight) return false
     val by = citizenSupportY(py)
-    if (allowClimbable && by != y && Tag.CLIMBABLE.isTagged(world.getBlockAt(x, y, z).type)) return true
-    val block = world.getBlockAt(x, by, z)
+    val checkClimbable = allowClimbable && readyFeet?.y != y
+    if (checkClimbable && by != y && Tag.CLIMBABLE.isTagged(world.getBlockAt(x, y, z).type)) return true
+    val block = if (readyFeet?.y == by) readyFeet else world.getBlockAt(x, by, z)
     val type = block.type
-    if (allowClimbable && by == y && Tag.CLIMBABLE.isTagged(type)) return true
+    if (checkClimbable && by == y && Tag.CLIMBABLE.isTagged(type)) return true
     citizenFixedTerrain(type)?.let { fixed ->
         return fixed.shape.boxes.any { abs(by + it.maxY - py) <= .13 }
     }
@@ -337,6 +340,15 @@ private class CitizenNativeSurface(private val world: World) : CitizenWalkingSur
 
 internal fun citizenFlatWalkClear(world: World, from: CitizenPoint, to: CitizenPoint, movingEnd: Boolean): Boolean =
     citizenFlatWalkClear(from, to, movingEnd, CitizenNativeSurface(world))
+
+/** The gravity pass has just checked the feet chunk and liquid at this location.
+ * An adjacent contact still needs its own live chunk check, even across a single block. */
+internal fun citizenGravitySupported(at: Location, feet: Block): Boolean {
+    val world = feet.world
+    return Tag.CLIMBABLE.isTagged(feet.type) ||
+        citizenPacketSupported(world, at.x, at.y, at.z, true, readyFeet = feet) ||
+        CitizenNativeSurface(world).walkingContact(at.x, at.y, at.z)
+}
 
 internal fun citizenWalkingSupported(world: World, point: CitizenPoint): Boolean =
     citizenPacketSupported(world, point) || CitizenNativeSurface(world).walkingContact(point.x, point.y, point.z)

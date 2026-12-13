@@ -8,7 +8,6 @@ import org.bukkit.FluidCollisionMode
 import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
-import org.bukkit.Tag
 import org.bukkit.attribute.Attribute
 import org.bukkit.attribute.AttributeModifier
 import org.bukkit.enchantments.Enchantment
@@ -220,9 +219,9 @@ internal class CivsResidentThreats(private val plugin: Plugin,
             if (at.y < npc.world.minHeight - 16) { hit(target, null, DamageCause.VOID, 4.0); continue }
             if (at.blockY >= npc.world.maxHeight) continue
             val inWorld = at.blockY >= npc.world.minHeight
-            if (inWorld && at.block.isLiquid) { falling.remove(target.workerId); continue }
-            if (inWorld && (Tag.CLIMBABLE.isTagged(at.block.type) ||
-                    citizenWalkingSupported(npc.world, at.point()))) {
+            val feet = if (inWorld) at.block else null
+            if (feet?.isLiquid == true) { falling.remove(target.workerId); continue }
+            if (feet != null && citizenGravitySupported(at, feet)) {
                 val drop = falling.remove(target.workerId)
                 if (drop != null) hit(target, null, DamageCause.FALL, (drop.top - at.y - 3).coerceAtLeast(0.0))
                 continue

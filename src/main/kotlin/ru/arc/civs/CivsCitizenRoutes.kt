@@ -1357,7 +1357,7 @@ internal class CivsCitizenRoutes(
         if (failed.motion.failure == null && failed.completion == null && !failed.timedOut(now) && !timedOut) return false
         if (runtime.recoveryBudget == 0 || recoveryAnchor == null && !actor.sheltering && !actor.returningToWarehouse &&
             actor.plan.idleReason !in listOf(null, "placing") && !timedOut ||
-            actor.cycle.phase in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING)) return false
+            actor.cycle.phase.transferring) return false
         val city = runtime.cityProvider().firstOrNull { it.id == actor.cityId && it.pendingDeletion == null } ?: return false
         val entity = actor.npc
         if (!entity.isValid || entity.world.uid != city.worldId || target.world?.uid != city.worldId) return false
@@ -1534,7 +1534,7 @@ internal class CivsCitizenRoutes(
         transferPending(actor)
 
     fun transferPending(actor: CitizenActor): Boolean = actor.supplyPickup != null || life.residentLifePending(actor) || logistics.collectedPending(actor) ||
-        actor.cycle.phase in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING)
+        actor.cycle.phase.transferring
 
     fun canResetNightShelter(actor: CitizenActor): Boolean = actor.sheltering && !actor.sleeping &&
         !actor.alarmSheltering && actor.attacker == null && actor.npc.world.time in 12_000L..23_000L &&

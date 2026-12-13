@@ -214,7 +214,11 @@ class CivsService(
         { city, building -> buildingRequests.activateBuilding(city, building, selectedQueuedBuilding = building.id) },
         { city, order, required -> buildingRequests.payBatch(city, order, required) }, ::updateHealth, clock,
         handoffHallControl = { city, order -> controlRelocations.handoffHall(city, order) },
-        acceleratedPlacement = ::labGrowthActive, returnCompletedStorage = ::returnCompletedStorage, admitQueued = ::admitQueuedConstruction)
+        acceleratedPlacement = ::labGrowthActive, returnCompletedStorage = ::returnCompletedStorage, admitQueued = ::admitQueuedConstruction,
+        stageBatch = { id, progress ->
+            val city = mutationSource(id, allowDeletion = false)
+            commitMutation(id) { store.stageBatch(city, progress) }
+        })
 
     private val inventoryJournal: CivsInventoryJournal = CivsInventoryJournal(plugin, tasks, store, storage, { cities }, busy,
         unhealthy, { closed }, { city -> publish(city) }, { id, transform -> mutate(id, transform = transform) },
@@ -1053,19 +1057,28 @@ class CivsService(
     internal fun mutate(cityId: UUID, allowDeletion: Boolean = false, transform: (Settlement) -> Settlement): CompletableFuture<Settlement> =
         mutateCity(cityId, allowDeletion, buffered = false, transform)
 
-    private fun mutateCity(cityId: UUID, allowDeletion: Boolean, buffered: Boolean,
-        transform: (Settlement) -> Settlement): CompletableFuture<Settlement> {
+    private fun mutationSource(cityId: UUID, allowDeletion: Boolean): Settlement {
         checkMain()
         rejectIf(closed, "not-ready")
         rejectIf(cityId in unhealthy, "storage-unavailable")
         rejectIf(cityId in busy, "city-busy")
         val city = cities[cityId] ?: throw CivsRejection("no-city")
         rejectIf(city.pendingDeletion != null && !allowDeletion, "deletion-pending")
+        return city
+    }
+
+    private fun mutateCity(cityId: UUID, allowDeletion: Boolean, buffered: Boolean,
+        transform: (Settlement) -> Settlement): CompletableFuture<Settlement> {
+        val city = mutationSource(cityId, allowDeletion)
         val next = transform(city)
         if (next == city) return CompletableFuture.completedFuture(city)
+        return commitMutation(cityId) { if (buffered) store.stage(next) else store.save(next) }
+    }
+
+    private inline fun commitMutation(cityId: UUID, persist: () -> CompletableFuture<Settlement>): CompletableFuture<Settlement> {
         busy += cityId
         val result = tracked<Settlement>()
-        (if (buffered) store.stage(next) else store.save(next)).whenCompleteSync(tasks) { saved, failure ->
+        persist().whenCompleteSync(tasks) { saved, failure ->
             if (failure == null) {
                 val accepted = requireNotNull(saved)
                 publish(accepted).whenCompleteSync(tasks) { _, publishFailure ->

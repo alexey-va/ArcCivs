@@ -27,7 +27,7 @@ internal class CivsCitizenAudience(
     fun pruneViewers(excluding: UUID? = null): List<CitizenViewer> {
         val viewers = viewers(excluding)
         runtime.actors.values.toList().filter { !it.npc.isValid ||
-            !hydrating(it.cityId) && !activeAt(it.cityId, it.worldId, it.npc.location.point(), viewers) }
+            !hydrating(it.cityId) && !activeAt(it, viewers) }
             .forEach { remove(it, "sleeping") }
         return viewers
     }
@@ -46,7 +46,14 @@ internal class CivsCitizenAudience(
     }
 
     fun activeAt(cityId: UUID, worldId: UUID, point: CitizenPoint, viewers: List<CitizenViewer>): Boolean =
-        !hydrating(cityId) && (backgroundActive(cityId) || citizenHasViewer(worldId, point, viewers, viewerRange))
+        activeAt(cityId, worldId, viewers) { point }
+
+    fun activeAt(actor: CitizenActor, viewers: List<CitizenViewer>): Boolean =
+        activeAt(actor.cityId, actor.worldId, viewers) { actor.npc.location.point() }
+
+    private inline fun activeAt(cityId: UUID, worldId: UUID, viewers: List<CitizenViewer>, point: () -> CitizenPoint): Boolean =
+        !hydrating(cityId) && (backgroundActive(cityId) ||
+            viewers.isNotEmpty() && citizenHasViewer(worldId, point(), viewers, viewerRange))
 
     /** A viewer can follow an already moving street walk while the town acquires other chunks. */
     fun canContinueWatchedWalk(actor: CitizenActor, route: CitizenRoute, viewers: List<CitizenViewer>): Boolean {

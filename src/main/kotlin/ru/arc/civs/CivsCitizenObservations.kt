@@ -185,7 +185,7 @@ internal class CivsCitizenObservations(
         }
         if (actor.route == null && actor.cycle.phase == CitizenPhase.IDLE && actor.wander.lookingAround(runtime.residentObservedAt))
             return "looking-around"
-        if (fullOutput && actor.cycle.phase !in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING)) return "storage-full"
+        if (fullOutput && !actor.cycle.phase.transferring) return "storage-full"
         if (fullStore) return "storage-full"
         if (workRuntime.waitingForMineAccess(actor, city, worker, register = false)) return "mine-waiting"
         val plan = actor.plan

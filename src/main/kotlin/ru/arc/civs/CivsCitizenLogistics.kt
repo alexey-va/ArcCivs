@@ -85,7 +85,7 @@ internal class CivsCitizenLogistics(
 
     fun supplyFood(actor: CitizenActor, city: Settlement, worker: CivWorker, world: World, now: Long): Boolean {
         if (actor.supplyPickup != null) return true
-        if (actor.residentYield != null || actor.cycle.phase in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING)) return false
+        if (actor.residentYield != null || actor.cycle.phase.transferring) return false
         if (now < actor.supplyRetryAt && (actor.foodSource == null || actor.foodRouteFailure == null)) return false
         val needsFood = world.time !in 12_000L..23_000L && worker.cargo == null && CivsResidents.hunger(worker) <= 14 &&
             residentFoods.carried(city, worker) == null

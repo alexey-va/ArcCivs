@@ -940,7 +940,7 @@ class CivsCitizens(
             .mapNotNull { actors[it.id] }.firstOrNull {
                 it.npc.isValid && it.cityId == current.id && it.worldId == current.worldId && it.npc.world.uid == current.worldId &&
                     it.workerId !in pendingHarm &&
-                    it.cycle.phase !in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING)
+                    !it.cycle.phase.transferring
             } ?: return false
         val worker = current.workers.first { it.id == actor.workerId }
         val nextPlan = plans.plan(current, worker) ?: return false
@@ -1011,7 +1011,7 @@ class CivsCitizens(
         val entity = actor.npc
         if (actor.traversal != null || entity.world.uid != city.worldId || actor.workerId in pendingHarm ||
             actor.supplyPickup?.buildingId != buildingId &&
-                actor.cycle.phase !in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING)) throw CivsRejection("route-unreachable")
+                !actor.cycle.phase.transferring) throw CivsRejection("route-unreachable")
         if (dropoff != null && (actor.cycle.phase != CitizenPhase.DELIVERING ||
             actor.plan.courier?.let { it.carrying && it.cargo == dropoff && it.destinationBuildingId == buildingId } != true))
             throw CivsRejection("stale-delivery")

@@ -328,7 +328,7 @@ internal class CivsCitizenLife(
 
     /** Short observed eating session; neither walking nor waiting grants a meal. */
     fun eatMeal(actor: CitizenActor, city: Settlement, worker: CivWorker, world: World, now: Long): Boolean {
-        if (!runtime.residentLifeEnabled || actor.cycle.phase in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING) ||
+        if (!runtime.residentLifeEnabled || actor.cycle.phase.transferring ||
             worker.cargo != null || actor.plan.courier?.carrying == true) { stopMeal(actor); return false }
         if (residentLifePending(actor)) {
             actor.cycle.deferWork(now)

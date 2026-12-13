@@ -49,6 +49,7 @@ internal class CivsConstructionRuntime(
     private val acceleratedPlacement: (Settlement) -> Boolean = { false },
     private val returnCompletedStorage: (UUID) -> Unit = {},
     private val admitQueued: (Settlement, UUID?, () -> CompletableFuture<Unit>) -> CompletableFuture<Unit> = { _, _, action -> action() },
+    private val stageBatch: ((UUID, CivsBatchProgress) -> CompletableFuture<Settlement>)? = null,
 ) : AutoCloseable {
     private val cities get() = settlements()
     private val closed get() = isClosed()
@@ -231,8 +232,7 @@ internal class CivsConstructionRuntime(
         if (y !in targetWorld.minHeight until targetWorld.maxHeight || !targetWorld.isChunkLoaded(x shr 4, z shr 4)) return false
         val block = targetWorld.getBlockAt(x, y, z)
         if (block.type == Material.BEDROCK) return false
-        if (!access.repairing &&
-            (block.getState(false) as? org.bukkit.block.Container)?.inventory?.isEmpty == false) return false
+        if (!access.repairing && civsInventoryHasItems(block.getState(false))) return false
         if (!access.repairing && !world.permitsWaterFoundationMutation(access.plan,
                 access.prepared.cell(position) ?: return false, block)) return false
         // Preflight can precede this write by many ticks; Lands authority must still be current.
@@ -801,8 +801,14 @@ internal class CivsConstructionRuntime(
         snapshot: ArcSchematicSnapshot, access: PlacementAccess) {
         access.nativeFinished = true
         val orderId = order.id
-        // The prefix and its next reachable work front are committed together; restart never restarts the terrace.
+        // The prefix and its next reachable work front always advance together. Finish the terrain
+        // checkpoint before the schematic can replace any of those same cells.
         val completedCells = access.physicsCells.size
+        val progress = CivsBatchProgress(orderId, order.workDone, completedCells, access.nextWorkplace)
+        val next = access.prepared.batches?.getOrNull(order.workDone + 1)
+        val replayable = next != null && progress.intermediate(order) && !access.containersChanged &&
+            (access.batch?.terrainStart == null) == (next.terrainStart == null) &&
+            access.materials.values.none(::civsCheckpointTile)
         fun commitFailed(failure: Throwable) {
             if (closed || placementAccess[cityId] !== access) return
             val rejection = CivsDiagnostics.rejection(failure)
@@ -820,17 +826,8 @@ internal class CivsConstructionRuntime(
         runCatching {
             afterCityAvailable(cityId) {
                 rejectIf(placementAccess[cityId] !== access, "stale-construction")
-                mutate(cityId) { current ->
-                    rejectIf(current.construction?.id != orderId || current.construction.workDone != order.workDone,
-                        "stale-construction")
-                    if (order.batches == null) CivsRules.completeConstruction(current, current.owner, orderId)
-                    else CivsRules.completeBatch(current, current.owner, orderId).let { completed ->
-                        completed.construction?.let { remaining -> completed.copy(construction = remaining.copy(
-                            preparationWorkplace = access.nextWorkplace,
-                            blocksPlaced = remaining.blocksRequired?.let { (order.blocksPlaced ?: 0) + completedCells }))
-                        } ?: completed
-                    }
-                }
+                if (replayable && stageBatch != null) stageBatch.invoke(cityId, progress)
+                else mutate(cityId, progress::complete)
             }.whenCompleteSync(tasks) { saved, failure ->
                 if (failure != null) commitFailed(failure)
                 else {

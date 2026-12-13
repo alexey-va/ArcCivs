@@ -1,6 +1,12 @@
 package ru.arc.civs
 
 import com.google.gson.Gson
+import com.google.gson.TypeAdapter
+import com.google.gson.TypeAdapterFactory
+import com.google.gson.annotations.JsonAdapter
+import com.google.gson.reflect.TypeToken
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonWriter
 import ru.arc.core.BoundedAsyncExecutor
 import ru.arc.persistence.AtomicFileStore
 import java.io.ByteArrayInputStream
@@ -245,12 +251,28 @@ class CivsStore(
                 before.buildings == snapshot.buildings) {
                 "World mutation intents require a durable save"
             }
-            require(loadInventoryTransactions(root).none { it.cityId == snapshot.id }) { "Pending inventory owns its city revision" }
-            val accepted = saveLocal(snapshot, write = false)
-            rememberCity(accepted)
-            markDirty(accepted)
-            accepted
+            acceptStaged(root, snapshot)
         }
+    }
+
+    /** Derive the next cursor from our own paid revision. A caller cannot supply replacement city state. */
+    internal fun stageBatch(before: Settlement, progress: CivsBatchProgress): CompletableFuture<Settlement> =
+        changingCity(before.id) { submit {
+            val root = ramRoot()
+            val city = currentCity(root, before.id)
+            val order = city?.construction
+            if (city != before || order == null || order.phase != ConstructionPhase.PLACING ||
+                order.payment?.reservedBatch != order.workDone || !progress.intermediate(order))
+                throw CivsRejection("stale-construction")
+            acceptStaged(root, progress.complete(city))
+        } }
+
+    private fun acceptStaged(root: Path, snapshot: Settlement): Settlement {
+        require(loadInventoryTransactions(root).none { it.cityId == snapshot.id }) { "Pending inventory owns its city revision" }
+        val accepted = saveLocal(snapshot, write = false)
+        rememberCity(accepted)
+        markDirty(accepted)
+        return accepted
     }
 
     /** Explicit whole-store checkpoint. Periodic work admits one city through [flushNext]. */
@@ -1126,8 +1148,21 @@ class CivsStore(
     )
 
     // Stream UTF-8 so a Unicode resident name does not widen a whole checkpoint and its temporary copies.
-    private fun encodeCity(record: CityDocument) = ByteArrayOutputStream().also { output ->
-        output.writer(StandardCharsets.UTF_8).buffered(1_024).use { gson.toJson(record, it) }
+    private fun encodeCity(record: CityDocument) = ByteArrayOutputStream(cityBufferSize(record.city)).also { output ->
+        output.writer(StandardCharsets.UTF_8).buffered(CITY_WRITER_CHARS).use { gson.toJson(record, it) }
+    }
+
+    private fun cityBufferSize(city: Settlement?): Int {
+        // Count list sizes only. A legacy plan may be incomplete but still readable.
+        val routes: Collection<List<CivPosition>?> = city?.autonomy?.plan?.routes?.values.orEmpty()
+        val overrides: Collection<CivRoadRouteOverride?> = city?.roadRouteOverrides?.values.orEmpty()
+        val points = routes.sumOf { it?.size?.toLong() ?: 0L } +
+            overrides.sumOf { (it?.originalRoute?.size?.toLong() ?: 0L) + (it?.route?.size ?: 0) }
+        if (points == 0L) return 32
+        // About 32 UTF-8 bytes per triple. Round to writer-sized growth steps and keep the real byte check.
+        var bytes = CITY_WRITER_CHARS * 3
+        while (bytes / 32 < points && bytes < MAX_CITY_DOCUMENT_BYTES) bytes *= 2
+        return minOf(bytes, MAX_CITY_DOCUMENT_BYTES.toInt())
     }
 
     private fun decodeCity(bytes: ByteArray) = decodeJson(bytes, CityDocument::class.java)
@@ -1394,7 +1429,26 @@ class CivsStore(
         CompletableFuture.failedFuture(error)
     }
 
-    private data class CityDocument(val schemaVersion: Int, val city: Settlement?)
+    private data class CityDocument(val schemaVersion: Int, @field:JsonAdapter(CityJson::class) val city: Settlement?)
+
+    /** Checkpoints can contain thousands of route points. Keep the default Gson reader for legacy coordinates. */
+    private class CityJson : TypeAdapterFactory {
+        override fun <T> create(gson: Gson, type: TypeToken<T>): TypeAdapter<T> {
+            val position = gson.getAdapter(CivPosition::class.java)
+            val compact = object : TypeAdapter<CivPosition>() {
+                override fun read(reader: JsonReader): CivPosition? = position.read(reader)
+
+                override fun write(writer: JsonWriter, value: CivPosition?) {
+                    // Only decimal Int fields enter raw JSON. A tree writer needs the ordinary adapter.
+                    if (value != null && writer.javaClass == JsonWriter::class.java)
+                        writer.jsonValue("""{"x":${value.x},"y":${value.y},"z":${value.z}}""")
+                    else position.write(writer, value)
+                }
+            }
+            return gson.newBuilder().registerTypeAdapter(CivPosition::class.java, compact).create().getAdapter(type)
+        }
+    }
+
     private data class DeletedCityDocument(val schemaVersion: Int, val deleted: CivsDeletedCity?)
     private data class PlanDocument(val schemaVersion: Int, val plan: CivPlacementPlan?)
     private data class InventoryTransactionDocument(val schemaVersion: Int, val transaction: CivInventoryTransaction?)
@@ -1411,6 +1465,7 @@ class CivsStore(
         // Schema 1's {"schemaVersion":1,"city":<payload>} adds exactly 27 ASCII bytes.
         const val MAX_CITY_DOCUMENT_BYTES = MAX_CITY_BYTES + 27
         const val MAX_PLAN_BYTES = 32L * 1024L * 1024L
+        private const val CITY_WRITER_CHARS = 1_024
         // The stream's fixed input buffer costs more than decoding the smallest documents directly.
         private const val MIN_STREAMED_JSON_BYTES = 4 * 1024
         const val MAX_SCHEMATIC_BYTES = 16 * 1024 * 1024
