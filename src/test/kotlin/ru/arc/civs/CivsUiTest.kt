@@ -181,6 +181,50 @@ class CivsVillageVisitUiTest : FunSpec({
 })
 
 class CivsBuildingStatusUiTest : FunSpec({
+    test("a public Auto quarry keeps the actual miner action and explains demand only between orders") {
+        for (language in listOf("ru", "en")) withUi(decorationFont = "arc:dialog_ui_preview") { h ->
+            h.player.setLocale(Locale.forLanguageTag(language))
+            every { h.player.hasPermission("arccivs.admin") } returns false
+            val base = autonomousSettlement(h.player, if (language == "ru") "Дубрава" else "Oakford")
+            val quarry = base.buildings.first { it.type == BuildingType.QUARRY }
+            val tools = MutableList<CivResidentItem?>(CivsEquipment.SLOTS) { null }.also { it[4] = CivResidentItem("IRON_PICKAXE", 1) }
+            val miner = base.workers.first().copy(assignment = quarry.id, items = tools)
+            val village = base.copy(workers = listOf(miner), inventory = CivInventory(CivStorageMode.PHYSICAL))
+            val stock = plainText(h.ui.tr(h.player, "autonomy.quarry-stone"))
+            val orders = plainText(h.ui.tr(h.player, "autonomy.quarry-orders"))
+            fun inspect(status: String, worker: CivWorker = miner, building: String = status): String {
+                every { h.host.inspectBuilding(h.player, village.id, quarry.id) } returns village.copy(workers = listOf(worker))
+                every { h.host.buildingStatus(quarry.id) } returns "building-status.$building"
+                every { h.host.workerStatus(miner.id) } returns "workers.status.$status"
+                h.ui.openBuildingInspection(h.player, village.id, quarry.id)
+                (h.screen.body.single().width <= 300) shouldBe true
+                h.screen.buttons.map { it.id.value } shouldBe listOf("industry", "inventory")
+                (h.screen.buttons.sumOf { it.width } + 2 <= 300) shouldBe true
+                return h.body()
+            }
+            every { h.host.quarryStock(any(), any()) } returns CivsQuarryStock(186L, 160L)
+            for (status in listOf("waiting-orders", "mine-between-orders")) {
+                val shown = inspect(status)
+                shown shouldContain plainText(h.ui.tr(h.player, "workers.status.$status"))
+                shown shouldContain stock
+                shown shouldContain "186"
+                shown shouldContain "160"
+                System.getenv("CIVS_UI_PREVIEW_OUT")?.let { exportUiScreen(it, "quarry-$status-$language", h.screen, listOf(640, 360)) }
+            }
+            every { h.host.quarryStock(any(), any()) } returns null
+            inspect("waiting-orders") shouldContain orders
+            h.body().contains(stock) shouldBe false
+            for (status in listOf("walking", "sleeping", "waiting-tool", "moving-to-work", "digging-mine", "storage-unavailable"))
+                inspect(status, building = "waiting-orders").contains(orders) shouldBe false
+            inspect("waiting-orders", building = "storage-unavailable").contains(orders) shouldBe false
+            inspect("waiting-orders", miner.copy(items = null)).contains(orders) shouldBe false
+            inspect("waiting-orders", miner.copy(hunger = 14)).contains(orders) shouldBe false
+            verify(exactly = 3) { h.host.quarryStock(any(), any()) }
+            verify(exactly = 0) { h.host.inspectionMaterials(any(), any(), any()) }
+        }
+    }
+
+
     test("building inspection uses public work labels and preserves concrete mine needs") {
         for (language in listOf("ru", "en")) for ((status, publicStatus) in listOf(
             "securing-mine" to "securing-mine", "returning-output" to "returning-output", "defending" to "defending",
@@ -1113,10 +1157,12 @@ class CivsUiTest : FunSpec({
             h.paper.performTicks(2)
             h.screen.id shouldBe "civs.building-inspection"
             h.body() shouldContain plainText(CivsText.fromYaml(civsLocaleSource()).reason(h.player, "storage-busy"))
-            every { h.host.inspectBuilding(h.player, village.id, building.id) } throws CivsRejection("worker-too-far")
+            h.screen.body.all { it.width <= 300 } shouldBe true
+            every { h.host.inspectBuilding(h.player, village.id, building.id) } throws CivsRejection("too-far")
             h.ui.openBuildingInspection(h.player, village.id, building.id)
             h.screen.buttons shouldBe emptyList()
-            h.body() shouldContain plainText(CivsText.fromYaml(civsLocaleSource()).reason(h.player, "worker-too-far"))
+            h.screen.body.single().width shouldBe 300
+            h.body() shouldContain plainText(CivsText.fromYaml(civsLocaleSource()).reason(h.player, "too-far"))
         }
     }
 

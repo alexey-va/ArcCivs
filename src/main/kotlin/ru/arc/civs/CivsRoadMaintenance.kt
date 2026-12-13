@@ -399,6 +399,8 @@ internal data class CivRoadUpkeepNetwork(val cityId: UUID, val worldId: UUID,
     var waitingPass: CivRoadWaitingPass? = null
     // A background observation can delay another observation, never a builder's live capture.
     @Transient var observedGrade: Pair<CivRoadUpkeep, Int>? = null
+    // Length of the admitted lane prefix, computed with this detached network.
+    @Transient var restoredColumns: Int = 0
 
     // Built with the detached network, so a report never searches the target list.
     @Transient
@@ -541,9 +543,9 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         }
     }
 
-    private fun gradeTargets(city: Settlement, network: CivRoadUpkeepNetwork): List<CivRoadUpkeep> {
+    private fun gradeTargets(city: Settlement, network: CivRoadUpkeepNetwork): MutableList<CivRoadUpkeep> {
         val lowered = retainedGradeFloors(city)
-        return network.targets.filter { it.routeOverride != null || it.wallCleanup != null || it.floor in lowered }
+        return network.targets.filterTo(arrayListOf()) { it.routeOverride != null || it.wallCleanup != null || it.floor in lowered }
     }
 
     /** Only retired native progress can make an earlier uncapturable peak reachable from a new cut. */
@@ -558,7 +560,12 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         val network = networks[city.id]?.takeIf { it.matches(city) } ?: return
         network.observedGrade = null
         val grade = gradeTargets(city, network)
-        if (grade.none { it.routeOverride == null && it.floor == upkeep.floor }) return
+        val completed = grade.indexOfFirst { it.routeOverride == null && it.floor == upkeep.floor }
+        if (completed < 0) return
+        // Resume at the next column. Revisit the prefix before any new cut in case the
+        // previous payment opened a stance. Only this local queue is rotated.
+        if (completed < network.restoredColumns)
+            java.util.Collections.rotate(grade.subList(0, network.restoredColumns), -completed - 1)
         // Retry grades first, then pending cleanup before its already inspected prefix.
         val cleanup = grade.filter { it.wallCleanup != null }
         val currentCleanup = cleanup.associateBy { it.floor }
@@ -1071,6 +1078,38 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         private const val MISSING_SURFACE_TICKS = 240L
         private const val PLOT_WAIT_MILLIS = 30_000L
         private const val PREPARED_FINISH_TICKS = 600L
+        /** Finish the authenticated centre lane and both of its treads before touching
+         * either shoulder. The two unchanged lanes can still carry traffic in the meantime. */
+        private fun restoredLaneOrder(city: Settlement, targets: List<CivRoadUpkeep>): Map<CivPosition, Int> {
+            val overrides = city.roadRouteOverrides ?: return emptyMap()
+            val steps by lazy(LazyThreadSafetyMode.NONE) {
+                targets.asSequence().filter { it.route != null && stair.matches(it.after) }.mapTo(hashSetOf()) { it.floor }
+            }
+            val order = hashMapOf<CivPosition, Int>()
+            for (building in city.buildings) {
+                val proofs = overrides[building.id.toString()]?.restored ?: continue
+                for (proof in proofs) {
+                    if (proof.owner != building.id) continue
+                    val first = proof.walk.first()
+                    val dx = proof.walk[1].x - first.x
+                    val dz = proof.walk[1].z - first.z
+                    for (side in intArrayOf(0, -1, 1)) {
+                        fun lane(p: CivPosition, end: Int = 0) {
+                            val floor = CivPosition(p.x + side * dz + end * dx,
+                                (if (end == 0) p.y else proof.oldFeet) - 1, p.z - side * dx + end * dz)
+                            // A descent starts on the unchanged upper row. A raised flight
+                            // already contains its treads, so leave adjacent flat landings alone.
+                            if (end == 0 || p.y < proof.oldFeet && floor in steps) order.putIfAbsent(floor, order.size)
+                        }
+                        lane(first, -1)
+                        for (p in proof.walk) lane(p)
+                        lane(proof.walk.last(), 1)
+                    }
+                }
+            }
+            return order
+        }
+
         private fun retainedGradeFloors(city: Settlement): Set<CivPosition> =
             city.roadRouteOverrides.orEmpty().values.flatMap { repair ->
                 val before = CivsAutonomousTerraform.roadProfile(repair.originalRoute)
@@ -1819,14 +1858,19 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             val entryFirst = (hallTargets + targets + bankTargets).sortedBy { target ->
                 abs(target.floor.x.toLong() - target.source.entrance.x) + abs(target.floor.z.toLong() - target.source.entrance.z)
             }
-            // Retained lowered columns keep the native grade queue's existing sequence.
+            val opened = restoredLaneOrder(city, entryFirst)
             val lowered = retainedGradeFloors(city)
+            val rows = arrayListOf<CivRoadUpkeep>()
             val preservedGrades = arrayListOf<CivRoadUpkeep>()
             val apronColumns = hashMapOf<UUID, Set<Long>>()
             val entrances = linkedMapOf<UUID, MutableList<CivRoadUpkeep>>()
             val remaining = arrayListOf<CivRoadUpkeep>()
             for (target in entryFirst) {
-                if (target.floor in lowered) { preservedGrades += target; continue }
+                if (target.floor in lowered) {
+                    if (target.floor in opened && civsTerrainKey(target.floor.x, target.floor.z) !in unavailable)
+                        rows += target else preservedGrades += target
+                    continue
+                }
                 val ownApron = target.route != null && !target.source.type.isInfrastructure &&
                     civsTerrainKey(target.floor.x, target.floor.z) in apronColumns.getOrPut(target.source.id) {
                         CivsAutonomousGeometry.approach(target.source).mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }
@@ -1836,14 +1880,16 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                     entrances.getOrPut(target.source.id) { arrayListOf() } += target
                 else remaining += target
             }
-            // Complete terrain grades before cosmetic wall cleanup, including columns of an already
-            // committed terrace. Finish one doorway's admitted apron before travelling to another.
-            val ordered = gradeTargets.filterNot { touchesHall(it, hallColumns) } + preservedGrades +
+            // Already opened lanes lead the grade pass. Keep new cuts, other retained grades,
+            // wall cleanup and grouped doorway aprons in their existing relative order.
+            val ordered = rows.sortedBy { opened.getValue(it.floor) } +
+                    gradeTargets.filterNot { touchesHall(it, hallColumns) } + preservedGrades +
                     (if (proposeCuts) CivsGateSharedApproaches.targets(city, access) else emptyList()) +
                     (if (proposeCuts) CivsWallApproachCleanup.targets(city, access) else emptyList()) +
                     forkTargets + entrances.values.flatten() + remaining
             val admitted = if (unavailable.isEmpty()) ordered else ordered.filterNot { civsTerrainKey(it.floor.x, it.floor.z) in unavailable }
             return CivRoadUpkeepNetwork(city.id, city.worldId, city.buildings.toList(), admitted, city.roadRouteOverrides, deferredDescent)
+                .also { it.restoredColumns = rows.size }
         }
     }
 }

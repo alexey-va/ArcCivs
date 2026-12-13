@@ -23,7 +23,8 @@ import ru.arc.civs.CivsUi.Companion.DANGER
 
 internal fun CivsUi.showBuildingInspection(player: Player, cityId: UUID, buildingId: UUID, error: Component? = null) {
     val city = try { host.inspectBuilding(player, cityId, buildingId) } catch (failure: Exception) {
-        present(player, "civs.building-inspection", "autonomy.building-title", listOf(body(text.failure(player, failure))),
+        present(player, "civs.building-inspection", "autonomy.building-title",
+            listOf(presentation.panel(text.failure(player, failure), DialogTables.PanelSkin.NAVY, 300)),
             emptyList(), reopen = { showBuildingInspection(player, cityId, buildingId) })
         return
     }
@@ -31,15 +32,19 @@ internal fun CivsUi.showBuildingInspection(player: Player, cityId: UUID, buildin
     val building = city.building(buildingId) ?: return
     val workers = city.workers.filter { it.assignment == buildingId }
     val residents = city.workers.filter { it.homeId == buildingId }
+    val quarry = building.type == BuildingType.QUARRY
     val bodies = buildList {
         if (building.type == BuildingType.TOWN_HALL) {
             addAll(townHallBodies(player, city, buildingName(player, building.type, building.level)
                 .append(text.literal(" · ")).append(tint(text.literal(city.name), LAND))))
         } else {
-            add(body(buildingName(player, building.type, building.level)))
+            val name = buildingName(player, building.type, building.level)
+            if (!quarry) add(body(name))
+            val state = host.buildingStatus(city.id, building.id)
             val details = presentation.facts(buildList {
+                if (quarry) add(tr(player, "label.building") to name)
                 add(presentation.field(DialogDecoration.FieldIcon.LANDS, tr(player, "autonomy.village-label")) to tint(text.literal(city.name), LAND))
-                add(tr(player, "label.state") to DialogDecoration.stateBadge(buildingStatus(player, city, building), DialogDecoration.StateTone.INFO))
+                add(tr(player, "label.state") to DialogDecoration.stateBadge(buildingStatus(player, city, building, state), DialogDecoration.StateTone.INFO))
                 if (building.type.isResidence) {
                     add(presentation.field(DialogDecoration.FieldIcon.HOMES, tr(player, "label.population")) to
                         tint(text.literal(residents.size), PEOPLE))
@@ -50,10 +55,30 @@ internal fun CivsUi.showBuildingInspection(player: Player, cityId: UUID, buildin
                         "limit" to CivsRules.slots(city, building)), PEOPLE))
                 if (building.type == BuildingType.FORESTER) add(tr(player, "forestry.species-label") to
                     treeSpecies(player, requireNotNull(CivsProduction.material(building))))
-            }, if (building.type.isResidence) DialogTables.PanelSkin.COCOA else DialogTables.PanelSkin.NAVY)
+                if (quarry) {
+                    val activities = workers.map { host.workerActivity(city.id, it.id) }
+                    workers.forEachIndexed { index, worker ->
+                        add(tint(text.literal(worker.name), PEOPLE) to workerStatus(player, worker, activities[index]))
+                    }
+                    if (building.phase == BuildingPhase.ACTIVE && city.inventory?.mode == CivStorageMode.PHYSICAL &&
+                        !city.autonomy.paused && workers.isNotEmpty() &&
+                        (state == "building-status.waiting-orders" || state == "building-status.mine-between-orders") &&
+                        activities.all { it.status == "workers.status.waiting-orders" || it.status == "workers.status.mine-between-orders" } &&
+                        workers.all { !CivsResidents.isChild(it) && it.cargo == null && it.pendingStock == null &&
+                            CivsResidents.hunger(it) > 14 && CivsEquipment.requestedTool(city, it) == null }) {
+                        val stock = host.quarryStock(city, workers)
+                        if (stock == null) add(tr(player, "autonomy.quarry-order") to tr(player, "autonomy.quarry-orders"))
+                        else add(tr(player, "autonomy.quarry-stone") to tr(player, "autonomy.quarry-stock",
+                            "held" to tint(text.literal(stock.held), STOCK), "target" to tint(text.literal(stock.target), STOCK)))
+                    }
+                    if (isAdmin(player)) add(tr(player, "autonomy.barrel-admin") to tr(player, "autonomy.barrel-edit"))
+                    else add(tr(player, "warehouse.title") to tr(player, "autonomy.barrel-read"))
+                }
+            }, if (building.type.isResidence) DialogTables.PanelSkin.COCOA else DialogTables.PanelSkin.NAVY,
+                width = if (quarry) 300 else 320)
             add(details)
             if (building.type.isResidence) add(residentRoster(player, residents, details.width))
-            if (building.type != BuildingType.HOUSE && workers.isNotEmpty()) add(body(civsJoinText(Component.newline(), workers.map {
+            if (!quarry && building.type != BuildingType.HOUSE && workers.isNotEmpty()) add(body(civsJoinText(Component.newline(), workers.map {
                 tr(player, "common.detail", "label" to tint(text.literal(it.name), PEOPLE), "value" to workerStatus(player, city, it))
             })))
         }
@@ -74,9 +99,9 @@ internal fun CivsUi.showBuildingInspection(player: Player, cityId: UUID, buildin
                 add(presentation.panel(tr(player, "stock.physical-help"), DialogTables.PanelSkin.EVERGREEN))
             }
         }
-        val barrelHelp = tr(player, if (isAdmin(player)) "autonomy.barrel-edit-help" else "autonomy.barrel-read-help")
-        if (building.type != BuildingType.TOWN_HALL) add(body(barrelHelp))
-        error?.let { add(body(it)) }
+        if (!quarry && building.type != BuildingType.TOWN_HALL)
+            add(body(tr(player, if (isAdmin(player)) "autonomy.barrel-edit-help" else "autonomy.barrel-read-help")))
+        error?.let { add(if (quarry) presentation.panel(it, DialogTables.PanelSkin.NAVY, 300) else body(it)) }
     }
     present(player, "civs.building-inspection", "autonomy.building-title",
         if (building.type == BuildingType.TOWN_HALL) listOf(presentation.compact(bodies)) else bodies, buildList {
@@ -87,13 +112,15 @@ internal fun CivsUi.showBuildingInspection(player: Player, cityId: UUID, buildin
         if (building.type == BuildingType.UNIVERSITY)
             add(button(player, "research", "research.open", PERSONAL) { showResearch(player, cityId) })
         if (building.type in setOf(BuildingType.SMELTERY, BuildingType.CRUSHER, BuildingType.BLACKSMITH, BuildingType.QUARRY))
-            add(button(player, "industry", "industry.open", STOCK) { showIndustryBuilding(player, cityId, buildingId) })
+            add(button(player, "industry", "industry.open", STOCK) { showIndustryBuilding(player, cityId, buildingId) }
+                .let { if (quarry) it.copy(width = 180) else it })
         if (building.type == BuildingType.FORESTER && isAdmin(player))
             add(button(player, "production", "forestry.open", LAND) { showForesterSpecies(player, cityId, buildingId) })
         if (building.type in setOf(BuildingType.TOWN_HALL, BuildingType.WAREHOUSE) && hasTrade(city))
             add(button(player, "trade", "trade.open", STOCK) { showTrade(player, cityId) })
         add(button(player, "inventory", "autonomy.barrel-open", STOCK) { openInspectionInventory(player, cityId, buildingId) }
-            .copy(tooltip = tr(player, if (isAdmin(player)) "autonomy.barrel-edit-help" else "autonomy.barrel-read-help")))
+            .copy(tooltip = tr(player, if (isAdmin(player)) "autonomy.barrel-edit-help" else "autonomy.barrel-read-help"))
+            .let { if (quarry) it.copy(width = 100) else it })
     }, reopen = { showBuildingInspection(player, cityId, buildingId) }, cityId = city.id)
 }
 

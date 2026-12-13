@@ -1686,6 +1686,11 @@ class CivsService(
             villageTravel.visit(player, cityId).also(::track)
         }
 
+    override fun quarryStock(city: Settlement, miners: List<CivWorker>): CivsQuarryStock? {
+        if (cities[city.id] !== city || city.autonomy?.paused != false || city.id in busy || city.id in unhealthy) return null
+        return supply.quarryStock(city, miners, storage::supplyReviewUnchanged)
+    }
+
     override fun workerStatus(workerId: UUID): String = diagnostics.workerStatus(workerId)
     override fun workerActivity(cityId: UUID, workerId: UUID): CivsWorkerActivity = diagnostics.workerActivity(cityId, workerId)
 

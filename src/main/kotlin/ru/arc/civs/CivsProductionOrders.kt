@@ -17,7 +17,7 @@ internal data class CivProductionSurvey(val city: Settlement, val plainStock: Ma
     val sharedBread: Map<Set<UUID>, Long> = emptyMap())
 internal data class CivProductionBoard(val orders: Map<UUID, CivProductionOrder> = emptyMap(),
     val timber: CivsForestrySurplus.Decision? = null, val capturedAt: Long? = null, val reviewedAt: Long? = null,
-    val failure: String? = null, val partial: Boolean = false)
+    val failure: String? = null, val partial: Boolean = false, val quarryStock: CivsQuarryStock? = null)
 
 internal object CivsProductionOrders {
     const val REVIEW_MILLIS = 30_000L
@@ -58,7 +58,7 @@ internal object CivsProductionOrders {
         roomFor: (CivSupplyStore, String) -> Long = { store, material -> CivSupplyRoom(store.capacity, snapshot.stackSizes).fits(material) }): CivProductionBoard {
         val city = survey.city
         if (survey.unavailable != null) return previous.copy(failure = survey.unavailable, reviewedAt = now,
-            capturedAt = survey.capturedAt)
+            capturedAt = survey.capturedAt, quarryStock = null)
         val holdings = survey.plainStock.orEmpty().toMutableMap()
         fun add(stock: MutableMap<String, Long>, material: String, count: Long) {
             if (count > 0L) stock.merge(material, count, Math::addExact)
@@ -235,6 +235,11 @@ internal object CivsProductionOrders {
         val rock = CivsProduction.options(BuildingType.QUARRY)
         val rockTarget = maxOf(rawReserve, rock.sumOf { required[it] ?: 0L })
         val rockHeld = rock.sumOf { holdings[it] ?: 0L }
+        // For inspection, only actual holdings count. Promised lots cannot stand in for stone already in town.
+        val quarryStock = if (city.autonomy != null && inventory.mode == CivStorageMode.PHYSICAL && known == null &&
+            rockHeld >= rockTarget && cobbleForRow <= 0L &&
+            (holdings["COBBLESTONE"] ?: 0L) >= (required["COBBLESTONE"] ?: 0L) &&
+            (replacement["COBBLESTONE"] ?: 0L) <= 0L) CivsQuarryStock(rockHeld, rockTarget) else null
         // A stable assignment keeps its unspent cycles; new lots share the remaining city deficit.
         for (worker in workers.values.sortedBy { it.completedCycles }) {
             if (worker.id in allocated || worker.id in jobs) continue
@@ -293,7 +298,7 @@ internal object CivsProductionOrders {
             reserve(worker, CivProductionOrder(building.id, configured, material, worker.completedCycles,
                 worker.completedCycles + cycles, units, anyTimber))
         }
-        return CivProductionBoard(allocated, timber, survey.capturedAt, now, partial = known != null)
+        return CivProductionBoard(allocated, timber, survey.capturedAt, now, partial = known != null, quarryStock = quarryStock)
     }
 }
 

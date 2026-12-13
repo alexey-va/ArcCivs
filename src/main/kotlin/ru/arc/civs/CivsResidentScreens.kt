@@ -251,8 +251,11 @@ internal fun CivsUi.showAssignments(player: Player, workerId: UUID, page: Int = 
 }
 
 
-internal fun CivsUi.workerStatus(player: Player, city: Settlement, worker: CivWorker): Component {
-    val (status, inputs) = host.workerActivity(city.id, worker.id)
+internal fun CivsUi.workerStatus(player: Player, city: Settlement, worker: CivWorker): Component =
+    workerStatus(player, worker, host.workerActivity(city.id, worker.id))
+
+internal fun CivsUi.workerStatus(player: Player, worker: CivWorker, activity: CivsWorkerActivity): Component {
+    val (status, inputs) = activity
     val hasWork = !CivsResidents.isChild(worker) && (worker.assignment != null || worker.cargo != null)
     return tint(text.status(player, status, inputs, hasWork = hasWork),
         statusColor(text.publicStatusKey(status, hasWork)))

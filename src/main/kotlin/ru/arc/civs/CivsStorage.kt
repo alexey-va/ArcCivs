@@ -254,6 +254,9 @@ class CivsStorage(private val plugin: Plugin,
     internal fun settlementSupplyRead(city: Settlement): CivSettlementSupplyRead {
         checkReady(); return containers.settlementSupplyRead(city)
     }
+    internal fun supplyReviewUnchanged(city: Settlement, capture: CivSupplyCaptureResult): Boolean {
+        checkReady(); return containers.supplyReviewUnchanged(city, capture)
+    }
     internal fun planningBuildingStock(city: Settlement, buildingId: UUID): Map<String, Long>? {
         checkReady(); return containers.planningBuildingStock(city, buildingId)
     }

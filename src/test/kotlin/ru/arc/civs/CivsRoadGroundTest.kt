@@ -158,6 +158,84 @@ class CivsRoadGroundTest : FunSpec({
         roads.requirements(city) shouldBe emptyMap()
     }
 
+    for (height in listOf(-1, 3))
+    test("a paid section keeps two walkable lanes until the next cut, including after reload, height=$height") {
+        MockBukkitTestRuntime.open().use { paper ->
+            val world = CivsWorksiteWorldFixture("two-cuts", ground = Material.AIR, collisionForData = { data ->
+                if (CivsRoadMaintenance.surface(data.asString) || data.material == Material.GRASS_BLOCK)
+                    roadUpkeepBoxes(data).map { it.at(CivPosition(0, 0, 0)) } else null
+            }).also(paper.server::addWorld)
+            val (initial, plan) = groundStreet(height, world.uid)
+            val terrain = requireNotNull(plan.terrain)
+            val blocks = terrain.blocks.filter { it.position.z in 5..10 }.flatMap { block ->
+                listOf(-2, 5).map { dz -> block.copy(position = block.position.copy(z = block.position.z + dz)) }
+            }
+            val saved = plan.copy(terrain = terrain.copy(blocks = blocks))
+            var city = initial
+            val native = CivsRoadWorld(paper.createSimplePlugin("RoadRows"), { listOf(city) }, { _, _, _ -> true }, { false })
+            for (x in -1..0) for (z in 0..1) world.loadChunk(x, z)
+            for (x in -2..2) for (z in 1..18) {
+                for (y in 60..63) world.getBlockAt(x, y, z).type = Material.DIRT
+                world.getBlockAt(x, 64, z).type = if (x in -1..1) Material.COARSE_DIRT else Material.GRASS_BLOCK
+            }
+            var tick = 0
+            var probes = 0
+            val adapter = mockk<CivsWorld>()
+            every { adapter.captureRoadUpkeep(any(), any(), any(), any()) } answers {
+                check(++probes <= 8)
+                native.captureRoadUpkeep(firstArg(), secondArg(), thirdArg())
+            }
+            fun load() = CivsRoadMaintenance(adapter) { tick }.also { roads ->
+                val network = CivsRoadMaintenance.prepare(city, listOf(saved))
+                network.targets.filter { it.routeOverride != null }.map { it.floor.z } shouldBe
+                    if (city.roadRouteOverrides == null) listOf(4, 11) else listOf(11)
+                roads.publish(city, network)
+            }
+            var roads = load()
+            val paid = linkedSetOf<CivPosition>()
+            val laneSize = if (height < 0) 6 else 4
+            val sectionSize = 3 * laneSize
+            fun walkable(): List<Int> = (-1..1).filter { x ->
+                val lane = (2..9).map { z ->
+                    val floor = (68 downTo 63).first { y -> !world.getBlockAt(x, y, z).type.isAir }
+                    CivPosition(x, floor + 1, z)
+                }
+                roadHalfStepWalk(world, lane) != null && roadHalfStepWalk(world, lane.asReversed()) != null
+            }
+            while (paid.size <= sectionSize && tick < 30) {
+                tick++
+                probes = 0
+                val work = roads.plan(city, city.workers.single())
+                if (paid.size < sectionSize) requireNotNull(work)
+                if (work == null) continue
+                val target = requireNotNull(work.upkeep)
+                if (paid.size < sectionSize) {
+                    target.floor.x shouldBe listOf(0, -1, 1)[paid.size / laneSize]
+                    if (target.floor.z !in 4..7) {
+                        (target.floor.z == 3 || target.floor.z == 8) shouldBe true
+                        ("_stairs[" in target.after) shouldBe true
+                    }
+                } else target.floor.z shouldBe 11
+                (target.routeOverride != null) shouldBe (paid.size == 0 || paid.size == sectionSize)
+                paid.add(target.floor) shouldBe true
+                CivsRoadGrounds.current(city, CivAutonomousAccess.from(city, listOf(saved)), target) shouldBe true
+                val at = tick * 3_000L
+                val after = CivsRoadMaintenance.complete(city, work, at)
+                CivRoadUpkeepReceipt(city.workers.single(), city.stock, work, at).validated(after)
+                for (change in work.changes.asReversed()) with(change.position) {
+                    world.getBlockAt(x, y, z).setBlockData(Bukkit.createBlockData(change.after), false)
+                    (walkable().size >= 2) shouldBe true
+                }
+                if (paid.size % laneSize == 0) walkable() shouldBe listOf(-1, 0, 1)
+                native.validateRoadUpkeep(city, work)
+                city = after
+                roads.upkeepRetired(city, target)
+                if (paid.size == 1) roads = load()
+            }
+            paid.size shouldBe sectionSize + 1
+        }
+    }
+
     test("restore three lanes in either direction by normal, exactly paid, restartable column receipts") {
         val roads = listOf(-1 to Material.DIRT_PATH, 3 to Material.COARSE_DIRT)
         for ((height, original) in roads) MockBukkitTestRuntime.open().use { paper ->

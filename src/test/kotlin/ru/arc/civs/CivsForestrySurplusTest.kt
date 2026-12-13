@@ -294,6 +294,25 @@ class CivsForestrySurplusTest : FunSpec({
         review(consumed, 1, next).orders.getValue(farmer.id).fromCycle shouldBe 4L
     }
 
+    test("a public quarry reports counted stone across five sites only when exact cobblestone is covered") {
+        val base = surplusCity()
+        val mines = List(5) { base.buildings.last().copy(id = UUID(0, 100L + it), type = BuildingType.QUARRY, production = null) }
+        val miners = mines.mapIndexed { i, mine -> base.workers.single().copy(id = UUID(0, 200L + i), assignment = mine.id) }
+        val city = base.copy(buildings = listOf(base.buildings.first()) + mines, workers = miners, autonomy = CivAutonomy())
+        val stock = mapOf("COBBLESTONE" to 160L, "STONE" to 20L, "COBBLED_DEEPSLATE" to 6L)
+        val ready = city.review(stock)
+        ready.quarryStock shouldBe CivsQuarryStock(186L, 160L)
+        ready.orders.isEmpty() shouldBe true
+        val short = city.review(stock + mapOf("COBBLESTONE" to 159L, "STONE" to 21L))
+        short.quarryStock shouldBe null
+        short.orders.size shouldBe 1
+        city.review(stock, short).orders shouldBe short.orders
+        val snapshot = surplusSnapshot(city, stock)
+        val survey = CivsProductionOrders.survey(city, snapshot, SURPLUS_NOW)
+        for (incomplete in listOf(survey.copy(knownStores = mines.map { it.id }.toSet()), survey.copy(unavailable = "missing")))
+            CivsProductionOrders.allocate(incomplete, snapshot, emptyMap(), ready, SURPLUS_NOW).quarryStock shouldBe null
+    }
+
     test("a waiting cobblestone row orders only what can still be mined for its builders") {
         val base = surplusCity()
         val hall = base.buildings.first()
@@ -331,6 +350,7 @@ class CivsForestrySurplusTest : FunSpec({
         val first = review()
         val lot = first.orders[miner.id]
         lot?.untilCycle shouldBe miner.completedCycles + 3
+        first.quarryStock shouldBe null
         review(previous = first).orders[miner.id] shouldBe lot
         review(personal = 34).orders[miner.id]?.untilCycle shouldBe miner.completedCycles + 1
         review(personal = 35).orders[miner.id] shouldBe null

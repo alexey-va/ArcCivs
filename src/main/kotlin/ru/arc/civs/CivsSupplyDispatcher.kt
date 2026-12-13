@@ -112,6 +112,8 @@ internal class CivsSupplyDispatcher(
     }
     private data class CaptureSummary(val generation: Long, val at: Long, val stores: Int,
         val requests: Int, val couriers: Int, val workerSources: Int)
+    private class QuarryReview(val stock: CivsQuarryStock, val generation: Long, val observation: CivSupplyObservation,
+        val inventory: CivInventory)
     private class City {
         var generation = 0L
         var requested = true
@@ -123,6 +125,7 @@ internal class CivsSupplyDispatcher(
         var production = CivProductionBoard()
         var provisionStaffing = emptyMap<UUID, Int>()
         var observation: CivSupplySnapshot? = null
+        var quarryReview: QuarryReview? = null
         var captured: CaptureSummary? = null
         var acceptedGeneration: Long? = null
         var mealsOnly = false
@@ -172,6 +175,31 @@ internal class CivsSupplyDispatcher(
     fun productionOrder(cityId: UUID, worker: CivWorker): CivProductionOrder? {
         checkOwner()
         return cities[cityId]?.production?.orders?.get(worker.id)?.takeIf { it.matches(worker) }
+    }
+
+    /** Explain the last accepted decision, never a live inventory or an entitlement to produce. */
+    fun quarryStock(city: Settlement, miners: List<CivWorker>,
+        unchanged: (Settlement, CivSupplyCaptureResult) -> Boolean): CivsQuarryStock? {
+        checkOwner()
+        val state = cities[city.id] ?: return null
+        val board = state.production
+        val review = state.quarryReview ?: return null
+        if (review.stock !== board.quarryStock || review.generation != state.generation ||
+            state.acceptedGeneration != state.generation || city.inventory != review.inventory) return null
+        val captured = board.capturedAt ?: return null
+        val now = clock()
+        if (state.failure != null || board.failure != null || board.partial ||
+            board.reviewedAt == null || board.reviewedAt !in captured..now ||
+            now - captured !in 0 until CivsProductionOrders.REVIEW_MILLIS) return null
+        val building = miners.firstOrNull()?.assignment?.let(city::building) ?: return null
+        val capture = review.observation.capture
+        val latest = (state.observation?.inputKey as? CivSupplyObservation)?.capture ?: return null
+        if (building.type != BuildingType.QUARRY || building.phase != BuildingPhase.ACTIVE ||
+            miners != city.workers.filter { it.assignment == building.id } || building.id !in capture.stores ||
+            miners.any { it.id in board.orders || it.id in state.plans || it.id in state.crafts } ||
+            capture.startedAtMillis != captured || !latest.complete || latest.plainStock != capture.plainStock ||
+            review.observation.inputs != civSupplyInputs(city) || !unchanged(city, capture)) return null
+        return review.stock
     }
 
     fun forestryDebug(cityId: UUID?): Map<String, Any?> {
@@ -431,6 +459,7 @@ internal class CivsSupplyDispatcher(
                 if (snapshot.observationOnly) {
                     if (validate(snapshot, emptyMap())) {
                         city.observation = snapshot
+                        city.quarryReview = null
                         city.acceptedGeneration = job.generation
                         failure(id, city, null)
                     } else failure(id, city, "stale-input")
@@ -509,6 +538,13 @@ internal class CivsSupplyDispatcher(
                     city.production = city.production.copy(orders = city.production.orders - city.crafts.keys)
                 city.provisionStaffing = if (!city.requested && (result.production == null || production != null))
                     result.provisionStaffing else emptyMap()
+                // Logistics passes can be much more frequent than production reviews.
+                if (result.production != null) {
+                    val observation = snapshot.inputKey as? CivSupplyObservation
+                    val inventory = snapshot.productionSurvey?.city?.inventory
+                    city.quarryReview = if (production?.quarryStock != null && observation != null && inventory != null)
+                        QuarryReview(production.quarryStock, job.generation, observation, inventory) else null
+                }
                 city.observation = if (snapshot.productionSurvey == null && snapshot.provisions == null) snapshot
                     else snapshot.copy(productionSurvey = null, provisions = null)
                 city.acceptedGeneration = job.generation

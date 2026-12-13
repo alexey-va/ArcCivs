@@ -186,6 +186,18 @@ internal class CivsSupplyCaptures(
         if (city.pendingDeletion == null && geometries[city.id]?.matches(city) == true)
             publishedCities[city.id] ?: CivSettlementSupplyRead.EMPTY else CivSettlementSupplyRead.EMPTY
 
+    /** A historical review can be shown until a known change. Never use this for allocation or payment. */
+    fun reviewUnchanged(city: Settlement, capture: CivSupplyCaptureResult): Boolean {
+        if (city.pendingDeletion != null || city.id != capture.cityId || !capture.complete ||
+            capture.coverageRevision == null || capture.coverageRevision != plainRevisions[city.id] ||
+            geometries[city.id]?.matches(city) != true) return false
+        val stores = cities[city.id] ?: return false
+        return stores.size == capture.stores.size && capture.stores.all { (id, reviewed) ->
+            val observed = stores[id]?.published?.observed?.store
+            observed != null && observed.key == reviewed.key && observed.stock == reviewed.stock
+        }
+    }
+
     fun planningBuildingStock(city: Settlement, buildingId: UUID): Map<String, Long>? {
         if (city.pendingDeletion != null || city.building(buildingId) == null) return null
         city.inventory?.takeIf { it.mode == CivStorageMode.VIRTUAL }?.let { return it.buildingStock(buildingId) }

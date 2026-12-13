@@ -61,6 +61,7 @@ data class CivsSelectionView(
 data class CivsSupplyResult(val moved: Long, val remaining: Long, val storageFull: Boolean)
 
 data class CivsMaterialsView(val amounts: Map<String, Long>, val complete: Boolean)
+data class CivsQuarryStock(val held: Long, val target: Long)
 data class CivsWorkerActivity(val status: String, val inputs: List<String> = emptyList())
 
 /** One block relative to Bukkit yaw: 0 south, 1 west, 2 north, 3 east. */
@@ -116,6 +117,7 @@ interface CivsUiHost {
     fun transferHome(player: Player): CompletableFuture<Unit>
     fun visitVillage(player: Player, cityId: UUID): CompletableFuture<Unit> =
         CompletableFuture.failedFuture(CivsRejection("not-authorized"))
+    fun quarryStock(city: Settlement, miners: List<CivWorker>): CivsQuarryStock? = null
     fun workerStatus(workerId: UUID): String
     fun residentGreeting(cityId: UUID, workerId: UUID, playerId: UUID): String? = null
     fun workerStatusInputs(workerId: UUID): List<String> = emptyList()

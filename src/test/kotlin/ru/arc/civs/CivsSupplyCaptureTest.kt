@@ -30,6 +30,87 @@ import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
 import java.util.UUID
 
 class CivsSupplyCaptureTest : FunSpec({
+    test("quarry review follows its real crew and complete supply generation without revisiting containers") {
+        supplyCaptureScenario { h ->
+            val outside = CivPosition(3, 64, 0)
+            val miner = CivsEquipment.replace(h.city.workers.single(), MutableList<CivResidentItem?>(CivsEquipment.SLOTS) { null }
+                .also { it[4] = CivResidentItem("IRON_PICKAXE", 1) })
+            val city = h.city.copy(workers = listOf(miner), autonomy = CivAutonomy(),
+                inventory = CivInventory(CivStorageMode.PHYSICAL, containers = listOf(outside)),
+                buildings = h.city.buildings.map {
+                    if (it.type != BuildingType.TOWN_HALL) it else it.copy(phase = BuildingPhase.ACTIVE,
+                        anchor = CivPosition(0, 64, 0), bounds = CivBox(CivPosition(0, 64, 0), CivPosition(0, 66, 2)))
+                })
+            h.city = city
+            h.storage.foodCanModify = { _, _ -> true }
+            h.storage.replaceCities(listOf(city))
+            val stock = h.nodes.getValue(outside).contents
+            repeat(3) { stock[it] = ItemStack(Material.COBBLESTONE, 62) }
+            val plugin = h.paper.createSimplePlugin("QuarryReview")
+            ru.arc.core.LifecycleTaskScope(ru.arc.core.BukkitTaskScheduler(plugin)).use { tasks ->
+                lateinit var supply: CivsSupplyDispatcher
+                var accepted = 0
+                supply = CivsSupplyDispatcher(tasks, null, { id, retained ->
+                    val planner = CivsSupplyPlanning(city, h.storage.startSupplyCapture(city), retained, { null }, { false })
+                    val step: () -> CivSupplySnapshot? = {
+                        planner.step()?.let {
+                            if (!supply.productionReviewDue(id, h.now)) it
+                            else it.copy(productionSurvey = CivsProductionOrders.survey(city, it, h.now))
+                        }
+                    }
+                    step
+                }, { snapshot, _ ->
+                    val observation = snapshot.inputKey as CivSupplyObservation
+                    observation.inputs == civSupplyInputs(city) && h.storage.supplyCaptureCurrent(city, observation.capture)
+                }, java.util.concurrent.Executor(Runnable::run), { h.now }, onSupplyAccepted = { accepted++ })
+                supply.use {
+                    fun review() {
+                        val before = accepted
+                        supply.request(city.id)
+                        repeat(30) {
+                            h.paper.performTicks(1)
+                            supply.pulse()
+                            h.now += 50
+                            if (accepted > before) return
+                        }
+                        error("Timed out waiting for the accepted supply pass")
+                    }
+                    fun explanation(current: Settlement = city, crew: List<CivWorker> = city.workers): CivsQuarryStock? {
+                        val reads = h.reads
+                        val result = supply.quarryStock(current, crew, h.storage::supplyReviewUnchanged)
+                        h.reads shouldBe reads
+                        return result
+                    }
+                    review()
+                    val original = CivsQuarryStock(186L, 64L)
+                    explanation() shouldBe original
+                    explanation(crew = listOf(miner.copy(id = UUID.randomUUID()))) shouldBe null
+                    explanation(crew = listOf(miner.copy(assignment = h.warehouse.id))) shouldBe null
+                    explanation(crew = listOf(miner.copy(completedCycles = 1))) shouldBe null
+                    val inventory = requireNotNull(city.inventory)
+                    val added = mapOf("STONE" to 3L)
+                    explanation(city.copy(inventory = inventory.copy(materials = added))) shouldBe null
+                    explanation(city.copy(inventory = inventory.copy(buildingMaterials = mapOf(h.warehouse.id.toString() to added)))) shouldBe null
+                    h.now += 10_000
+                    review() // A logistics-only pass must not erase the still relevant production decision.
+                    explanation() shouldBe original
+                    supply.release(city.id, miner.id)
+                    explanation() shouldBe null
+                    h.now += CivsProductionOrders.REVIEW_MILLIS
+                    review()
+                    explanation() shouldBe original
+                    stock.fill(null)
+                    h.storage.supplyPickup(h.pickup(outside))
+                    explanation() shouldBe null
+                    h.now += CivsProductionOrders.REVIEW_MILLIS
+                    review()
+                    explanation() shouldBe null
+                    (supply.productionOrder(city.id, miner) != null) shouldBe true
+                }
+            }
+        }
+    }
+
     test("quiet cities reconcile silent edits at thirty seconds and repeated native events wake only their city") {
         supplyCaptureScenario { h ->
             val neighbor = h.city.copy(id = UUID.randomUUID())
@@ -582,7 +663,7 @@ private fun supplyCaptureScenario(action: (SupplyCaptureFixture) -> Unit) = fail
 }
 
 /** Count the supported native boundary directly; Core supplies actual Bukkit threading and ItemStacks. */
-private class SupplyCaptureFixture(paper: MockBukkitTestRuntime) : AutoCloseable {
+private class SupplyCaptureFixture(val paper: MockBukkitTestRuntime) : AutoCloseable {
     private val worldId = paper.addSimpleWorld("supply-capture").uid
     private val nativeWorld = mockk<World>()
     val nodes = linkedMapOf<CivPosition, SupplyCaptureNode>()

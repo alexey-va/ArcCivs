@@ -1025,6 +1025,21 @@ requirement, and falls back to cobblestone without rerolling. Actual excavated
 blocks retain their vanilla drops. Old excess miners finish ordinary goods
 returns under their saved assignment before one durable staffing revision;
 critical automatic reassignment cannot bypass that drain.
+
+The Auto quarry inspection shows the assigned miner and their activity on the
+same panel as the building state. A crew waiting between orders can see how
+much stone the last accepted production review counted and needed. The count
+combines the actual stone family holdings used by the allocator. The separate
+32-cobblestone shaft support request has no bearing on the displayed target.
+Only a complete physical survey with sufficient usable cobblestone qualifies.
+The panel describes a past decision for at most one 30-second review period.
+Changed holders, external chest coverage, reserve maps, assignments, dispatch
+generation or demand inputs hide the figures. Reading the explanation checks
+only published data and never requests a survey or opens a native inventory.
+Without matching evidence the panel explains when the village places orders.
+Production rules, drops, costs, payouts and balances in every currency stay
+unchanged.
+
 Supply allocation can return after reserving crafts and recording unmet
 demand when no courier, trip, aging task, production survey or provisioning
 request remains. Stock validation and publication still use the same snapshot.
@@ -1856,6 +1871,14 @@ The retry uses the same budget and cannot select a new job. This keeps
 infrequent builders from losing every turn to the 40-tick queue expiry.
 Old pavement ownership is resolved within the current check only if a
 support or clearance actually needs that evidence.
+
+After a builder pays for the first column of a restored grade, the existing
+proof orders the rest of that work. Finish the centre lane with its transition
+stairs, then each shoulder in turn. Only already admitted columns participate.
+An inaccessible column can yield its turn, including after a restart. Ordering
+does not reserve a worker or supersede the shared eight-probe budget. The set
+of payments is unchanged. Replaying the five raised sections from Auto1 still
+costs 181 cobblestone in 148 receipts, with no currency debits or credits.
 
 A missing retained floor in a physical city may also restore an AIR-only vertical
 foundation down to its current solid base, within the existing 24-block terraform

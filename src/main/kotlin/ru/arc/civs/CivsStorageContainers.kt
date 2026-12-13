@@ -52,6 +52,8 @@ internal class CivsStorageContainers(
     }
     fun startSupplyCapture(city: Settlement, forceNative: Boolean): CivsSupplyCapture = supplyCaptures.start(city, forceNative)
     fun settlementSupplyRead(city: Settlement): CivSettlementSupplyRead = supplyCaptures.readFrame(city)
+    fun supplyReviewUnchanged(city: Settlement, capture: CivSupplyCaptureResult): Boolean =
+        supplyCaptures.reviewUnchanged(city, capture)
     fun planningBuildingStock(city: Settlement, buildingId: UUID): Map<String, Long>? =
         supplyCaptures.planningBuildingStock(city, buildingId).also {
             if (it == null && city.inventory?.mode == CivStorageMode.PHYSICAL) onSupplyNeeded(city.id)
