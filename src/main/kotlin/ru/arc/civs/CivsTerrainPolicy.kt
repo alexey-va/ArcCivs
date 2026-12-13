@@ -104,6 +104,7 @@ internal object CivsTerrainPolicy {
         Material.COMMAND_BLOCK, Material.CHAIN_COMMAND_BLOCK, Material.REPEATING_COMMAND_BLOCK,
         Material.STRUCTURE_BLOCK, Material.JIGSAW, Material.MOVING_PISTON, Material.PISTON_HEAD)
     val FALLING_GROUND = setOf(Material.SAND, Material.RED_SAND, Material.GRAVEL)
+    val PLATFORM_EDGE_GROUND = TERRAFORM_GROUND - FALLING_GROUND
     val AUTONOMOUS_PLANTS = setOf(Material.SHORT_GRASS, Material.TALL_GRASS, Material.FERN,
         Material.LARGE_FERN, Material.DEAD_BUSH, Material.SNOW, Material.MOSS_CARPET,
         Material.LEAF_LITTER, Material.WILDFLOWERS, Material.PINK_PETALS, Material.BUSH, Material.FIREFLY_BUSH,

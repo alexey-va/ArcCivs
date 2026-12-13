@@ -17,7 +17,12 @@ internal fun civsRetainedRouteStep(data: BlockData): Boolean =
 
 /** Walk the actual tread contacts with a resident-width body, not a one-block jumping envelope. */
 internal fun roadHalfStepWalk(world: World, route: List<CivPosition>,
-    collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)? = null): List<CitizenPoint>? {
+    collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)? = null): List<CitizenPoint>? =
+    roadHalfStepWalk(world, route, collision, null)
+
+internal fun roadHalfStepWalk(world: World, route: List<CivPosition>,
+    collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)?, heat: CitizenRoadHeat?): List<CitizenPoint>? {
+    require(heat == null || heat.world === world)
     require(route.size in 2..CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH)
     val cache = hashMapOf<CivPosition, CitizenCollisionSnapshot>()
     fun state(x: Int, y: Int, z: Int): CitizenCollisionSnapshot = cache.getOrPut(CivPosition(x, y, z)) {
@@ -55,8 +60,8 @@ internal fun roadHalfStepWalk(world: World, route: List<CivPosition>,
                 val rise = abs(point.y - before.y)
                 val lower = minOf(point.y, before.y)
                 val pathLip = rise <= 9.0 / 16.0 + .0001 && abs(lower - floor(lower) - 15.0 / 16.0) < .0001
-                if (rise > .5001 && !pathLip || !citizenPacketStepClear(world, before, point, false, ::state) ||
-                    !citizenPacketStepClear(world, point, before, false, ::state)) return null
+                if (rise > .5001 && !pathLip || !citizenPacketStepClear(world, before, point, false, ::state, heat) ||
+                    !citizenPacketStepClear(world, point, before, false, ::state, heat)) return null
             }
             walk += point
         }

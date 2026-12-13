@@ -95,7 +95,8 @@ internal sealed class CivsPlacementScan<T>(
         private val blocks = ArrayList<CivPlanBlock>()
         private var terraform = terrain?.copy(blocks = terrain.blocks.toList(), route = terrain.route.toList(),
             waterFoundations = terrain.waterFoundations?.toList(), requiredGrass = terrain.requiredGrass?.toList(),
-            paidGateFloors = terrain.paidGateFloors?.toList(), paidWaterFloors = terrain.paidWaterFloors?.toList())
+            paidGateFloors = terrain.paidGateFloors?.toList(), paidWaterFloors = terrain.paidWaterFloors?.toList(),
+            platformEdgeCells = terrain.platformEdgeCells?.toSet())
         private val paidGateFloors = terraform?.paidGateFloors.orEmpty().toSet()
         private val paidGateCells = civsPaidGateFloorCells(building, terraform?.paidGateFloors.orEmpty())
         private val terrainOverlay = terraform?.blocks.orEmpty().associateBy { it.position }
@@ -272,9 +273,22 @@ internal sealed class CivsPlacementScan<T>(
                     val block = read(cell.position)
                     val after = parse(cell.after)
                     checkTerraformBlock(block, after, tree, allowUnpublished = plan.route.isEmpty())
-                    // Capture the current permitted natural ground. Earlier analysis is a proposal,
-                    // not an exact mutation receipt; ordinary terrain drift must not cancel the site.
-                    terrainBlocks += cell.copy(before = block.blockData.asString, after = after.asString)
+                    val current = block.blockData.asString
+                    if (cell.position in plan.platformEdgeCells.orEmpty()) {
+                        if (current != cell.before && current != cell.after) rejectAt("world-changed", block)
+                        if (current != cell.after) {
+                            val top = cell.position.copy(y = cell.position.y + 1)
+                            if (!platformEdgeNeighborhood(block, after.material, inspectCutTop = top !in plan.platformEdgeCells.orEmpty()))
+                                rejectAt("platform-edge-obstructed", block)
+                            val support = cell.position.copy(y = cell.position.y - 1)
+                            if (block.type.isAir && support !in plan.platformEdgeCells.orEmpty() && !platformEdgeSupport(block))
+                                rejectAt("platform-edge-support", block)
+                        }
+                        terrainBlocks += cell
+                    } else {
+                        // Ordinary terrain acceptance may refresh a permitted natural before image.
+                        terrainBlocks += cell.copy(before = current, after = after.asString)
+                    }
                     return
                 }
                 if (routeIndex < plan.route.size * 3) {

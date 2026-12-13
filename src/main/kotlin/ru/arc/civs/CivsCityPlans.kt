@@ -224,6 +224,8 @@ internal class CivsCityPlans(
         val upkeep = requireNotNull(tx.upkeep?.work?.upkeep)
         val before = requireNotNull(tx.upkeep).before(tx.after)
         fun verify(access: CivAutonomousAccess) {
+            val ground = CivsRoadGrounds.needsProof(before, upkeep)
+            if (ground) require(CivsRoadGrounds.current(before, access, upkeep))
             val shared = CivsGateSharedApproaches.repair(before, upkeep)
             if (upkeep.forkPartner != null) {
                 require(CivsRoadFork.current(before, access, upkeep))
@@ -235,7 +237,7 @@ internal class CivsCityPlans(
                 upkeep.wallCleanup?.let { cleanup ->
                     require(cleanup.authored in requireNotNull(access.sharedRoadCaptures[upkeep.source.id]).pavement)
                 }
-            } else {
+            } else if (!ground || upkeep.hall != null) {
                 val proof = requireNotNull(upkeep.hall)
                 require(access.hallApproach(before, proof)?.surfaces?.get(upkeep.floor) == upkeep.after)
             }

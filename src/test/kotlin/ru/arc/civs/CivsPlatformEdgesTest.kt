@@ -1,0 +1,305 @@
+package ru.arc.civs
+
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.shouldBe
+import org.bukkit.Bukkit
+import org.bukkit.Material
+import ru.arc.paper.api.ArcSchematicBlock
+import ru.arc.paper.api.ArcSchematicPoint
+import ru.arc.core.LifecycleTaskScope
+import ru.arc.core.TestTaskScheduler
+import ru.arc.paper.testing.MockBukkitTestRuntime
+import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
+import java.nio.file.Files
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
+import java.util.concurrent.Executor
+import kotlin.math.abs
+
+class CivsPlatformEdgesTest : FunSpec({
+    test("a five-block cut steps back into the hillside across the footprint's chunk edge") {
+        val slope = PlatformEdgeFixture(raised = false)
+        val draft = slope.draft()
+        val cells = slope.cells(draft)
+        val plan = CivsAutonomousTerraform.materialize(draft, cells)
+        val profile = (15..20).map { x -> slope.height(plan, x, 26) }
+        profile shouldBe listOf(64, 65, 66, 67, 68, 69)
+        for (x in 16..19) {
+            val p = CivPosition(x, profile[x - 15], 26)
+            plan.blocks.single { it.position == p }.after shouldBe "minecraft:grass_block[snowy=false]"
+            val column = plan.blocks.filter { it.position.x == x && it.position.z == p.z }
+            column.filter { it.after == "minecraft:air" }.map { it.position.y } shouldBe (69 downTo p.y + 1).toList()
+        }
+        slope.walkableRoute(plan, cells)
+    }
+
+    test("a raised new plot feathers soil over the exposed base across the same boundary") {
+        val slope = PlatformEdgeFixture(raised = true)
+        val draft = slope.draft()
+        val cells = slope.cells(draft)
+        val plan = CivsAutonomousTerraform.materialize(draft, cells)
+        (15..18).map { x -> slope.height(plan, x, 26) } shouldBe listOf(67, 66, 65, 64)
+        plan.blocks.filter { it.position.x in 16..17 && it.position.z == 26 }.map { it.after } shouldBe
+            listOf("minecraft:dirt", "minecraft:grass_block[snowy=false]", "minecraft:grass_block[snowy=false]")
+        slope.walkableRoute(plan, cells)
+    }
+
+    test("reserved, occupied and obstructed columns leave no detached cuts past the obstacle") {
+        val slope = PlatformEdgeFixture(raised = false)
+        val reserved = civsTerrainKey(16, 23)
+        val protected = CivPosition(16, 69, 24)
+        val lowCanopy = civsTerrainKey(16, 27)
+        val highCanopy = civsTerrainKey(16, 26)
+        val surface = slope.surface.copy(columns = slope.surface.columns + mapOf(
+            lowCanopy to CivTerrainSurfaceColumn(69, true, topY = 71),
+            highCanopy to CivTerrainSurfaceColumn(69, true, topY = 74),
+        ))
+        val draft = slope.draft(surface, reservedShoulders = setOf(reserved), obstacles = listOf(CivBox(protected, protected)))
+        val ordinary = CivPosition(16, 68, 25)
+        val changed = CivPosition(16, 68, 28)
+        val lowLeaf = CivPosition(16, 71, 27)
+        val highLeaf = CivPosition(16, 74, 26)
+        val unsafe = slope.cells(draft).mapValues { (p, cell) -> when (p) {
+            ordinary -> cell.copy(safe = false)
+            changed -> cell.copy(data = "minecraft:oak_planks")
+            lowLeaf -> cell.copy(data = "minecraft:oak_leaves", passable = false)
+            else -> cell
+        } } + (highLeaf to CivTerraformCell(highLeaf, "minecraft:oak_leaves", true, false, false))
+        val plan = CivsAutonomousTerraform.materialize(draft, unsafe)
+        plan.blocks.none { it.position.x >= 16 && it.position.z in setOf(23, 24, 25, 27, 28) } shouldBe true
+        plan.blocks.none { it.position == highLeaf } shouldBe true
+        (15..20).map { x -> slope.height(plan, x, 26) } shouldBe listOf(64, 65, 66, 67, 68, 69)
+        slope.walkableRoute(plan, unsafe)
+    }
+
+    test("a farm gets its first shoulders again after the autonomous design is queued as a SITE") {
+        val slope = PlatformEdgeFixture(raised = false)
+        val farm = slope.building.copy(type = BuildingType.FARM)
+        val queued = slope.city.copy(buildings = slope.city.buildings + farm.copy(phase = BuildingPhase.SITE),
+            constructionQueue = listOf(farm.id))
+        for (city in listOf(slope.city, queued)) {
+            val draft = slope.draft(city = city, target = farm)
+            val cells = slope.cells(draft)
+            val plan = CivsAutonomousTerraform.materialize(draft, cells)
+            (15..20).map { x -> slope.height(plan, x, 26) } shouldBe listOf(64, 65, 66, 67, 68, 69)
+            slope.walkableRoute(plan, cells)
+        }
+        for (ineligible in listOf(queued.copy(constructionQueue = null), queued.copy(buildings = slope.city.buildings +
+            farm.copy(phase = BuildingPhase.ACTIVE)))) {
+            val draft = slope.draft(city = ineligible, target = farm)
+            draft.columns.none { it.platformShoulderFrom != null } shouldBe true
+        }
+    }
+
+    test("a farm terrace leaves room for its recognized exterior field and irrigation rim") {
+        val slope = PlatformEdgeFixture(raised = false)
+        val farm = slope.building.copy(type = BuildingType.FARM, rotation = 90,
+            schematicId = "civs/v2/nordic/agriculture-horticulture-farmer/c0ad265fc22f522f22f9/level1")
+        val field = checkNotNull(CivsFarmFields.bounds(farm))
+        val draft = slope.draft(target = farm)
+        val cells = slope.cells(draft)
+        val terrain = CivsAutonomousTerraform.materialize(draft, cells)
+        field.min.x shouldBe 17
+        field.min.z shouldBe 29
+        (15..20).map { x -> slope.height(terrain, x, 26) } shouldBe listOf(64, 65, 66, 67, 68, 69)
+        (15..20).map { x -> slope.height(terrain, x, 29) } shouldBe listOf(64, 69, 69, 69, 69, 69)
+    }
+
+    test("native capture drops a stale optional chunk and protects a surprise container") {
+        failOnUnsupportedMockBukkitOperation {
+            MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use { paper ->
+                val world = CivsWorksiteWorldFixture("platform-edge").also(paper.server::addWorld)
+                val slope = PlatformEdgeFixture(raised = false, worldId = world.uid)
+                val draft = slope.draft()
+                world.loadChunk(0, -1)
+                world.loadChunk(0, 0)
+                world.loadChunk(0, 1)
+                for (column in draft.columns.filter { it.platformShoulderFrom == null }) {
+                    val top = slope.nativeHeight(column.x, column.z)
+                    for (y in 64..top) world.getBlockAt(column.x, y, column.z).type =
+                        if (y == top) Material.GRASS_BLOCK else Material.DIRT
+                }
+                check(!world.isChunkLoaded(1, 1))
+                val scheduler = TestTaskScheduler()
+                var live = slope.city
+                LifecycleTaskScope(scheduler, true).use { tasks ->
+                    CivsWorld(paper.createSimplePlugin("CivsPlatformEdges"), tasks, { 0L }) { listOf(live) }.use { access ->
+                        fun <T> await(future: CompletableFuture<T>): T {
+                            repeat(200) { if (!future.isDone) scheduler.tick() }
+                            check(future.isDone)
+                            return future.join()
+                        }
+                        fun capture() = await(access.captureTerraform(slope.city, draft, Executor(Runnable::run)))
+                        val absent = capture()
+                        (15..17).map { x -> slope.height(absent, x, 26) } shouldBe listOf(64, 69, 69)
+                        world.loadChunk(1, 1)
+                        for (column in draft.columns.filter { it.platformShoulderFrom != null && it.x >= 16 }) {
+                            val top = slope.nativeHeight(column.x, column.z)
+                            for (y in 64..top) world.getBlockAt(column.x, y, column.z).type =
+                                if (y == top) Material.GRASS_BLOCK else Material.DIRT
+                        }
+                        val container = world.getBlockAt(16, 68, 25).also { it.type = Material.CHEST }
+                        val present = capture()
+                        container.type shouldBe Material.CHEST
+                        present.blocks.none { it.position.x >= 16 && it.position.z == 25 } shouldBe true
+                        (15..20).map { x -> slope.height(present, x, 26) } shouldBe listOf(64, 65, 66, 67, 68, 69)
+
+                        val target = world.getBlockAt(16, 68, 26)
+                        val position = CivPosition(target.x, target.y, target.z)
+                        val above = world.getBlockAt(target.x, target.y + 1, target.z)
+                        val corner = slope.building.bounds.min
+                        val opposite = slope.building.bounds.max
+                        val schematic = buildList {
+                            for (y in corner.y..opposite.y) for (z in corner.z..opposite.z) for (x in corner.x..opposite.x) {
+                                val preserve = CivPosition(x, y, z) != corner
+                                add(ArcSchematicBlock(ArcSchematicPoint(x, y, z),
+                                    if (preserve) "minecraft:barrier" else "minecraft:stone", false, preserve))
+                            }
+                        }
+                        fun accept() = await(access.captureAutonomousSite(slope.city.id, slope.city.owner, world.uid,
+                            slope.building, schematic, present))
+                        container.type = Material.WATER
+                        val flooded = capture()
+                        flooded.blocks.none { it.position == position } shouldBe true
+                        runCatching { accept() }.exceptionOrNull()?.let(CivsDiagnostics::rejection)?.reason shouldBe
+                            "platform-edge-obstructed"
+                        container.type = Material.DIRT
+                        target.type = Material.BRICKS
+                        runCatching { accept() }.exceptionOrNull()?.let(CivsDiagnostics::rejection)?.reason shouldBe "world-changed"
+                        target.type = Material.DIRT
+                        val accepted = accept()
+                        live = slope.city.copy(buildings = slope.city.buildings + slope.building.copy(phase = BuildingPhase.SITE),
+                            construction = CivConstruction(accepted.id, accepted.building.id, 1, 1, 0, ConstructionPhase.PLACING,
+                                Stock(), plannedBuilding = accepted.building))
+                        val index = requireNotNull(accepted.terrain).blocks.indexOfFirst { it.position == position }
+                        val entry = requireNotNull(accepted.terrain).blocks[index]
+                        fun apply() = runCatching { await(access.applyTerraform(accepted, live.owner, listOf(entry), index, { true }, {})) }
+                            .exceptionOrNull()?.let(CivsDiagnostics::rejection)?.reason
+                        // The higher cell in this column is an earlier journal entry.
+                        above.type = Material.AIR
+                        for (replacement in listOf(Material.BRICKS, Material.DIAMOND_BLOCK, Material.WATER, Material.LAVA)) {
+                            target.type = replacement
+                            apply() shouldBe "world-changed"
+                            target.type shouldBe replacement
+                        }
+                        target.type = Material.DIRT
+                        for (attachment in listOf(Material.WATER, Material.LAVA, Material.LADDER, Material.WALL_TORCH)) {
+                            container.type = attachment
+                            apply() shouldBe "platform-edge-obstructed"
+                            target.type shouldBe Material.DIRT
+                            container.type shouldBe attachment
+                        }
+                        container.setBlockData(Bukkit.createBlockData("minecraft:oak_stairs[waterlogged=true]"), false)
+                        apply() shouldBe "platform-edge-obstructed"
+                        target.type shouldBe Material.DIRT
+                        container.type = Material.DIRT
+                        above.type = Material.GRAVEL
+                        apply() shouldBe "platform-edge-obstructed"
+                        above.type shouldBe Material.GRAVEL
+                        target.type shouldBe Material.DIRT
+                        above.type = Material.AIR
+                        // Ordinary snow on the neighbouring ground does not hang from the cut face.
+                        container.type = Material.SNOW
+                        apply() shouldBe null
+                        target.type shouldBe Material.AIR
+                        container.type = Material.WATER
+                        apply() shouldBe null
+                        target.type shouldBe Material.AIR
+                    }
+                }
+            }
+        }
+    }
+})
+
+class CivsPlatformEdgePlanStoreTest : FunSpec({
+    test("safety markers are detached, survive restart and remain optional for previous plans") {
+        val slope = PlatformEdgeFixture(raised = false)
+        val draft = slope.draft()
+        val terrain = CivsAutonomousTerraform.materialize(draft, slope.cells(draft))
+        val tags = requireNotNull(terrain.platformEdgeCells).toMutableSet()
+        val expected = tags.toSet()
+        val plan = CivPlacementPlan(UUID.randomUUID(), slope.city.id, slope.city.worldId, slope.building,
+            listOf(CivPlanBlock(slope.building.bounds.min, "minecraft:air", "minecraft:stone")), "a".repeat(64),
+            terrain.copy(platformEdgeCells = tags))
+        val old = plan.copy(id = UUID.randomUUID(), terrain = terrain.copy(platformEdgeCells = null))
+        val root = Files.createTempDirectory("civs-edge-plan-")
+        try {
+            CivsStore(root, Executor(Runnable::run)).use { writer ->
+                writer.savePlan(old).join()
+                val accepted = writer.savePlan(plan).join()
+                tags.clear()
+                accepted.terrain?.platformEdgeCells shouldBe expected
+                writer.loadPlan(plan.id).join()?.terrain?.platformEdgeCells shouldBe expected
+                shouldThrow<CompletionException> {
+                    writer.savePlan(plan.copy(id = UUID.randomUUID(), terrain = terrain.copy(
+                        platformEdgeCells = expected + slope.building.bounds.min))).join()
+                }
+            }
+            CivsStore(root, Executor(Runnable::run)).use { restarted ->
+                restarted.loadPlan(plan.id).join()?.terrain?.platformEdgeCells shouldBe expected
+                restarted.loadPlan(old.id).join()?.terrain shouldBe old.terrain
+            }
+        } finally {
+            Files.walk(root).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+        }
+    }
+})
+
+private class PlatformEdgeFixture(val raised: Boolean, worldId: UUID = UUID(389, 1)) {
+    private val grade = if (raised) 67 else 64
+    private val hall = CivBuilding(UUID(389, 2), BuildingType.TOWN_HALL, 1, CivPosition(10, 64, -2), 0, "test",
+        CivBox(CivPosition(8, 64, -5), CivPosition(12, 72, -1)), CivPosition(10, 65, 0), BuildingPhase.ACTIVE)
+    val building = CivBuilding(UUID(389, 3), BuildingType.BUILDER_HUT, 1, CivPosition(10, grade, 18), 180, "test",
+        CivBox(CivPosition(8, grade - 2, 19), CivPosition(15, grade + 10, 30)), CivPosition(10, grade + 1, 18),
+        BuildingPhase.CONSTRUCTING)
+    val city = Settlement(UUID(389, 4), UUID(389, 5), "Platform edge", worldId, CivPosition(10, 64, 12), 40,
+        "medieval", Stock(), listOf(hall), emptyList(), autonomy = CivAutonomy())
+    private val route = (0..18).map { z -> CivPosition(10, if (raised) 65 + (z - 10).coerceIn(0, 3) else 65, z) }
+    val surface = CivTerrainSurface(-64, 320, buildMap {
+        for (x in -20..50) for (z in -12..45) put(civsTerrainKey(x, z), CivTerrainSurfaceColumn(nativeHeight(x, z), true))
+    })
+
+    fun nativeHeight(x: Int, z: Int): Int = if (!raised && x >= 14 && z >= 19) 69 else 64
+
+    fun draft(surface: CivTerrainSurface = this.surface, city: Settlement = this.city, target: CivBuilding = building,
+        reservedShoulders: Set<Long> = emptySet(), obstacles: List<CivBox> = emptyList()): CivTerraformDraft =
+        CivsAutonomousTerraform.draft(city, CivTerraformOption(target, 0), surface, additionalObstacles = obstacles,
+            reservedRoute = route, reservedShoulders = reservedShoulders)
+
+    fun cells(draft: CivTerraformDraft): Map<CivPosition, CivTerraformCell> = buildMap {
+        for (column in draft.columns) {
+            val ground = nativeHeight(column.x, column.z)
+            for (y in column.supportY..maxOf(column.surfaceY, column.groundY) + 2) {
+                val p = CivPosition(column.x, y, column.z)
+                val data = when {
+                    y > ground -> "minecraft:air"
+                    y == ground -> "minecraft:grass_block[snowy=false]"
+                    y >= ground - 3 -> "minecraft:dirt"
+                    else -> "minecraft:stone"
+                }
+                put(p, CivTerraformCell(p, data, true, y <= ground, y > ground))
+            }
+        }
+    }
+
+    fun height(plan: CivTerraformPlan, x: Int, z: Int): Int {
+        val overlay = plan.blocks.filter { it.position.x == x && it.position.z == z }.associate { it.position.y to it.after }
+        return (74 downTo 58).first { y -> overlay[y]?.let { it != "minecraft:air" } ?: (y <= nativeHeight(x, z)) }
+    }
+
+    fun walkableRoute(plan: CivTerraformPlan, cells: Map<CivPosition, CivTerraformCell>) {
+        plan.route shouldBe route
+        val overlay = plan.blocks.associate { it.position to it.after }
+        for (p in route) {
+            val floor = p.copy(y = p.y - 1)
+            (overlay[floor]?.let { it != "minecraft:air" } ?: cells.getValue(floor).solid) shouldBe true
+            (overlay[p]?.let { it == "minecraft:air" } ?: cells.getValue(p).passable) shouldBe true
+            val head = p.copy(y = p.y + 1)
+            (overlay[head]?.let { it == "minecraft:air" } ?: cells.getValue(head).passable) shouldBe true
+        }
+        route.zipWithNext().all { (a, b) -> abs(a.y - b.y) <= 1 } shouldBe true
+    }
+}

@@ -86,7 +86,8 @@ internal enum class CivInventoryOperation(private val proof: (CivInventoryTransa
     TRADE(CivInventoryTransaction::trade),
     BUFFER_PICKUP(CivInventoryTransaction::bufferPickup),
     MINE_OPENING(CivInventoryTransaction::mineOpening),
-    AUTHORED_VEGETATION(CivInventoryTransaction::authoredVegetation);
+    AUTHORED_VEGETATION(CivInventoryTransaction::authoredVegetation),
+    PLATFORM_EDGE(CivInventoryTransaction::platformEdge);
 
     companion object {
         fun of(transaction: CivInventoryTransaction): CivInventoryOperation {
@@ -132,6 +133,7 @@ data class CivInventoryTransaction(
     val mineOpening: CivMineOpeningReceipt? = null,
     /** Explicit AIR-only repair from the current verified source; never a production reward. */
     val authoredVegetation: CivAuthoredVegetationReceipt? = null,
+    val platformEdge: CivPlatformEdgeReceipt? = null,
 ) {
     @Transient @Volatile private var classifiedOperation: CivInventoryOperation? = null
     internal val operation: CivInventoryOperation
@@ -189,6 +191,10 @@ data class CivInventoryTransaction(
                 requireNotNull(resurrection).validated(after)
             }
             AUTHORED_VEGETATION -> requireNotNull(authoredVegetation).let {
+                require(changes.isEmpty() && worldChanges.orEmpty() == it.cells)
+                it.validated(after)
+            }
+            PLATFORM_EDGE -> requireNotNull(platformEdge).let {
                 require(changes.isEmpty() && worldChanges.orEmpty() == it.cells)
                 it.validated(after)
             }
@@ -290,7 +296,7 @@ internal fun CivInventoryTransaction.playerId(): UUID? = when (operation) {
     RESURRECTION -> requireNotNull(resurrection).playerId
     TRADE -> requireNotNull(trade).playerId
     STANDARD, COLLECTED, FORESTRY, UPKEEP, AUTONOMOUS_VISUAL, MINE, AUTO_SUPPLY, CONTAINER_RELOCATION,
-    CARGO_DROPOFF, CARGO_PICKUP, GATE_REFIT, WAREHOUSE_REFIT, BUFFER_PICKUP, MINE_OPENING, AUTHORED_VEGETATION -> null
+    CARGO_DROPOFF, CARGO_PICKUP, GATE_REFIT, WAREHOUSE_REFIT, BUFFER_PICKUP, MINE_OPENING, AUTHORED_VEGETATION, PLATFORM_EDGE -> null
 }
 
 internal enum class CivNativeItemFence { COLLECTED, RELOCATION, CARGO_DROPOFF, CARGO_PICKUP, TRADE, BUFFER_PICKUP }
@@ -304,7 +310,7 @@ internal fun CivInventoryTransaction.nativeItemFence(): CivNativeItemFence? = wh
     TRADE -> CivNativeItemFence.TRADE
     BUFFER_PICKUP -> if (changes.isEmpty()) null else CivNativeItemFence.BUFFER_PICKUP
     STANDARD, PLAYER_DEBIT, RESIDENT_TRANSFER, RESURRECTION, FORESTRY, UPKEEP, AUTONOMOUS_VISUAL, MINE,
-    AUTO_SUPPLY, GATE_REFIT, WAREHOUSE_REFIT, MINE_OPENING, AUTHORED_VEGETATION -> null
+    AUTO_SUPPLY, GATE_REFIT, WAREHOUSE_REFIT, MINE_OPENING, AUTHORED_VEGETATION, PLATFORM_EDGE -> null
 }
 
 /** Cold, external and proof-backed endpoints retain their storage-worker admission. */
@@ -315,7 +321,7 @@ internal fun CivInventoryTransaction.localInventoryEndpoints(): Boolean =
             it.ground.isEmpty() && it.forestryLeafLoot == null && (it.food?.materialized ?: 0) == 0 && it.food?.servingFor == null
         }
         PLAYER_DEBIT, RESIDENT_TRANSFER, RESURRECTION, FORESTRY, UPKEEP, AUTONOMOUS_VISUAL, MINE, AUTO_SUPPLY,
-        CONTAINER_RELOCATION, GATE_REFIT, WAREHOUSE_REFIT, TRADE, BUFFER_PICKUP, MINE_OPENING, AUTHORED_VEGETATION -> false
+        CONTAINER_RELOCATION, GATE_REFIT, WAREHOUSE_REFIT, TRADE, BUFFER_PICKUP, MINE_OPENING, AUTHORED_VEGETATION, PLATFORM_EDGE -> false
     }
 
 sealed interface CivInventoryApplyResult {

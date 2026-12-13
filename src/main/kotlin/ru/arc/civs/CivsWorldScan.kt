@@ -6,9 +6,12 @@ import org.bukkit.Material
 import org.bukkit.Tag
 import org.bukkit.World
 import org.bukkit.block.Block
+import org.bukkit.block.BlockFace
 import org.bukkit.block.TileState
 import org.bukkit.inventory.InventoryHolder
 import org.bukkit.block.data.BlockData
+import org.bukkit.block.data.Waterlogged
+import org.bukkit.block.data.type.Chest
 import org.bukkit.block.data.type.Leaves
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -21,6 +24,12 @@ import ru.arc.civs.CivsTerrainPolicy.MAXIMUM_TREE_READS
 import ru.arc.civs.CivsTerrainPolicy.MAXIMUM_TREE_LEDGER_PROBE
 import ru.arc.civs.CivsTerrainPolicy.PROTECTED_TERRAIN
 import ru.arc.civs.CivsTerrainPolicy.TERRAFORM_GROUND
+
+private val PLATFORM_EDGE_FACES = listOf(BlockFace.NORTH, BlockFace.EAST, BlockFace.SOUTH, BlockFace.WEST, BlockFace.UP, BlockFace.DOWN)
+private val PLATFORM_EDGE_AQUATIC = setOf(Material.BUBBLE_COLUMN, Material.KELP, Material.KELP_PLANT,
+    Material.SEAGRASS, Material.TALL_SEAGRASS)
+private val PLATFORM_EDGE_GROUNDED_COVER = setOf(Material.SHORT_GRASS, Material.TALL_GRASS, Material.FERN,
+    Material.LARGE_FERN, Material.SNOW, Material.LEAF_LITTER, Material.WILDFLOWERS, Material.PINK_PETALS)
 
 /** Per-request native scan state. The host alone admits, schedules and retires scans. */
 internal abstract class CivsWorldScan<T>(
@@ -230,10 +239,37 @@ internal abstract class CivsWorldScan<T>(
         return false
     }
 
+    /** Missing optional witnesses veto the shoulder without loading their chunks. */
+    protected fun platformEdgeNeighborhood(block: Block, after: Material, inspectCutTop: Boolean): Boolean {
+        val p = CivPosition(block.x, block.y, block.z)
+        for (face in PLATFORM_EDGE_FACES) {
+            val at = CivPosition(p.x + face.modX, p.y + face.modY, p.z + face.modZ)
+            if (at.y !in world.minHeight until world.maxHeight || !world.isChunkLoaded(at.x shr 4, at.z shr 4)) return false
+            val neighbor = read(at)
+            val type = neighbor.type
+            if (type.isAir) continue
+            val data = neighbor.blockData
+            if (neighbor.isLiquid || (data as? Waterlogged)?.isWaterlogged == true || type in PLATFORM_EDGE_AQUATIC) return false
+            if (!after.isAir || face == BlockFace.DOWN) continue
+            if (face == BlockFace.UP) {
+                if (inspectCutTop || type !in CivsTerrainPolicy.PLATFORM_EDGE_GROUND) return false
+            } else if (!type.isOccluding && data !is Chest && type !in PLATFORM_EDGE_GROUNDED_COVER) return false
+        }
+        return true
+    }
+
+    protected fun platformEdgeSupport(block: Block): Boolean {
+        if (block.y <= world.minHeight) return false
+        val below = read(CivPosition(block.x, block.y - 1, block.z))
+        return below.type in CivsTerrainPolicy.PLATFORM_EDGE_GROUND && fullTerraformSupport(below)
+    }
+
     protected fun checkTerraformCell(cell: CivPlanBlock, terrain: CivTerraformPlan) {
         requireCivs(terrain.bounds.contains(cell.position.x, cell.position.y, cell.position.z) &&
             seenTerrain.add(cell.position) && (cell.position != building.control ||
                 cell.after == "minecraft:air" && retargetSource != null), "invalid-plan")
+        if (cell.position in terrain.platformEdgeCells.orEmpty())
+            requireCivs(CivsAutonomousTerraform.validPlatformEdgeCell(building, cell), "invalid-plan")
         val source = terrain.route.firstOrNull()
         if (source == null) {
             val p = cell.position

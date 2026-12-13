@@ -1,0 +1,206 @@
+package ru.arc.civs
+
+import com.google.gson.Gson
+import io.kotest.assertions.throwables.shouldThrowAny
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.shouldBe
+import io.mockk.mockk
+import io.mockk.verify
+import ru.arc.core.BukkitTaskScheduler
+import ru.arc.core.LifecycleTaskScope
+import java.util.concurrent.CompletableFuture
+import org.bukkit.Bukkit
+import org.bukkit.Material
+import ru.arc.paper.testing.MockBukkitTestRuntime
+import java.util.UUID
+
+class CivsRoadGroundTest : FunSpec({
+    test("a flat old road needs six full rows of signed earthwork, not a hollow shoulder or a pond") {
+        val (city, saved) = groundStreet(-1)
+        val terrain = requireNotNull(saved.terrain)
+        fun repairs(plan: CivPlacementPlan) = CivsRoadMaintenance.prepare(city, listOf(plan)).targets.mapNotNull { it.routeOverride }
+        fun edited(blocks: List<CivPlanBlock>) = saved.copy(terrain = terrain.copy(blocks = blocks))
+        repairs(saved).single().changed() shouldBe (6..13).toList()
+        repairs(edited(terrain.blocks.filter { it.position.z <= 10 })).single().changed() shouldBe (6..9).toList()
+        repairs(edited(terrain.blocks.filter { it.position.z < 10 })) shouldBe emptyList()
+        repairs(edited(terrain.blocks.filter { it.position.x == 0 })) shouldBe emptyList()
+        repairs(edited(terrain.blocks.map { if (it.position.x == -1) it.copy(before = "minecraft:water") else it })) shouldBe emptyList()
+        repairs(edited(terrain.blocks + terrain.blocks.first())) shouldBe emptyList()
+        repairs(saved.copy(adminPlacement = true)) shouldBe emptyList()
+        repairs(saved.copy(capturedSha256 = null)) shouldBe emptyList()
+        CivsRoadMaintenance.prepare(city.copy(inventory = null), listOf(saved)).targets.none { it.routeOverride != null } shouldBe true
+        val access = CivAutonomousAccess.from(city, listOf(saved))
+        val port = CivBox(CivPosition(1, 63, 8), CivPosition(2, 67, 9))
+        val reserved = access.copy(reservedFortificationPorts = listOf(port))
+        CivsRoadMaintenance.prepare(city, reserved).targets.none { it.routeOverride != null } shouldBe true
+        val target = CivsRoadMaintenance.prepare(city, access).targets.single { it.routeOverride != null }
+        val forged = saved.copy(capturedSha256 = "b".repeat(64))
+        CivsRoadGrounds.current(city, access, target) shouldBe true
+        CivsRoadGrounds.current(city, CivAutonomousAccess.from(city, listOf(forged)), target) shouldBe false
+        CivsRoadGrounds.current(city, CivAutonomousAccess.from(city, listOf(edited(emptyList()))), target) shouldBe false
+        val crossing = (3 downTo -30).map { CivPosition(it, 65, 10) } + (9 downTo 5).map { CivPosition(-30, 65, it) }
+        val crossed = access.copy(routes = access.routes + (city.workers.single().assignment!! to crossing))
+        CivsRoadGrounds.current(city, crossed, target) shouldBe false
+        CivsRoadMaintenance.prepare(city, crossed).targets.none { it.routeOverride != null } shouldBe true
+    }
+
+    test("a shared street needs every exact owner before it can move") {
+        val (base, saved) = groundStreet(-1)
+        val route = (0..15).map { CivPosition(0, 65, it) } + (1..18).map { CivPosition(it, 65, 15) }
+        val other = saved.building.copy(id = UUID(389, 9), entrance = route.last(), rotation = 90,
+            anchor = CivPosition(22, 64, 15), bounds = CivBox(CivPosition(19, 64, 10), CivPosition(26, 70, 19)))
+        val city = base.copy(buildings = base.buildings + other)
+        val second = saved.copy(id = other.id, building = other, capturedSha256 = "b".repeat(64),
+            terrain = requireNotNull(saved.terrain).copy(route = route, blocks = emptyList()))
+        val access = CivAutonomousAccess.from(city, listOf(saved, second))
+        val target = CivsRoadMaintenance.prepare(city, access).targets.single { it.routeOverride != null }
+        val linked = requireNotNull(target.linkedRouteOverrides).getValue(other.id.toString())
+        linked.route.take(16) shouldBe requireNotNull(target.route).take(16)
+        CivsRoadGrounds.current(city, access, target) shouldBe true
+        CivsRoadGrounds.current(city, access, target.copy(linkedRouteOverrides = null)) shouldBe false
+        val missing = listOf(saved, second.copy(capturedSha256 = null))
+        CivsRoadMaintenance.prepare(city, missing).targets.none { it.routeOverride != null } shouldBe true
+
+        val paid = CivsRules.validate(city.copy(roadRouteOverrides = target.overrides()))
+        val cut = requireNotNull(linked.restored).single()
+        val upgraded = paid.copy(buildings = paid.buildings.map { if (it.id == saved.id) it.copy(level = 2) else it })
+        val retained = CivsRoadMaintenance.prepare(upgraded, listOf(saved, second))
+        retained.targets.any { cut.near(it.floor) } shouldBe true
+        val changed = CivsRoadMaintenance.prepare(upgraded, listOf(saved.copy(capturedSha256 = "c".repeat(64)), second))
+        changed.targets.none { cut.near(it.floor) } shouldBe true
+        val orphan = CivsRules.finishBuildingDeletion(CivsRules.requestDeletion(paid, paid.owner, saved.id), paid.owner)
+        val live = CivAutonomousAccess.from(orphan, listOf(second))
+        live.routes[other.id] shouldBe linked.route
+        val jobs = CivsRoadMaintenance.prepare(orphan, live).targets
+        jobs.none { cut.near(it.floor) } shouldBe true
+        jobs.any { it.source.id == other.id && it.floor.x == 10 && it.floor.z == 15 } shouldBe true
+    }
+
+    test("restore three lanes in either direction by normal, exactly paid, restartable column receipts") {
+        val roads = listOf(-1 to Material.DIRT_PATH, 3 to Material.COARSE_DIRT)
+        for ((height, original) in roads) MockBukkitTestRuntime.open().use { paper ->
+            val world = CivsWorksiteWorldFixture("earthwork", ground = Material.AIR, collisionForData = { data ->
+                if (CivsRoadMaintenance.surface(data.asString) || data.material == Material.GRASS_BLOCK)
+                    roadUpkeepBoxes(data).map { it.at(CivPosition(0, 0, 0)) } else null
+            }).also(paper.server::addWorld)
+            val (initial, plan) = groundStreet(height, world.uid)
+            var city = initial
+            var permitted = true
+            val plugin = paper.createSimplePlugin("RoadGround")
+            val native = CivsRoadWorld(plugin, { listOf(city) }, { _, _, _ -> permitted }, { false })
+            for (x in -1..0) for (z in 0..1) world.loadChunk(x, z)
+            for (x in -2..2) for (z in 1..18) {
+                for (y in 60..63) world.getBlockAt(x, y, z).type = Material.DIRT
+                world.getBlockAt(x, 64, z).type = if (x in -1..1) original else Material.GRASS_BLOCK
+            }
+            fun access() = CivAutonomousAccess.from(city, listOf(plan))
+            fun targets() = CivsRoadMaintenance.prepare(city, access()).targets.filter {
+                it.floor.x in -1..1 && it.floor.z in 5..14 && it.source.id == plan.building.id }
+            fun capture(target: CivRoadUpkeep) = native.captureRoadUpkeep(city, city.workers.single(), target)
+            val proposal = targets().single { it.routeOverride != null }
+            permitted = false
+            capture(proposal) shouldBe null
+            permitted = true
+            val first = requireNotNull(capture(proposal))
+            val unfunded = city.copy(workers = listOf(CivsEquipment.replace(city.workers.single(),
+                List<CivResidentItem?>(CivsEquipment.SLOTS) { null })))
+            shouldThrowAny { CivsRoadMaintenance.complete(unfunded,
+                first.copy(inputs = CivsRoadMaintenance.inputs(city, first)), 3_000L) }
+            val shoulder = world.getBlockAt(1, 64, 10)
+            for (block in listOf(Material.BRICKS, Material.WATER, Material.OAK_PLANKS, Material.AIR)) {
+                shoulder.type = block
+                capture(proposal) shouldBe null
+                shouldThrowAny { native.validateRoadUpkeep(city, first) }
+                shoulder.type shouldBe block
+            }
+            shoulder.type = original
+            val gson = Gson()
+            var cost = 0L
+            var jobs = 0
+            while (jobs < 36) {
+                val captured = targets().firstNotNullOfOrNull(::capture) ?: break
+                val work = captured.copy(inputs = CivsRoadMaintenance.inputs(city, captured))
+                val target = requireNotNull(work.upkeep)
+                CivsRoadGrounds.needsProof(city, target) shouldBe true
+                CivsRoadGrounds.current(city, access(), target) shouldBe true
+                val at = ++jobs * 3_000L
+                val after = CivsRoadMaintenance.complete(city, work, at)
+                val receipt = CivRoadUpkeepReceipt(city.workers.single(), city.stock, work, at)
+                val tx = CivInventoryTransaction(UUID(389, at), city.id, city.revision, after, emptyList(),
+                    worldChanges = work.changes, upkeep = receipt).validated()
+                val saved = gson.fromJson(gson.toJson(tx), CivInventoryTransaction::class.java).validated()
+                if (jobs == 1) LifecycleTaskScope(BukkitTaskScheduler(plugin)).use { tasks ->
+                    val store = mockk<CivsStore>()
+                    val busy = hashSetOf<UUID>()
+                    val unhealthy = hashSetOf<UUID>()
+                    val verification = CompletableFuture<Unit>()
+                    CivsStorage(plugin) { emptyArray() }.use { storage ->
+                        storage.replaceCities(listOf(city))
+                        storage.reserve(city, saved.id)
+                        storage.seal(saved)
+                        val journal = CivsInventoryJournal(plugin, tasks, store, storage, { mapOf(city.id to city) },
+                            busy, unhealthy, { false }, { error("Unverified publication") }, { _, _ -> error("Unverified edit") },
+                            {}, {}, { _, _, _ -> null }, {}, { _, _ -> city }, {}, { 0L }, verifyHallCaptures = { verification })
+                        val attempt = journal.submit(saved)
+                        storage.hasClaim(city) shouldBe true
+                        verification.completeExceptionally(CivsRejection("stale-worksite"))
+                        paper.performTicks(8)
+                        attempt.isCompletedExceptionally shouldBe true
+                        verify(exactly = 0) { store.saveInventoryTransaction(any()) }
+                        storage.hasClaim(city) shouldBe false
+                        journal.pendingCount shouldBe 0
+                        journal.blockedCount shouldBe 0
+                        busy.isEmpty() shouldBe true
+                        unhealthy.isEmpty() shouldBe true
+                    }
+                }
+                val replay = requireNotNull(saved.upkeep)
+                replay.before(saved.after) shouldBe city
+                shouldThrowAny { receipt.copy(work = work.copy(inputs = emptyMap())).validated(after) }
+                for (change in saved.worldChanges.orEmpty().asReversed()) {
+                    val p = change.position
+                    world.getBlockAt(p.x, p.y, p.z).setBlockData(Bukkit.createBlockData(change.after), false)
+                    native.validateRoadUpkeep(city, replay.work)
+                }
+                cost += work.inputs.values.sum()
+                city = saved.after
+            }
+            jobs shouldBe 30
+            cost shouldBe if (height < 0) 30L else 60L
+            CivsEquipment.usableCount(city.workers.single(), "COBBLESTONE").toLong() shouldBe 64L - cost
+            val route = access().routes.getValue(plan.building.id)
+            route.slice(5..14).map { it.y - 1 } shouldBe if (height < 0)
+                listOf(64, 63, 63, 63, 63, 63, 63, 63, 63, 64)
+            else listOf(64, 65, 66, 67, 67, 67, 67, 66, 65, 64)
+            for (x in -1..1) {
+                val lane = route.slice(4..15).map { it.copy(x = x) }
+                (roadHalfStepWalk(world, lane) != null) shouldBe true
+                (roadHalfStepWalk(world, lane.asReversed()) != null) shouldBe true
+            }
+            targets().firstNotNullOfOrNull(::capture) shouldBe null
+        }
+    }
+})
+
+private fun groundStreet(height: Int, world: UUID = UUID(389, 2)): Pair<Settlement, CivPlacementPlan> {
+    val hall = CivBuilding(UUID(389, 3), BuildingType.TOWN_HALL, 1, CivPosition(0, 64, -4), 0, "fixture/hall",
+        CivBox(CivPosition(-4, 64, -8), CivPosition(4, 70, -1)), CivPosition(0, 65, 0), BuildingPhase.ACTIVE)
+    val builder = hall.copy(id = UUID(389, 4), type = BuildingType.BUILDER_HUT, anchor = CivPosition(-30, 64, 0),
+        bounds = CivBox(CivPosition(-34, 64, -4), CivPosition(-26, 70, 4)), entrance = CivPosition(-30, 65, 5), schematicId = "fixture/hut")
+    val house = hall.copy(id = UUID(389, 5), type = BuildingType.HOUSE, anchor = CivPosition(0, 64, 22), rotation = 180,
+        bounds = CivBox(CivPosition(-4, 64, 19), CivPosition(4, 70, 25)), entrance = CivPosition(0, 65, 18), schematicId = "fixture/house")
+    val worker = CivsEquipment.replace(CivWorker(UUID(389, 6), "Builder", builder.id, nextDeliveryAt = 1),
+        MutableList<CivResidentItem?>(CivsEquipment.SLOTS) { null }.also { it[CivsEquipment.BAG] = CivResidentItem("COBBLESTONE", 64) })
+    val city = CivsRules.validate(Settlement(UUID(389, 7), UUID(389, 8), "Ground", world, hall.entrance, 96,
+        "caledonia", Stock(), listOf(hall, builder, house), listOf(worker), autonomy = CivAutonomy(), inventory = CivInventory(CivStorageMode.PHYSICAL)))
+    val blocks = buildList {
+        for (z in 5..14) for (x in -1..1) {
+            add(CivPlanBlock(CivPosition(x, 64, z), if (height < 0) "minecraft:air" else "minecraft:dirt", "minecraft:coarse_dirt"))
+            for (dy in 1..height) add(CivPlanBlock(CivPosition(x, 64 + dy, z),
+                if (dy == height) CivsEntrancePath.GRASS else "minecraft:dirt", "minecraft:air"))
+        }
+    }
+    val route = (0..18).map { CivPosition(0, 65, it) }
+    return city to CivPlacementPlan(house.id, city.id, world, house, emptyList(), capturedSha256 = "a".repeat(64),
+        terrain = CivTerraformPlan(CivBox(CivPosition(-1, 60, 0), CivPosition(1, 70, 18)), blocks, route, 64, 0, 0))
+}

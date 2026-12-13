@@ -1081,14 +1081,28 @@ internal object CivsAutonomousGeometry {
             control = building.control?.let(::point), bounds = CivBox(point(building.bounds.min), point(building.bounds.max)))
     }
 
-    fun approach(building: CivBuilding): List<CivPosition> {
+    fun approach(building: CivBuilding): List<CivPosition> = approach(building, emptyList())
+
+    /** A flat cross street already serves the door. Reserve a full apron until its actual route is known. */
+    fun approach(building: CivBuilding, route: List<CivPosition>): List<CivPosition> {
         if (building.type.isInfrastructure) return listOf(building.entrance)
         val front = frontage(building)
-        return buildList(12) {
-            for (distance in 0..3) for (side in -1..1)
+        val depth = if (building.type != BuildingType.TOWN_HALL && sideStreet(building.entrance, front, route)) 1 else 3
+        return buildList(3 * (depth + 1)) {
+            for (distance in 0..depth) for (side in -1..1)
                 add(CivPosition(building.entrance.x + front.x * distance + front.z * side, building.entrance.y,
                     building.entrance.z + front.z * distance - front.x * side))
         }
+    }
+
+    private fun sideStreet(door: CivPosition, front: CivPosition, route: List<CivPosition>): Boolean {
+        if (route.size < 3 || route.last() != door) return false
+        val near = route[route.lastIndex - 1]
+        val dx = near.x - door.x
+        val dz = near.z - door.z
+        if (near.y != door.y || abs(dx) + abs(dz) != 1 || dx * front.x + dz * front.z != 0) return false
+        val next = route[route.lastIndex - 2]
+        return next.y == door.y && next.x - near.x == dx && next.z - near.z == dz
     }
 
     fun frontage(building: CivBuilding): CivPosition = rotate(CivPosition(0, 0, 1), building.rotation / 90)

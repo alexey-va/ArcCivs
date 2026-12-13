@@ -106,6 +106,9 @@ class CivsStorage(private val plugin: Plugin,
     internal var validateAuthoredVegetationNative: (CivInventoryTransaction) -> CivInventoryApplyResult? = {
         CivInventoryApplyResult.Conflict(mapOf("reason" to "vegetation-authority-unavailable"))
     }
+    internal var validatePlatformEdgeNative: (CivInventoryTransaction, Boolean) -> CivInventoryApplyResult? = { _, _ ->
+        CivInventoryApplyResult.Conflict(mapOf("reason" to "platform-edge-authority-unavailable"))
+    }
     internal var validateWarehouseRefitNative: (CivInventoryTransaction) -> CivInventoryApplyResult? = {
         CivInventoryApplyResult.Conflict(mapOf("reason" to "warehouse-refit-authority-unavailable"))
     }
@@ -114,6 +117,10 @@ class CivsStorage(private val plugin: Plugin,
     }
     private val nativePersistenceDelegate = lazy { CivsNativePersistence(plugin) { collectedChunkLease(it) } }
     private val nativePersistence by nativePersistenceDelegate
+    internal var platformEdgePersistenceSupported: () -> Boolean = { nativePersistence.supportsPlatformEdge() }
+    internal var persistPlatformEdgeNative: (CivInventoryTransaction) -> CompletableFuture<Unit> = { tx ->
+        nativePersistence.persistPlatformEdge(tx)
+    }
     internal var persistCollectedNative: (CivInventoryTransaction, Boolean) -> CompletableFuture<Unit> = { tx, before ->
         nativePersistence.persist(tx, before)
     }
@@ -346,7 +353,7 @@ class CivsStorage(private val plugin: Plugin,
                     resurrection.corpse.worker.id, resurrection.corpse.diedAt, resurrection.acceptedAt,
                     administrator = claim.city.autonomy != null))
             }
-            MINE_OPENING, AUTHORED_VEGETATION, TRADE -> require(transaction.after.copy(revision = transaction.beforeRevision) == claim.city)
+            MINE_OPENING, AUTHORED_VEGETATION, PLATFORM_EDGE, TRADE -> require(transaction.after.copy(revision = transaction.beforeRevision) == claim.city)
             GATE_REFIT -> require(transaction.gateRefit?.before(transaction.after) == claim.city)
             WAREHOUSE_REFIT -> require(transaction.warehouseRefit?.before(transaction.after) == claim.city)
             FORESTRY -> require(transaction.forestry?.before(transaction.after) == claim.city)
@@ -799,7 +806,7 @@ class CivsStorage(private val plugin: Plugin,
                     change.after?.let { CivResidentItem(it.material, it.amount) })
             }
             STANDARD, COLLECTED, FORESTRY, UPKEEP, AUTONOMOUS_VISUAL, MINE, AUTO_SUPPLY, CONTAINER_RELOCATION,
-            CARGO_DROPOFF, CARGO_PICKUP, GATE_REFIT, WAREHOUSE_REFIT, BUFFER_PICKUP, MINE_OPENING, AUTHORED_VEGETATION -> emptyList()
+            CARGO_DROPOFF, CARGO_PICKUP, GATE_REFIT, WAREHOUSE_REFIT, BUFFER_PICKUP, MINE_OPENING, AUTHORED_VEGETATION, PLATFORM_EDGE -> emptyList()
         }
         playerChanges.forEach { change ->
             if (runCatching { change.before?.stack(); change.after?.stack() }.isFailure)
@@ -892,6 +899,8 @@ class CivsStorage(private val plugin: Plugin,
             MINE -> validateMineNative(transaction)
             MINE_OPENING -> validateMineOpeningNative(transaction)
             AUTHORED_VEGETATION -> validateAuthoredVegetationNative(transaction)
+            PLATFORM_EDGE -> if (platformEdgePersistenceSupported()) validatePlatformEdgeNative(transaction, false)
+                else CivInventoryApplyResult.Conflict(mapOf("reason" to "platform-edge-persistence-unavailable"))
             WAREHOUSE_REFIT -> validateWarehouseRefitNative(transaction)
             GATE_REFIT -> validateGateRefitNative(transaction)
             STANDARD, PLAYER_DEBIT, RESIDENT_TRANSFER, RESURRECTION, COLLECTED, FORESTRY,
@@ -1041,6 +1050,18 @@ class CivsStorage(private val plugin: Plugin,
                 return CivInventoryApplyResult.Conflict(details(transaction.after, change, "trade-container-slot-drift"))
         }
         return CivInventoryApplyResult.Applied
+    }
+
+    internal fun persistPlatformEdge(tx: CivInventoryTransaction): CompletableFuture<Unit> = nativeBarrier({
+        persistPlatformEdgeNative(tx)
+    }) {
+        val world = plugin.server.getWorld(tx.after.worldId) ?: throw CivsNativePersistenceRetry("Terrain world is unloaded")
+        for (cell in requireNotNull(tx.platformEdge).cells) {
+            val p = cell.position
+            reject(lockedWorld[Key(tx.after.worldId, p)] != tx.id, "unlocked-world-cell")
+            if (!world.isChunkLoaded(p.x shr 4, p.z shr 4)) throw CivsNativePersistenceRetry("Terrain chunk is unloaded")
+            reject(world.getBlockAt(p.x, p.y, p.z).blockData.asString != cell.after, "world-changed")
+        }
     }
 
     internal fun persistControlRetirement(city: Settlement, receipt: CivControlPlacement): CompletableFuture<Unit> = nativeBarrier({

@@ -36,6 +36,8 @@ internal class CivsInventoryJournal(
     private val requireBufferedPickupArrival: (UUID, UUID, UUID) -> Unit = { _, _, _ -> throw CivsRejection("route-unreachable") },
     private val verifyAuthoredVegetationSource: (CivInventoryTransaction) -> CompletableFuture<Unit> = {
         CompletableFuture.failedFuture(CivsRejection("vegetation-source-unavailable")) },
+    private val verifyPlatformEdgeSource: (CivInventoryTransaction) -> CompletableFuture<Unit> = {
+        CompletableFuture.failedFuture(CivsRejection("platform-edge-source")) },
 ) {
     private val cities get() = settlements()
     private val closed get() = isClosed()
@@ -58,7 +60,8 @@ internal class CivsInventoryJournal(
             tx.collected?.forestryLeafLoot?.sources.orEmpty().map(CivForestryLeafSource::leaf) +
             tx.containerRelocation?.containers.orEmpty().map(CivRelocatedContainer::position) +
             tx.warehouseRefit?.routes.orEmpty().flatten() +
-            tx.mineOpening?.let { CivsMineOpening.positions(it.building) }.orEmpty()
+            tx.mineOpening?.let { CivsMineOpening.positions(it.building) }.orEmpty() +
+            tx.platformEdge?.witnesses.orEmpty().map(CivPlatformEdgeWitness::position)
         val keys = positions.mapTo(linkedSetOf()) { PaperChunkKey(tx.after.worldId, it.x shr 4, it.z shr 4) }
         tx.upkeep?.work?.let { work ->
             val upkeep = requireNotNull(work.upkeep)
@@ -189,7 +192,7 @@ internal class CivsInventoryJournal(
                         revision = tx.after.revision) != tx.after, "stale-delivery")
             }
             STANDARD, PLAYER_DEBIT, RESIDENT_TRANSFER, RESURRECTION, FORESTRY, UPKEEP, AUTONOMOUS_VISUAL,
-            MINE, AUTO_SUPPLY, GATE_REFIT, WAREHOUSE_REFIT, MINE_OPENING, AUTHORED_VEGETATION -> Unit
+            MINE, AUTO_SUPPLY, GATE_REFIT, WAREHOUSE_REFIT, MINE_OPENING, AUTHORED_VEGETATION, PLATFORM_EDGE -> Unit
         }
     }
 
@@ -213,10 +216,29 @@ internal class CivsInventoryJournal(
     fun submit(tx: CivInventoryTransaction, before: Settlement? = null, fieldWork: CivWorldWork? = null): CompletableFuture<Settlement> {
         if (before != null && storage.localInventory(before, tx, fieldWork)) return submitLocal(before, tx)
         val cityId = tx.cityId
-        val id = tx.id
         busy += cityId
         val result = tracked<Settlement>()
-        activeRamReceipts += id
+        val receipt = tx.upkeep
+        if (receipt?.work?.upkeep?.let { CivsRoadGrounds.needsProof(tx.after, it) } == true) {
+            // A missing grader rejects a fresh job, never an unpaid durable receipt requiring recovery.
+            // Hold the sealed city claim across lookup and save. Restarted receipts still recheck the journal.
+            runCatching { verifyHallCaptures(tx) }.getOrElse { CompletableFuture.failedFuture(it) }
+                .whenCompleteSync(tasks) { _, failure ->
+                    if (failure != null || closed || result.isCancelled || cities[cityId] != receipt.before(tx.after)) {
+                        storage.unlock(tx.id)
+                        busy -= cityId
+                        result.completeExceptionally(CivsRejection(if (closed) "not-ready" else "stale-worksite"))
+                        updateHealth()
+                    } else saveReceipt(tx, result, proofVerified = true)
+                }
+        } else saveReceipt(tx, result)
+        return result
+    }
+
+    private fun saveReceipt(tx: CivInventoryTransaction, result: CompletableFuture<Settlement>, proofVerified: Boolean = false) {
+        val cityId = tx.cityId
+        val id = tx.id
+        if (tx.platformEdge == null) activeRamReceipts += id
         store.saveInventoryTransaction(tx).whenCompleteSync(tasks) { _, failure ->
             if (failure != null) {
                 val admission = failure.storageAdmissionRejection()
@@ -238,10 +260,9 @@ internal class CivsInventoryJournal(
                 result.completeExceptionally(CivsRejection("inventory-recovery"))
             } else {
                 inventoryRecovery[cityId] = tx
-                applyInventory(tx, result)
+                applyInventory(tx, result, proofVerified)
             }
         }
-        return result
     }
 
     private fun submitLocal(before: Settlement, tx: CivInventoryTransaction, cityReserved: Boolean = false): CompletableFuture<Settlement> {
@@ -277,11 +298,13 @@ internal class CivsInventoryJournal(
             BUFFER_PICKUP -> store::verifyConstructionReceipt
             CONTAINER_RELOCATION -> if (tx.containerRelocation?.buffer != null) store::verifyConstructionReceipt else null
             UPKEEP -> if (tx.upkeep?.work?.upkeep?.let {
-                    it.hall != null || it.preparedCentre || it.forkPartner != null || CivsGateSharedApproaches.repair(tx.after, it) != null
+                    it.hall != null || it.preparedCentre || it.forkPartner != null || CivsGateSharedApproaches.repair(tx.after, it) != null ||
+                        CivsRoadGrounds.needsProof(tx.after, it)
                 } == true) verifyHallCaptures else null
             WAREHOUSE_REFIT -> verifyWarehouseCaptures
             GATE_REFIT -> verifyGateCaptures
             AUTHORED_VEGETATION -> verifyAuthoredVegetationSource
+            PLATFORM_EDGE -> verifyPlatformEdgeSource
             STANDARD, PLAYER_DEBIT, RESIDENT_TRANSFER, RESURRECTION, COLLECTED, FORESTRY, AUTONOMOUS_VISUAL,
             MINE, AUTO_SUPPLY, CARGO_DROPOFF, CARGO_PICKUP, TRADE, MINE_OPENING -> null
         }
@@ -304,7 +327,9 @@ internal class CivsInventoryJournal(
         if (!proofVerified) recoveryVerifier(tx)?.let { verify ->
             runCatching { verify(tx) }.getOrElse { CompletableFuture.failedFuture(it) }
                 .whenCompleteSync(tasks) { _, failure ->
-                    if (failure != null) fail(failure) else applyInventory(tx, result, proofVerified = true)
+                    if (failure == null) applyInventory(tx, result, proofVerified = true)
+                    else if (result != null && tx.platformEdge != null) abortUntouchedInventory(tx, result, failure)
+                    else fail(failure)
                 }
             return
         }
@@ -337,6 +362,13 @@ internal class CivsInventoryJournal(
                         }
                     }
                 }
+            }
+            // This new, explicit terrain receipt has not entered the native writer yet.
+            if (result != null && tx.platformEdge != null) {
+                val failure = runCatching {
+                    requirePlatformEdgeNative(storage.validatePlatformEdgeNative(tx, true))
+                }.exceptionOrNull()
+                if (failure != null) return abortUntouchedInventory(tx, result, failure)
             }
             val applied = if (freshLocal) storage.applyFreshLocal(tx) { nativeStarted = true }
                 else storage.reconcile(tx, persistPlayer = tx.id !in activeRamReceipts)
@@ -410,6 +442,12 @@ internal class CivsInventoryJournal(
                 // RAM mode performs the after-state check synchronously and never schedules native persistence.
                 storage.persistCollected(tx, durable = false)
                 commit()
+            } else if (tx.platformEdge != null) {
+                storage.persistPlatformEdge(tx).whenCompleteSync(tasks) { _, persistenceFailure ->
+                    if (persistenceFailure != null) fail(CivsRejection("inventory-recovery").also { it.initCause(persistenceFailure) },
+                        retry = isNativePersistenceRetry(persistenceFailure))
+                    else commit()
+                }
             } else if (fence == null) commit()
             else persistCollectedReceipt(tx).whenCompleteSync(tasks) { _, persistenceFailure ->
                 if (persistenceFailure != null) fail(CivsRejection("inventory-recovery").also { it.initCause(persistenceFailure) },
@@ -442,7 +480,8 @@ internal class CivsInventoryJournal(
         generateSequence(failure) { it.cause }.take(8).any { it is CivsNativePersistenceRetry }
 
     private fun deferNativeRecovery(tx: CivInventoryTransaction) {
-        if (tx.nativeItemFence() != null || tx.id in localReceipts) inventoryRetryAt[tx.id] = now() + 5_000
+        if (tx.nativeItemFence() != null || tx.platformEdge != null || tx.id in localReceipts)
+            inventoryRetryAt[tx.id] = now() + 5_000
     }
 
     /** Untouched native endpoints can cancel safely; uncertain journal deletion retains the recovery lock. */

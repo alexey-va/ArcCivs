@@ -295,6 +295,8 @@ data class CivTerraformPlan(
     val paidGateFloors: List<CivPosition>? = null,
     /** A refit keeps this already built foundation at its paid grade. */
     val paidWaterFloors: List<CivPosition>? = null,
+    /** Optional cuts and fill outside a newly surveyed building pad require exact native state. */
+    val platformEdgeCells: Set<CivPosition>? = null,
 ) {
     internal fun waterFloors(): List<CivPosition> = paidWaterFloors ?: waterFoundations.orEmpty().map(CivWaterFoundation::floorPosition)
 }

@@ -27,6 +27,45 @@ import java.util.UUID
 import java.nio.file.Files
 import java.nio.file.Path
 
+class CivsFlatSideEntranceTest : FunSpec({
+    test("only the last two level lateral steps shorten an apron in either direction at every rotation") {
+        val hut = upkeepCity().buildings[1]
+        for (rotation in listOf(0, 90, 180, 270)) for (sign in listOf(-1, 1)) {
+            val source = hut.copy(rotation = rotation)
+            val front = CivsAutonomousGeometry.frontage(source)
+            val door = source.entrance
+            fun at(side: Int, depth: Int = 0, dy: Int = 0) = CivPosition(
+                door.x + front.z * sign * side + front.x * depth, door.y + dy,
+                door.z - front.x * sign * side + front.z * depth)
+            val route = listOf(at(2), at(1), door)
+            val full = CivsAutonomousGeometry.approach(source)
+            CivsAutonomousGeometry.approach(source, route) shouldBe full.take(6)
+            CivsAutonomousGeometry.approach(source.copy(type = BuildingType.TOWN_HALL), route) shouldBe full
+            for (preserved in listOf(route.take(2), route.takeLast(2), listOf(at(2, dy = -1), at(1), door),
+                listOf(at(1, 1), at(1), door), listOf(at(0, 2), at(0, 1), door)))
+                CivsAutonomousGeometry.approach(source, preserved) shouldBe full
+        }
+    }
+
+    test("a flat side street ends at the builder door without a raised six block spur") {
+        val base = upkeepCity()
+        val hut = base.buildings[1].copy(rotation = 180, anchor = CivPosition(0, 67, 6), entrance = CivPosition(0, 68, 6),
+            bounds = CivBox(CivPosition(-10, 66, 7), CivPosition(6, 90, 20)))
+        val city = base.copy(style = "nordic", buildings = listOf(base.buildings.first(), hut))
+        val route = (5 downTo 0).map { CivPosition(it, 68, 6) }
+        val plan = upkeepApproach(city, hut, route)
+        val network = CivsRoadMaintenance.prepare(city, listOf(plan))
+        val standing = CivAutonomousAccess.from(city, listOf(plan)).standing(city, base.buildings.first().id)
+        val apron = CivsAutonomousGeometry.approach(hut)
+        apron.size shouldBe 12 // Planning without a connected street still reserves the full approach.
+        network.targets.filter { it.floor.y == 67 && it.floor.copy(y = 68) in apron }
+            .map { it.floor.copy(y = 68) }.toSet() shouldBe apron.take(6).toSet()
+        for (feet in apron) standing[civsTerrainKey(feet.x, feet.z)] shouldBe feet.takeIf { it.z >= 5 }
+        route.forEach { standing[civsTerrainKey(it.x, it.z)] shouldBe it }
+        for (target in network.targets) target.validated(city)
+    }
+})
+
 class CivsRoadMaintenanceTest : FunSpec({
     test("one preparation validates adopted fallback once for every forecourt and nested standing query") {
         val base = upkeepCity()

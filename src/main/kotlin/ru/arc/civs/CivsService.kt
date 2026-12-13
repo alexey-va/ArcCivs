@@ -103,6 +103,7 @@ class CivsService(
         it.validateMineNative = ::validateMineNative
         it.validateMineOpeningNative = { tx -> mineMaintenance.validateNative(tx) }
         it.validateAuthoredVegetationNative = { tx -> authoredVegetationRepair.validateNative(tx) }
+        it.validatePlatformEdgeNative = { tx, fresh -> platformEdgeMaintenance.validateNative(tx, fresh) }
         it.validateGateRefitNative = { tx -> gateMaintenance.validateNative(tx) }
         it.validateWarehouseRefitNative = { tx -> warehouseMaintenance.validateNative(tx) }
     }
@@ -227,7 +228,8 @@ class CivsService(
         },
         verifyWarehouseCaptures = { tx -> warehouseMaintenance.verifyCaptures(tx) },
         requireBufferedPickupArrival = citizens::requireStorageArrival,
-        verifyAuthoredVegetationSource = { tx -> authoredVegetationRepair.verifySource(tx) })
+        verifyAuthoredVegetationSource = { tx -> authoredVegetationRepair.verifySource(tx) },
+        verifyPlatformEdgeSource = { tx -> platformEdgeMaintenance.verifySource(tx) })
 
     private val gateMaintenance: CivsGateMaintenance = CivsGateMaintenance(plugin, this, records, tasks, executor, store, blueprints,
         world, storage, inventoryJournal, { city -> cityPlans.loadAutonomousPlans(city) }, construction::isPlacing,
@@ -243,6 +245,9 @@ class CivsService(
 
     private val authoredVegetationRepair = CivsAuthoredVegetationRepair(this, records, tasks,
         blueprints::authoredVegetationRepair, world, storage, inventoryJournal, construction::isPlacing, citizens::growthBlocked)
+
+    private val platformEdgeMaintenance = CivsPlatformEdgeMaintenance(this, records, tasks, executor, store,
+        world, storage, inventoryJournal, construction::isPlacing, citizens::growthBlocked)
 
     private val vegetation = CivsVillageVegetation(plugin, tasks, planningExecutor,
         { city -> cityPlans.loadVegetationPlans(city) },
@@ -808,9 +813,9 @@ class CivsService(
 
     internal fun upkeepRequirements(city: Settlement): Map<UUID, Map<String, Long>> = roadMaintenance.requirements(city)
 
-    private fun roadUpkeepPaymentPossible(city: Settlement): Boolean? {
+    private fun roadUpkeepPaymentPossible(city: Settlement, cost: Long): Boolean? {
         val snapshot = supply.observation(city.id)
-        val possible = CivsRoadMaintenance.paymentPossible(city, snapshot)
+        val possible = CivsRoadMaintenance.paymentPossible(city, snapshot, cost)
         if (possible == true) return true
         val observation = snapshot?.inputKey as? CivSupplyObservation
         if (possible == false && observation != null && storage.supplyCaptureCurrent(city, observation.capture)) return false
@@ -1554,6 +1559,12 @@ class CivsService(
     internal fun repairAuthoredVegetation(cityId: UUID, buildingId: UUID, region: CivBox): CompletableFuture<Map<String, Any?>> =
         action("authored_vegetation_repair", null, "city" to cityId, "building" to buildingId) {
             afterCityAvailable(cityId) { authoredVegetationRepair.request(cityId, buildingId, region) }
+        }
+
+    internal fun repairPlatformEdge(cityId: UUID, buildingId: UUID, window: CivPlatformEdgeWindow, proof: String?):
+        CompletableFuture<Map<String, Any?>> =
+        action("platform_edge_repair", null, "city" to cityId, "building" to buildingId, "apply" to (proof != null)) {
+            afterCityAvailable(cityId) { platformEdgeMaintenance.request(cityId, buildingId, window, proof) }
         }
 
     internal fun refitWarehouse(cityId: UUID, buildingId: UUID, proof: String?): CompletableFuture<Map<String, Any?>> =

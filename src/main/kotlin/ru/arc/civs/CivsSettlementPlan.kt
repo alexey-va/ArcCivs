@@ -959,7 +959,7 @@ internal object CivsSettlementPlans {
                     if (samples.size < 4) samples += "$stage:$reason:${at.x},${at.y},${at.z}"
                 }).filter(reachable).take(if (optional) 8 else 64)
                 stages["${stage}_options"] = options.size.toString()
-                for (option in options) {
+                for (option in CivsAutonomousTerraform.preferGentleEdges(navigable, options, surface)) {
                     if (firstAttempted == null) firstAttempted = option.building
                     val draft = try { CivsAutonomousTerraform.draft(navigable, option, surface, access, routeObstacles,
                         preferredRoads = preferredRoads, protectedRoadColumns = protectedRoadColumns, inspectRoute = inspectRoute) }

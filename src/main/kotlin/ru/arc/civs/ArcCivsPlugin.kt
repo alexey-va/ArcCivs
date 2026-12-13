@@ -254,6 +254,7 @@ open class ArcCivsPlugin : JavaPlugin() {
                 refoundVillageAt = service::foundVillageAt, labGrowth = service::configureLabGrowth,
                 repairMineOpening = service::repairMineOpening,
                 repairAuthoredVegetation = service::repairAuthoredVegetation,
+                repairPlatformEdge = service::repairPlatformEdge,
                 armNavigationCapture = { city, worker, cycle, goal ->
                     service.armNavigationDebug(city, worker, cycle, goal, navigationDebugFile::save).let { it.receipt() to it.completion }
                 })

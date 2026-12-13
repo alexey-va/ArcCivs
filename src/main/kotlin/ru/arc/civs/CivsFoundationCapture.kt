@@ -152,12 +152,17 @@ internal class TerraformCapture(access: CivsWorld, city: Settlement, private val
         val top = if (clearanceOnly) column.groundY else maxOf(column.surfaceY, column.groundY)
         val high = minOf(world.maxHeight - 1, top + 2)
         requireCivs(low <= high, "outside-world")
+        if (column.platformShoulderFrom != null && !world.isChunkLoaded(column.x shr 4, column.z shr 4)) {
+            columnIndex++; y = null
+            return
+        }
         val currentY = y ?: high
         val position = CivPosition(column.x, currentY, column.z)
         val block = read(position)
-        val shoulderFill = column.shoulderFill(currentY)?.let { parse(it).material }
+        val shoulderMaterial = column.shoulderChange(currentY)?.let { parse(it).material }
         val safe = !column.retainsClearance && (column.preserve || civsTerrainKey(position.x, position.z) !in protectedAccess) &&
-            naturalTerraform(block) && ownerCanModify(block, shoulderFill) && try {
+            naturalTerraform(block) && ownerCanModify(block, shoulderMaterial) &&
+            (shoulderMaterial == null || platformEdgeNeighborhood(block, shoulderMaterial, inspectCutTop = false)) && try {
             checkTerrainOwnership(position); true
         } catch (_: CivsRejection) { false }
         val data = block.blockData

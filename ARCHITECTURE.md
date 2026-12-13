@@ -234,6 +234,47 @@ Native authority, physical support, headroom and exact before-images still apply
 Accepted earthworks may replace eligible terrain through the same paid receipt
 without drops or refunds. The construction output palette remains separate.
 
+For new Auto plots the admitted shortlist also accounts for the height of
+artificial faces at the edge of each pad. The surrounding survey can supply up
+to four bands of earth at one block per band, within the original capture budget
+and a ceiling of 512 extra columns. An accepted optional slope is recorded in
+`platformEdgeCells`. Only its own exact before or already completed state is
+valid. Recheck adjacent fluids, attachments, gravity and protection on the tick
+of each write. Older plans lacking that field retain their original contract.
+The first SITE recapture follows the same rules as initial placement.
+
+On long straight walks the final height follows sustained relief across the
+street, preserving the chosen horizontal route, doors, landings and shared
+crossings. At a door served by two consecutive level lateral steps, the paid
+apron stops at the shoulder. Unconnected plots reserve the full approach.
+The same rule applies to resident standing cells and future pavement targets.
+
+An existing paid street requires retained evidence for all three rows across
+its width before changing its profile. Recheck shared owners before accepting
+the first payment and on recovery. A missing source excludes the dependent
+section. A support, fire or permission check cannot be reused across native
+calls. A survey proving inadequate funds for the exact selected column releases
+its builder to development. An incomplete survey cannot prove a shortage.
+
+For existing artificial edges, the console can preview a single bounded repair
+with `civs repair-platform-edge preview <city> <building> <face> <first> <last> [join]`.
+Select a compass face and 4–24 contiguous coordinates along it. A steeper
+terminal join of 2 or 3 is available only for a deep cut. The default join is 1.
+Use `apron` instead of the face and coordinates to preview retirement of the six
+surplus cells of a raised side entrance. Apply repeats the preview with
+`apply` and the returned proof as the final argument. It requires the retained
+capture, current permissions, unchanged native witnesses and empty work space.
+The inventory journal persists the base settlement and repair intent before
+the first edit and verifies at most 128 writes in the affected region records
+before retiring the receipt. No background scan is scheduled by this operation.
+
+Economy review for the terrain changes keeps the existing building price and
+the existing upkeep cost before and after. Physical upkeep charges one
+cobblestone for the column and one per added support. Legacy upkeep costs one
+STONE. Extra terrain consumes builder work within the ordinary batch limits.
+Console landscaping produces no items, stock, XP, refunds or currency.
+The change in coin and premium-currency payouts is zero for every operation.
+
 `CivPlacementPlan.terrain` stores exact before/after earthwork cells separately
 from the original schematic snapshot. Its deterministic builder batches precede
 all schematic batches: the approach advances from its existing source, followed

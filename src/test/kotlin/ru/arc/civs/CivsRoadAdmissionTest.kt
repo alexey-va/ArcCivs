@@ -459,7 +459,7 @@ class CivsRoadAdmissionTest : FunSpec({
         every { native.captureRoadUpkeep(any(), any(), any(), any()) } answers { roadAdmissionWork(firstArg(), thirdArg()) }
         var observation: CivSupplySnapshot? = null
         val maintenance = CivsRoadMaintenance(native,
-            paymentPossible = { CivsRoadMaintenance.paymentPossible(it, observation) }) { 0 }
+            paymentPossible = { current, cost -> CivsRoadMaintenance.paymentPossible(current, observation, cost) }) { 0 }
         maintenance.publish(city, CivsRoadMaintenance.prepare(city, plans))
         val work = requireNotNull(maintenance.plan(city, city.workers.single()))
         maintenance.admitDevelopment(city) shouldBe false // An unfinished observation is not proof of missing payment.
@@ -469,6 +469,36 @@ class CivsRoadAdmissionTest : FunSpec({
         city.workers.single().items shouldBe emptyList()
         city.workers.single().completedCycles shouldBe work.cycle
         city.roadRouteOverrides shouldBe null
+    }
+
+    test("one loose stone cannot reserve a two stone grade against a new quarry indefinitely") {
+        val (funded, plans) = roadAdmissionHill()
+        for (amount in 1..2) {
+            val worker = CivsEquipment.replace(funded.workers.single(), List(CivsEquipment.SLOTS) {
+                if (it == CivsEquipment.BAG) CivResidentItem("COBBLESTONE", amount) else null
+            })
+            val city = funded.copy(workers = listOf(worker))
+            val native = mockk<CivsWorld>()
+            every { native.captureRoadUpkeep(any(), any(), any(), any()) } answers {
+                val target = thirdArg<CivRoadUpkeep>()
+                val work = roadAdmissionWork(firstArg(), target)
+                val base = CivPlanBlock(target.floor.copy(y = target.floor.y - 1), "minecraft:air", "minecraft:cobblestone")
+                work.copy(changes = listOf(base) + work.changes)
+            }
+            var observation: CivSupplySnapshot? = null
+            val roads = CivsRoadMaintenance(native, paymentPossible = { current, cost ->
+                CivsRoadMaintenance.paymentPossible(current, observation, cost)
+            }) { 0 }
+            roads.publish(city, CivsRoadMaintenance.prepare(city, plans))
+            requireNotNull(roads.plan(city, worker)).inputs shouldBe mapOf("COBBLESTONE" to 2L)
+            roads.admitDevelopment(city) shouldBe false
+            observation = supplyObservation(city)
+            roads.admitPlanning(city) { true } shouldBe (amount == 1)
+            roads.admitDevelopment(city) shouldBe (amount == 1)
+            roads.requirements(city).isEmpty() shouldBe (amount == 1)
+            CivsEquipment.usableCount(worker, "COBBLESTONE") shouldBe amount
+            city.roadRouteOverrides shouldBe null
+        }
     }
 
     test("carried local or durable incoming cobblestone retains the admitted payment priority") {
@@ -494,7 +524,7 @@ class CivsRoadAdmissionTest : FunSpec({
                 roadAdmissionWork(city.copy(workers = listOf(city.workers.first())), thirdArg())
             }
             val maintenance = CivsRoadMaintenance(native,
-                paymentPossible = { CivsRoadMaintenance.paymentPossible(it, observation) }) { 0 }
+                paymentPossible = { current, cost -> CivsRoadMaintenance.paymentPossible(current, observation, cost) }) { 0 }
             maintenance.publish(city, network)
             val work = requireNotNull(maintenance.plan(city, city.workers.first()))
             maintenance.admitDevelopment(city) shouldBe false

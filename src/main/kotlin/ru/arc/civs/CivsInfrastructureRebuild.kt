@@ -380,7 +380,8 @@ internal object CivsInfrastructureRebuild {
         return source.copy(id = capture, building = target, blocks = piece.blocks.filterNot { it.position in protected }.map {
             CivPlanBlock(it.position, before[it.position] ?: "minecraft:air", it.after)
         }, terrain = source.terrain?.copy(blocks = emptyList(), cutCount = 0, fillCount = 0, waterFoundations = null,
-            requiredGrass = null, paidWaterFloors = paidWater.takeIf { old.type == BuildingType.WALL && it.isNotEmpty() }),
+            requiredGrass = null, paidWaterFloors = paidWater.takeIf { old.type == BuildingType.WALL && it.isNotEmpty() },
+            platformEdgeCells = null),
             capturedSha256 = null)
     }
 

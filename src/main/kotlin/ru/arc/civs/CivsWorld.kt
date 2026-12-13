@@ -147,7 +147,8 @@ class CivsWorld(
 
     internal fun captureTerraform(city: Settlement, draft: CivTerraformDraft, executor: Executor,
         previous: CivBuilding? = null): CompletableFuture<CivTerraformPlan> = admit(
-        (draft.columns.asSequence().map { CivPosition(it.x, it.floorY, it.z) } + draft.route.asSequence()).asIterable()) {
+        (draft.columns.asSequence().filter { it.platformShoulderFrom == null }.map { CivPosition(it.x, it.floorY, it.z) } +
+            draft.route.asSequence()).asIterable()) {
         TerraformCapture(this, city, draft, executor, previous)
     }
 
@@ -210,6 +211,13 @@ class CivsWorld(
         requireCivs(cells.size in 1..CivAuthoredVegetationReceipt.MAX_SOURCE_CELLS &&
             cells.map { it.position }.distinct().size == cells.size && cells.all { CivAuthoredVegetationReceipt.tree(it.after) }, "invalid-plan")
         AuthoredVegetationCapture(city, building, cells.toList())
+    }
+
+    /** Capture only the explicitly selected window, under the ordinary world-scan budget. */
+    internal fun capturePlatformEdge(city: Settlement, building: CivBuilding, window: CivPlatformEdgeWindow):
+        CompletableFuture<Map<CivPosition, CivPlatformEdgeCell>> = admit(loadedOnly = true) {
+        window.check(building)
+        PlatformEdgeCapture(city, building, window.samples(building))
     }
 
     internal fun checkAuthoredVegetationCell(city: Settlement, building: CivBuilding, block: Block, after: Material) {
@@ -497,6 +505,28 @@ class CivsWorld(
         }
     }
 
+    private inner class PlatformEdgeCapture(private val snapshot: Settlement, building: CivBuilding,
+        private val positions: List<CivPosition>) :
+        CivsWorldScan<Map<CivPosition, CivPlatformEdgeCell>>(this@CivsWorld, snapshot.id, snapshot.owner, snapshot.worldId, building) {
+        private val samples = linkedMapOf<CivPosition, CivPlatformEdgeCell>()
+
+        override fun validateIdentity(city: Settlement?) {
+            requireCivs(city == snapshot && city.building(building.id) == building, "stale-city")
+        }
+
+        override fun step() {
+            if (index == positions.size) return finish(samples)
+            val point = positions[index++]
+            val block = read(point)
+            val type = block.type
+            val data = block.blockData
+            samples[point] = CivPlatformEdgeCell(data.asString,
+                !type.hasGravity() && fullTerraformSupport(block),
+                type.isAir || type in CivsTerrainPolicy.AUTONOMOUS_PLANTS && CivsTerrainPolicy.passableTerraform(block),
+                !block.isLiquid && (data as? Waterlogged)?.isWaterlogged != true)
+        }
+    }
+
     private inner class AuthoredVegetationCapture(private val snapshot: Settlement, building: CivBuilding,
         private val expected: List<CivPlanBlock>) :
         CivsWorldScan<List<CivPlanBlock>>(this@CivsWorld, snapshot.id, snapshot.owner, snapshot.worldId, building) {
@@ -737,7 +767,16 @@ class CivsWorld(
                 if (!naturalTerraform(block)) rejectAt("autonomy-terrain", block)
             }
             checkTerraformBlock(block, after, acceptedPlan = true)
-            val applied = sameConstructionState(block.blockData, after)
+            val applied = if (cell.position in terraform.platformEdgeCells.orEmpty()) {
+                val current = block.blockData.asString
+                if (current != cell.before && current != cell.after) rejectAt("world-changed", block)
+                if (current != cell.after) {
+                    if (!platformEdgeNeighborhood(block, after.material, inspectCutTop = true))
+                        rejectAt("platform-edge-obstructed", block)
+                    if (block.type.isAir && !platformEdgeSupport(block)) rejectAt("platform-edge-support", block)
+                }
+                current == cell.after
+            } else sameConstructionState(block.blockData, after)
             if (!applied) {
                 // No breakNaturally, inventory transfer or physics: earthwork never drops items.
                 writeObservedBlock(block, after)

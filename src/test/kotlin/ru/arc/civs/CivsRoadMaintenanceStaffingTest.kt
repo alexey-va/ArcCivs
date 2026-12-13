@@ -316,7 +316,7 @@ private class MaintenanceStaffingFixture : AutoCloseable {
     val network: CivRoadUpkeepNetwork
     private val native = CivsRoadWorld(plugin, { cities.values.toList() }, { _, _, _ -> true }, { false })
     private val adapter = mockk<CivsWorld>()
-    val maintenance = CivsRoadMaintenance(adapter, paymentPossible = { payment }, currentTick = { tick })
+    val maintenance = CivsRoadMaintenance(adapter, paymentPossible = { _, _ -> payment }, currentTick = { tick })
     private val io = ArrayDeque<Runnable>()
     private val store = CivsStore(Files.createTempDirectory("maintenance-staffing-"), Executor { io += it })
     private val citizens = mockk<CivsCitizens>()

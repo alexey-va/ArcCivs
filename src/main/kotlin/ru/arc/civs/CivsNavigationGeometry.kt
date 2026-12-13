@@ -292,9 +292,21 @@ internal fun citizenFlatSupportClear(from: CitizenPoint, to: CitizenPoint, endpo
     }
 }
 
+/** Only the synchronous forward and return walk of a single road projection may share these native reads. */
+internal class CitizenRoadHeat(val world: World) {
+    private val cells = hashMapOf<CivPosition, Boolean>()
+    fun lit(x: Int, y: Int, z: Int): Boolean = cells.getOrPut(CivPosition(x, y, z)) {
+        citizenCampfireLit(world.getBlockAt(x, y, z))
+    }
+}
+
 /** Low campfire collision shapes are solid footholds but unsafe for the whole resident body. */
 internal fun citizenPacketCampfireClear(world: World, point: CitizenPoint, from: CitizenPoint? = null,
-                                       halfWidth: Double = .299, height: Double = 1.8): Boolean {
+                                       halfWidth: Double = .299, height: Double = 1.8): Boolean =
+    citizenPacketCampfireClear(world, point, from, halfWidth, height, null)
+
+private fun citizenPacketCampfireClear(world: World, point: CitizenPoint, from: CitizenPoint?,
+                                       halfWidth: Double, height: Double, heat: CitizenRoadHeat?): Boolean {
     fun bodyAt(at: CitizenPoint) = BoundingBox(at.x - halfWidth, at.y - .001, at.z - halfWidth,
         at.x + halfWidth, at.y + height - .001, at.z + halfWidth)
     val body = bodyAt(point)
@@ -304,7 +316,7 @@ internal fun citizenPacketCampfireClear(world: World, point: CitizenPoint, from:
     return citizenColumnsClear(world, body.minX, body.maxX, body.minZ, body.maxZ) { x, z ->
         for (y in floor(body.minY).toInt()..floor(body.maxY).toInt()) {
             if (y !in minimumY until maximumY) return false
-            if (citizenCampfireLit(world.getBlockAt(x, y, z)) &&
+            if ((heat?.lit(x, y, z) ?: citizenCampfireLit(world.getBlockAt(x, y, z))) &&
                 // An already exposed resident may leave its occupied fire cell, never enter a new one.
                 occupied?.overlaps(BoundingBox(x.toDouble(), y.toDouble(), z.toDouble(), x + 1.0, y + 1.0, z + 1.0)) != true) return false
         }
@@ -329,14 +341,19 @@ internal fun citizenStepHeightAllowed(fromY: Double, toY: Double): Boolean {
 
 internal fun citizenPacketStepClear(world: World, from: CitizenPoint, to: CitizenPoint, allowDoors: Boolean,
                                    collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)? = null): Boolean {
+    return citizenPacketStepClear(world, from, to, allowDoors, collision, null)
+}
+
+internal fun citizenPacketStepClear(world: World, from: CitizenPoint, to: CitizenPoint, allowDoors: Boolean,
+                                   collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)?, heat: CitizenRoadHeat?): Boolean {
     if (!citizenStepHeightAllowed(from.y, to.y)) return false
-    if (from.y == to.y) return citizenPacketSegmentClear(world, from, to, allowDoors, from, collision)
+    if (from.y == to.y) return citizenSegmentClear(world, from, to, allowDoors, from, 1.8, collision, collision == null, heat)
     val captured = collision ?: citizenMovementCollision(world, from, to)
     val high = max(from.y, to.y)
     val aboveFrom = CitizenPoint(from.x, high, from.z)
     val aboveTo = CitizenPoint(to.x, high, to.z)
     fun clear(a: CitizenPoint, b: CitizenPoint) =
-        citizenSegmentClear(world, a, b, allowDoors, from, 1.8, captured, native = collision == null)
+        citizenSegmentClear(world, a, b, allowDoors, from, 1.8, captured, native = collision == null, heat = heat)
     return clear(from, aboveFrom) && clear(aboveFrom, aboveTo) && clear(aboveTo, to)
 }
 
@@ -388,7 +405,7 @@ internal fun citizenPacketSegmentClear(world: World, from: CitizenPoint, to: Cit
 
 private fun citizenSegmentClear(world: World, from: CitizenPoint, to: CitizenPoint, allowDoors: Boolean,
                                 occupied: CitizenPoint, height: Double, collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)?,
-                                native: Boolean): Boolean {
+                                native: Boolean, heat: CitizenRoadHeat? = null): Boolean {
     // Both ends of a short rounded corner can be clear while its middle clips a
     // thin door panel. Sweep the same body used below through native block boxes.
     val obstacles = mutableListOf<BoundingBox>()
@@ -430,7 +447,7 @@ private fun citizenSegmentClear(world: World, from: CitizenPoint, to: CitizenPoi
             from.y + (to.y - from.y) * t,
             from.z + (to.z - from.z) * t)
         if (!citizenPacketBodyClear(world, point, allowDoors, height = height, collision = captured)) return false
-        if (checkHeat && !citizenPacketCampfireClear(world, point, occupied, height = height)) return false
+        if (checkHeat && !citizenPacketCampfireClear(world, point, occupied, .299, height, heat)) return false
     }
     return true
 }

@@ -55,6 +55,8 @@ class CivsCommand(
         CompletableFuture.failedFuture(CivsRejection("not-authorized")) },
     private val repairAuthoredVegetation: (UUID, UUID, CivBox) -> CompletableFuture<Map<String, Any?>> = { _, _, _ ->
         CompletableFuture.failedFuture(CivsRejection("not-authorized")) },
+    private val repairPlatformEdge: (UUID, UUID, CivPlatformEdgeWindow, String?) -> CompletableFuture<Map<String, Any?>> = { _, _, _, _ ->
+        CompletableFuture.failedFuture(CivsRejection("not-authorized")) },
     private val armNavigationCapture: (UUID, UUID, Long, CivPosition) -> Pair<Map<String, Any?>, CompletableFuture<Map<String, Any?>>> = { _, _, _, _ ->
         throw CivsRejection("navigation-file-unavailable") },
 ) : CommandExecutor, TabCompleter {
@@ -345,6 +347,40 @@ class CivsCommand(
                 }
             return true
         }
+        if (args.firstOrNull() == "repair-platform-edge") {
+            val mode = args.getOrNull(1)
+            val city = args.getOrNull(2)?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+            val building = args.getOrNull(3)?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+            val face = CivPlatformEdgeFace.entries.firstOrNull { it.name.equals(args.getOrNull(4), ignoreCase = true) }
+            val apron = face == CivPlatformEdgeFace.APRON
+            val first = if (apron) -1 else args.getOrNull(5)?.toIntOrNull()
+            val last = if (apron) 1 else args.getOrNull(6)?.toIntOrNull()
+            val proof = if (mode == "apply") args.lastOrNull() else null
+            val windowSize = args.size - if (mode == "apply") 1 else 0
+            val maxJoinStep = if (windowSize == 8) args[7].toIntOrNull() else 1
+            val validMode = mode in setOf("preview", "apply") && (if (apron) windowSize == 5 else windowSize in 7..8)
+            val error = when {
+                sender !is ConsoleCommandSender || !sender.hasPermission("arccivs.use") || !sender.hasPermission("arccivs.admin") -> "not-authorized"
+                !validMode || city == null || building == null || face == null || first == null || last == null ||
+                    maxJoinStep == null || maxJoinStep !in 1..3 -> "invalid-platform-edge-arguments"
+                hotloadStatus()["state"] != "active" || !host.ready() -> "not-ready"
+                else -> null
+            }
+            fun reply(value: Map<String, Any?>) = sender.sendMessage("ARCCIVS_PLATFORM_EDGE " + Gson().toJson(value))
+            if (error != null) reply(mapOf("state" to "failed", "reason" to error))
+            else runCatching {
+                val window = CivPlatformEdgeWindow(requireNotNull(face), requireNotNull(first), requireNotNull(last), requireNotNull(maxJoinStep))
+                repairPlatformEdge(requireNotNull(city), requireNotNull(building), window, proof)
+            }.getOrElse { CompletableFuture.failedFuture(it) }.whenCompleteSync(tasks) { value, failure ->
+                if (failure == null && value != null) reply(value)
+                else {
+                    val refusal = failure?.let(CivsDiagnostics::rejection)
+                    reply(mapOf("state" to "failed", "city" to city, "building" to building,
+                        "reason" to (refusal?.reason ?: "platform-edge-failed"), "details" to refusal?.values))
+                }
+            }
+            return true
+        }
         if (args.firstOrNull() == "repair-authored-vegetation") {
             val city = args.getOrNull(1)?.let { runCatching { UUID.fromString(it) }.getOrNull() }
             val building = args.getOrNull(2)?.let { runCatching { UUID.fromString(it) }.getOrNull() }
@@ -484,8 +520,10 @@ class CivsCommand(
             if (!use) return emptyList()
             if (console && admin && args.size == 2 && args[0] == "hotload")
                 return listOf("prepare", "status").filter { it.startsWith(args[1], true) }
-            if (console && admin && args.size == 2 && args[0] in setOf("refit-gate", "refit-warehouse", "infill-wall"))
+            if (console && admin && args.size == 2 && args[0] in setOf("refit-gate", "refit-warehouse", "infill-wall", "repair-platform-edge"))
                 return listOf("preview", "apply").filter { it.startsWith(args[1], true) }
+            if (console && admin && args.size == 5 && args[0] == "repair-platform-edge")
+                return CivPlatformEdgeFace.entries.map { it.name.lowercase() }.filter { it.startsWith(args[4], true) }
             if (console && admin && args.size == 5 && args[0] == "found-villages")
                 return (0..CivsVillageSites.MAXIMUM_BATCH).map { it.toString() }.filter { it.startsWith(args[4]) }
             if (admin && args.size == 2 && args[0] == "debug")
@@ -496,7 +534,7 @@ class CivsCommand(
                 return CivsBlueprints.STYLES.filter { it.startsWith(args[1], true) }
             if (args.size != 1) return emptyList()
             return (listOf("preview", "villages") + if (admin) listOf("status", "debug", "reload", "autonomous", "give-resurrection-scroll") +
-                (if (console) listOf("hotload", "debug-terrain-at", "debug-terrain-file-at", "debug-settlement-file", "debug-navigation-file", "found-villages", "found-village-at", "village-search-status", "village-search-cancel", "refit-gate", "refit-warehouse", "infill-wall") else emptyList()) else emptyList()).filter { it.startsWith(args[0], true) }
+                (if (console) listOf("hotload", "debug-terrain-at", "debug-terrain-file-at", "debug-settlement-file", "debug-navigation-file", "found-villages", "found-village-at", "village-search-status", "village-search-cancel", "refit-gate", "refit-warehouse", "infill-wall", "repair-platform-edge") else emptyList()) else emptyList()).filter { it.startsWith(args[0], true) }
         }
 
         private fun settlementFileLine(path: Path? = null, failure: Throwable? = null): String =

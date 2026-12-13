@@ -1,0 +1,475 @@
+package ru.arc.civs
+
+import com.google.gson.Gson
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.shouldBe
+import io.mockk.every
+import io.mockk.mockk
+import org.bukkit.Bukkit
+import org.bukkit.Material
+import ru.arc.core.BukkitTaskScheduler
+import ru.arc.core.LifecycleTaskScope
+import ru.arc.paper.chunk.PaperChunkKey
+import ru.arc.paper.testing.MockBukkitTestRuntime
+import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
+import java.nio.file.Files
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
+import java.util.concurrent.Executor
+
+class CivsPlatformEdgeRepairTest : FunSpec({
+    test("a raised side apron is shortened once without moving the doorstep or the street") {
+        edgeScenario { f ->
+            f.installApron()
+            val before = f.city
+            val preview = f.apron()
+            preview["state"] shouldBe "preview"
+            preview["changed_cells"] shouldBe 12
+            val base = CivPosition(5, 63, 7)
+            f.put(base, "minecraft:diamond_block")
+            f.reason { f.apron(preview["proof"] as String) } shouldBe "platform-edge-world-changed"
+            f.block(base) shouldBe "minecraft:diamond_block"
+            f.written shouldBe emptyList()
+            f.put(base, "minecraft:dirt")
+            f.apron(preview["proof"] as String)["state"] shouldBe "committed"
+            f.apron()["state"] shouldBe "current"
+            f.written.size shouldBe 1
+            f.city.copy(revision = before.revision) shouldBe before
+            for (z in 6..8) {
+                for (x in 4..5) {
+                    f.block(CivPosition(x, 64, z)) shouldBe "minecraft:air"
+                    f.block(CivPosition(x, 63, z)) shouldBe CivsEntrancePath.GRASS
+                }
+                f.block(CivPosition(6, 64, z)) shouldBe "minecraft:dirt_path"
+            }
+        }
+    }
+
+    test("preview and signed apply add one complete Hall shoulder without touching its cobblestone") {
+        edgeScenario { f ->
+            val before = f.city
+            f.crossSection() shouldBe listOf(68, 64, 64, 65)
+            val preview = f.request()
+            preview["state"] shouldBe "preview"
+            preview["changed_cells"] shouldBe 25
+            f.written shouldBe emptyList()
+            f.crossSection() shouldBe listOf(68, 64, 64, 65)
+            val result = f.request(preview["proof"] as String)
+            result["state"] shouldBe "committed"
+            f.crossSection() shouldBe listOf(68, 67, 66, 65)
+            f.block(CivPosition(0, 66, 4)) shouldBe "minecraft:cobblestone"
+            f.block(CivPosition(0, 67, 4)) shouldBe "minecraft:cobblestone"
+            val tx = f.written.single()
+            tx.changes shouldBe emptyList()
+            f.city.copy(revision = before.revision) shouldBe before
+            tx.worldChanges!!.all { it.position.z > 4 } shouldBe true
+            f.request(preview["proof"] as String)["state"] shouldBe "current"
+            f.written.size shouldBe 1
+        }
+    }
+
+    test("a changed before-image or source invalidates the signed preview before any journal write") {
+        edgeScenario { f ->
+            val preview = f.request()
+            val p = CivPosition(0, 65, 5)
+            f.put(p, "minecraft:short_grass")
+            f.reason { f.request(preview["proof"] as String) } shouldBe "platform-edge-stale-preview"
+            f.block(p) shouldBe "minecraft:short_grass"
+            f.put(p, "minecraft:air")
+            f.changeSource()
+            f.reason { f.request(preview["proof"] as String) } shouldBe "platform-edge-stale-preview"
+            f.source = f.source.copy(capturedSha256 = "c".repeat(64))
+            f.reason { f.request() } shouldBe "platform-edge-source"
+            f.written shouldBe emptyList()
+        }
+    }
+
+    test("a protected or unsafe column refuses the whole band before terrain changes") {
+        for ((case, expected) in listOf(
+            "entity" to "platform-edge-occupied", "lands" to "lands-denied",
+            "liquid" to "platform-edge-liquid", "container" to "platform-edge-clearance",
+            "route" to "platform-edge-reserved", "building" to "platform-edge-reserved",
+            "wrong-source" to "platform-edge-source", "detached" to "platform-edge-incomplete-group"
+        )) edgeScenario { f ->
+            val point = CivPosition(0, 65, 5)
+            when (case) {
+                "entity" -> f.occupied = true
+                "lands" -> f.denyLands()
+                "liquid" -> f.put(point.copy(x = 3), "minecraft:water[level=0]")
+                "container" -> f.world.getBlockAt(point.x, point.y, point.z).type = Material.CHEST
+                "route" -> f.installAdjacentRoute()
+                "building" -> f.reserveAdjacentSite()
+                "wrong-source" -> f.source = f.source.copy(building = f.source.building.copy(rotation = 90))
+                "detached" -> for (y in 65..67) f.put(point.copy(y = y), "minecraft:dirt")
+            }
+            f.reason { f.request() } shouldBe expected
+            f.written shouldBe emptyList()
+            f.block(CivPosition(1, 66, 5)) shouldBe "minecraft:air"
+        }
+    }
+
+    test("drift while waiting for the durable write retires the untouched receipt") {
+        edgeScenario { f ->
+            val before = f.city
+            val preview = f.request()
+            f.journalWrite = CompletableFuture()
+            val result = f.begin(preview["proof"] as String)
+            f.paper.performTicks(25)
+            val tx = f.written.single()
+            result.isDone shouldBe false
+            val occupied = tx.worldChanges!!.first().position
+            f.put(occupied, "minecraft:oak_planks")
+            f.journalWrite!!.complete(tx)
+            f.reason { f.await(result) } shouldBe "platform-edge-world-changed"
+            f.block(occupied) shouldBe "minecraft:oak_planks"
+            f.city shouldBe before
+            f.journal.pendingCount shouldBe 0
+            f.journal.blockedCount shouldBe 0
+            f.retired shouldBe listOf(tx.id)
+            tx.worldChanges!!.drop(1).forEach { f.block(it.position) shouldBe it.before }
+        }
+    }
+
+    test("ownership changes invalidate the old preview and a restart with old authority applies nothing") {
+        edgeScenario { f ->
+            val tx = f.transaction()
+            val oldProof = f.request()["proof"] as String
+            f.replaceCity(f.city.copy(owner = UUID(78, 20)))
+            f.reason { f.request(oldProof) } shouldBe "platform-edge-stale-preview"
+            f.written shouldBe emptyList()
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.city.owner shouldBe UUID(78, 20)
+            f.journal.blockedCount shouldBe 1
+            tx.worldChanges!!.forEach { f.block(it.position) shouldBe it.before }
+        }
+    }
+
+    test("a receipt remains pending until exactly its native chunks acknowledge the terrain writes") {
+        edgeScenario { f ->
+            val before = f.city
+            val preview = f.request()
+            f.nativeFence = CompletableFuture()
+            val result = f.begin(preview["proof"] as String)
+            f.paper.performTicks(25)
+            val tx = f.written.single()
+            f.nativePersists shouldBe listOf(tx.id)
+            tx.worldChanges!!.forEach { f.block(it.position) shouldBe it.after }
+            f.journal.pendingCount shouldBe 1
+            f.city shouldBe before
+            f.retired shouldBe emptyList()
+            result.isDone shouldBe false
+            f.nativeFence.complete(Unit)
+            f.await(result)["state"] shouldBe "committed"
+            f.city shouldBe tx.after
+            f.journal.pendingCount shouldBe 0
+            f.retired shouldBe listOf(tx.id)
+        }
+    }
+
+    test("restart proof resumes exact mixed images before and after the city revision was published") {
+        for (published in listOf(false, true)) edgeScenario { f ->
+            val before = f.city
+            val expected = f.transaction()
+            val tx = Gson().fromJson(Gson().toJson(expected), CivInventoryTransaction::class.java).validated()
+            tx shouldBe expected
+            val cells = requireNotNull(tx.worldChanges)
+            cells.take(3).forEach { f.put(it.position, it.after) }
+            f.recovered = listOf(tx)
+            if (published) f.replaceCity(tx.after)
+            f.await(f.journal.bootstrap())
+            val recoveringChunks = f.journal.pendingNativeChunks().single()
+            recoveringChunks.containsAll(requireNotNull(tx.platformEdge).witnesses.map {
+                PaperChunkKey(f.world.uid, it.position.x shr 4, it.position.z shr 4)
+            }) shouldBe true
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.city shouldBe tx.after
+            f.city.copy(revision = before.revision) shouldBe before
+            cells.forEach { f.block(it.position) shouldBe it.after }
+            f.journal.pendingCount shouldBe 0
+            f.request()["state"] shouldBe "current"
+        }
+    }
+
+    test("runtime drift refuses a pending receipt before any native write") {
+        edgeScenario { f ->
+            val tx = f.transaction()
+            f.nativePlatformEdgeCompatible = false
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.journal.blockedCount shouldBe 1
+            tx.worldChanges!!.forEach { f.block(it.position) shouldBe it.before }
+            f.nativePersists shouldBe emptyList()
+        }
+    }
+
+    test("a changed witness after restart stops every remaining write") {
+        edgeScenario { f ->
+            val tx = f.transaction()
+            val cells = requireNotNull(tx.worldChanges)
+            f.put(cells.first().position, cells.first().after)
+            f.put(CivPosition(0, 68, 4), "minecraft:chest")
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.journal.blockedCount shouldBe 1
+            f.block(cells.first().position) shouldBe cells.first().after
+            cells.drop(1).forEach { f.block(it.position) shouldBe it.before }
+        }
+    }
+
+    test("the accepted native receipt round-trips through the disk store before a restart") {
+        edgeScenario { f ->
+            val root = Files.createTempDirectory("platform-edge-journal-")
+            try {
+                CivsStore(root, Executor(Runnable::run)).use { writer ->
+                    writer.save(f.city).join()
+                    f.replaceCity(writer.stage(f.city.copy(revision = f.city.revision + 1)).join())
+                    val tx = f.transaction()
+                    writer.saveInventoryTransaction(tx).join() shouldBe tx
+                    // Recover without the old process's graceful drain or periodic checkpoint.
+                    CivsStore(root, Executor(Runnable::run)).use { restarted ->
+                        restarted.loadInventoryTransactions().join() shouldBe listOf(tx)
+                        restarted.load().join().single() shouldBe f.city
+                    }
+                }
+            } finally {
+                Files.walk(root).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+            }
+        }
+    }
+
+    test("a later tree or a falling support cancels the entire cut") {
+        edgeScenario(cut = true) { f ->
+            val above = CivPosition(0, 74, 5)
+            f.put(above, "minecraft:air")
+            val tx = f.transaction()
+            tx.platformEdge!!.witnesses.single { it.position == above }.state shouldBe "minecraft:air"
+            f.put(above, "minecraft:oak_log[axis=y]")
+            f.reason { f.request() } shouldBe "platform-edge-side"
+            f.put(above, "minecraft:air")
+            f.put(CivPosition(0, 69, 5), "minecraft:gravel")
+            f.reason { f.request() } shouldBe "platform-edge-support"
+            f.written shouldBe emptyList()
+        }
+    }
+
+    test("an explicit shallow cut keeps a signed three-block rise and the original upper bank") {
+        edgeScenario(cut = true) { f ->
+            val preview = f.request(maxJoinStep = 3)
+            preview["join_step"] shouldBe 3
+            f.reason { f.request(preview["proof"] as String) } shouldBe "platform-edge-stale-preview"
+            f.request(preview["proof"] as String, maxJoinStep = 3)["state"] shouldBe "committed"
+            f.crossSection() shouldBe listOf(68, 69, 70, 73)
+            f.block(CivPosition(0, 73, 7)) shouldBe "minecraft:grass_block[snowy=false]"
+            f.written.single().worldChanges!!.all { it.position.z in 5..6 } shouldBe true
+            f.request(maxJoinStep = 3)["state"] shouldBe "current"
+        }
+    }
+
+    test("the accepted area stays outside authored blocks and clears a dry cut from the top down") {
+        edgeScenario(cut = true) { f ->
+            f.crossSection() shouldBe listOf(68, 73, 73, 73)
+            val preview = f.request()
+            val profiles = preview["profiles"] as List<*>
+            profiles.size shouldBe 5
+            f.request(preview["proof"] as String)["state"] shouldBe "committed"
+            f.crossSection() shouldBe listOf(68, 69, 70, 71)
+            val cells = f.written.single().worldChanges!!
+            cells.all { it.position.z > 4 } shouldBe true
+            val first = cells.filter { it.position.x == 0 && it.position.z == 5 }
+            first.map { it.position.y } shouldBe listOf(74, 73, 72, 71, 70, 69)
+            first.last().after shouldBe "minecraft:grass_block[snowy=false]"
+            f.block(CivPosition(0, 78, 5)) shouldBe "minecraft:oak_leaves[distance=7,persistent=true,waterlogged=false]"
+        }
+    }
+})
+
+private fun edgeScenario(cut: Boolean = false, action: (EdgeRepairFixture) -> Unit) =
+    failOnUnsupportedMockBukkitOperation { EdgeRepairFixture(cut).use(action) }
+
+private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
+    val paper = MockBukkitTestRuntime.open(CivsWorksiteServerFixture())
+    val world = CivsWorksiteWorldFixture("platform-edge-repair").also(paper.server::addWorld)
+    private val plugin = paper.createSimplePlugin("PlatformEdgeRepair")
+    private val tasks = LifecycleTaskScope(BukkitTaskScheduler(plugin))
+    private val hall = CivBuilding(UUID(78, 5), BuildingType.TOWN_HALL, 2, CivPosition(0, 68, 2), 180,
+        "fixture/family/level2", CivBox(CivPosition(-4, 66, 0), CivPosition(4, 76, 4)), CivPosition(0, 69, -1),
+        BuildingPhase.ACTIVE, control = CivPosition(2, 69, 1))
+    private val cities = linkedMapOf<UUID, Settlement>()
+    val city: Settlement get() = cities.values.single()
+    private val busy = hashSetOf<UUID>()
+    private val unhealthy = hashSetOf<UUID>()
+    private val store = mockk<CivsStore>().also { it.stubCheckpointAcknowledgements() }
+    var nativePlatformEdgeCompatible = true
+    private val storage = CivsStorage(plugin) { emptyArray() }
+    private val access = CivsWorld(plugin, tasks, nanoTime = { 0L }) { cities.values }
+    val journal: CivsInventoryJournal
+    private val repair: CivsPlatformEdgeMaintenance
+    private val window = CivPlatformEdgeWindow(CivPlatformEdgeFace.SOUTH, -2, 2)
+    private var sourceBytes = "captured hall 1".toByteArray()
+    var source: CivPlacementPlan
+    private val adjacent = mutableListOf<CivPlacementPlan>()
+    var journalWrite: CompletableFuture<CivInventoryTransaction>? = null
+    var nativeFence = CompletableFuture.completedFuture(Unit)
+    val nativePersists = mutableListOf<UUID>()
+    val written = mutableListOf<CivInventoryTransaction>()
+    val retired = mutableListOf<UUID>()
+    var recovered = emptyList<CivInventoryTransaction>()
+    var occupied = false
+
+    init {
+        try {
+            val worker = CivWorker(UUID(78, 6), "Builder", null)
+            replaceCity(CivsRules.validate(spatialCity(world.uid, emptyList(), worker).copy(center = hall.anchor,
+                buildings = listOf(hall), inventory = CivInventory(CivStorageMode.PHYSICAL), autonomy = CivAutonomy())))
+            for (x in -1..1) for (z in -1..1) world.loadChunk(x, z)
+            val cuts = if (cut) 69..73 else 67..68
+            val cells = (-2..2).flatMap { x -> cuts.map { y ->
+                val position = CivPosition(x, y, 4)
+                CivPlanBlock(position, if (cut) "minecraft:dirt" else "minecraft:air",
+                    if (cut) "minecraft:air" else "minecraft:dirt")
+            } }
+            source = CivPlacementPlan(hall.id, city.id, city.worldId,
+                hall.copy(level = 1, schematicId = "fixture/family/level1", phase = BuildingPhase.CONSTRUCTING,
+                    control = CivPosition(-2, 69, 2)),
+                listOf(CivPlanBlock(CivPosition(0, 66, 4), "minecraft:air", "minecraft:cobblestone")),
+                CivsGateRefit.sha256(sourceBytes), CivTerraformPlan(hall.bounds, cells, emptyList(),
+                    68, cells.size.takeIf { cut } ?: 0, cells.size.takeUnless { cut } ?: 0))
+            for (x in -3..3) {
+                for (y in 66..67) put(CivPosition(x, y, 4), "minecraft:cobblestone")
+                put(CivPosition(x, 68, 4), "minecraft:grass_block[snowy=false]")
+                for (z in 5..12) {
+                    val top = if (cut) 73 else if (z <= 6) 64 else 65
+                    for (y in 64..top) put(CivPosition(x, y, z),
+                        if (y == top) "minecraft:grass_block[snowy=false]" else "minecraft:dirt")
+                }
+                if (cut) {
+                    put(CivPosition(x, 74, 5), "minecraft:short_grass")
+                    put(CivPosition(x, 78, 5), "minecraft:oak_leaves[distance=7,persistent=true,waterlogged=false]")
+                }
+            }
+            storage.replaceCities(listOf(city))
+            every { store.planGeneration(any()) } returns 1L
+            every { store.loadSchematic(hall.id) } answers { CompletableFuture.completedFuture(sourceBytes) }
+            every { store.loadPlan(any()) } answers {
+                CompletableFuture.completedFuture((listOf(source) + adjacent).firstOrNull { it.id == firstArg() })
+            }
+            every { store.saveInventoryTransaction(any()) } answers {
+                written += firstArg<CivInventoryTransaction>()
+                journalWrite ?: CompletableFuture.completedFuture(firstArg())
+            }
+            every { store.save(any()) } answers { CompletableFuture.completedFuture(firstArg()) }
+            every { store.deleteInventoryTransaction(any()) } answers {
+                retired += firstArg<UUID>(); CompletableFuture.completedFuture(true)
+            }
+            every { store.loadInventoryTransactions() } answers { CompletableFuture.completedFuture(recovered) }
+            every { store.loadConsumedItems() } returns CompletableFuture.completedFuture(CivConsumedItemIndex.EMPTY)
+            journal = CivsInventoryJournal(plugin, tasks, store, storage, { cities }, busy, unhealthy, { false },
+                { saved -> replaceCity(saved); CompletableFuture.completedFuture(Unit) },
+                { _, _ -> error("Platform edge cannot create another city mutation") }, {}, {}, { _, _, _ -> null }, {},
+                { _, _ -> city }, {}, { 0L }, verifyPlatformEdgeSource = { tx -> repair.verifySource(tx) })
+            val authority = mockk<CivsService>(relaxed = true)
+            every { authority.ready() } returns true
+            every { authority.tracked<Map<String, Any?>>() } answers { CompletableFuture() }
+            every { authority.reserveCity(any()) } answers { busy += firstArg<UUID>(); Unit }
+            every { authority.releaseCity(any()) } answers { busy -= firstArg<UUID>(); Unit }
+            val records = CivsCityRecords({ cities }, busy, unhealthy, { false }, { false }, { null }, { 0 }, { 0 })
+            repair = CivsPlatformEdgeMaintenance(authority, records, tasks, Executor(Runnable::run), store,
+                access, storage, journal, { false }, { _, _ -> occupied })
+            storage.validatePlatformEdgeNative = repair::validateNative
+            storage.platformEdgePersistenceSupported = { nativePlatformEdgeCompatible }
+            storage.persistPlatformEdgeNative = { tx -> nativePersists += tx.id; nativeFence }
+        } catch (failure: Throwable) {
+            close()
+            throw failure
+        }
+    }
+
+    fun replaceCity(value: Settlement) { cities[value.id] = value; storage.updateCity(value) }
+
+    fun denyLands() = paper.server.pluginManager.disablePlugin(paper.createSimplePlugin("Lands"))
+
+    private fun adjacentHouse() = CivBuilding(UUID(78, 7), BuildingType.HOUSE, 1, CivPosition(8, 64, 7), 90,
+        "fixture/house", CivBox(CivPosition(8, 64, 6), CivPosition(10, 70, 8)), CivPosition(7, 65, 7), BuildingPhase.ACTIVE)
+
+    fun installAdjacentRoute() {
+        val house = adjacentHouse()
+        val route = (0..7).map { x -> CivPosition(x, 65, 7) }
+        adjacent += CivPlacementPlan(house.id, city.id, city.worldId, house.copy(phase = BuildingPhase.CONSTRUCTING),
+            listOf(CivPlanBlock(house.anchor, "minecraft:air", "minecraft:oak_planks")), "b".repeat(64),
+            CivTerraformPlan(CivBox(route.first(), route.last()), emptyList(), route, 64, 0, 0))
+        replaceCity(city.copy(buildings = city.buildings + house))
+    }
+
+    fun installApron() {
+        val house = adjacentHouse()
+        val route = (12 downTo 7).map { CivPosition(7, 65, it) }
+        val cap = buildList {
+            for (x in 4..5) for (z in 6..8)
+                add(CivPlanBlock(CivPosition(x, 64, z), "minecraft:air", CivsEntrancePath.GRASS))
+        }
+        adjacent += CivPlacementPlan(house.id, city.id, city.worldId, house.copy(phase = BuildingPhase.CONSTRUCTING),
+            listOf(CivPlanBlock(house.anchor, "minecraft:air", "minecraft:oak_planks")), CivsGateRefit.sha256(sourceBytes),
+            CivTerraformPlan(CivBox(CivPosition(3, 62, 5), CivPosition(10, 70, 12)), cap, route, 64, 0, cap.size))
+        every { store.loadSchematic(house.id) } answers { CompletableFuture.completedFuture(sourceBytes) }
+        replaceCity(city.copy(buildings = city.buildings + house))
+        for (x in 3..6) for (z in 5..9) for (y in 62..67) {
+            val state = when {
+                y == 64 && x >= 4 && z in 6..8 -> "minecraft:dirt_path"
+                y < 64 && x >= 4 && z in 6..8 -> "minecraft:dirt"
+                y == 62 -> CivsEntrancePath.GRASS
+                else -> "minecraft:air"
+            }
+            put(CivPosition(x, y, z), state)
+        }
+    }
+
+    fun apron(proof: String? = null) = await(repair.request(city.id, adjacentHouse().id,
+        CivPlatformEdgeWindow(CivPlatformEdgeFace.APRON, -1, 1), proof))
+
+    fun reserveAdjacentSite() {
+        val house = adjacentHouse().copy(bounds = CivBox(CivPosition(0, 65, 5), CivPosition(1, 70, 7)),
+            anchor = CivPosition(0, 66, 5), entrance = CivPosition(0, 66, 8))
+        adjacent += CivPlacementPlan(house.id, city.id, city.worldId, house, emptyList())
+        replaceCity(city.copy(buildings = city.buildings + house))
+    }
+
+    fun transaction(): CivInventoryTransaction {
+        val proof = CivsPlatformEdge.source(city, hall, window, listOf(source))
+        val receipt = requireNotNull(CivsPlatformEdge.plan(city, hall, window, proof,
+            await(access.capturePlatformEdge(city, hall, window))))
+        return CivInventoryTransaction(UUID.randomUUID(), city.id, city.revision, city.copy(revision = city.revision + 1),
+            emptyList(), worldChanges = receipt.cells, platformEdge = receipt).validated()
+    }
+
+    fun changeSource() {
+        sourceBytes = "changed capture".toByteArray()
+        source = source.copy(capturedSha256 = CivsGateRefit.sha256(sourceBytes))
+    }
+    fun begin(proof: String?, maxJoinStep: Int = 1): CompletableFuture<Map<String, Any?>> =
+        repair.request(city.id, hall.id, window.copy(maxJoinStep = maxJoinStep), proof)
+    fun request(proof: String? = null, maxJoinStep: Int = 1): Map<String, Any?> = await(begin(proof, maxJoinStep))
+    fun <T> await(future: CompletableFuture<T>): T {
+        repeat(150) { if (!future.isDone) paper.performTicks(1) }
+        check(future.isDone)
+        return future.join()
+    }
+    fun reason(action: () -> Unit): String? =
+        CivsDiagnostics.rejection(shouldThrow<CompletionException>(block = action))?.reason
+    fun block(p: CivPosition) = world.getBlockAt(p.x, p.y, p.z).blockData.asString
+    fun put(p: CivPosition, data: String) =
+        world.getBlockAt(p.x, p.y, p.z).setBlockData(Bukkit.createBlockData(data), false)
+    fun crossSection() = (4..7).map { z ->
+        (76 downTo 61).first { y -> world.getBlockAt(0, y, z).type in CivsTerrainPolicy.TERRAFORM_GROUND }
+    }
+    override fun close() { access.close(); storage.close(); tasks.close(); paper.close() }
+}

@@ -795,20 +795,210 @@ class CivsAutonomousTerraformTest : FunSpec({
         val route = CivsAutonomousTerraform.draft(city, CivTerraformOption(building, 0), surface).route
         CivsSettlementLayout.turnFloors(route).isNotEmpty() shouldBe true
         (route.maxOf { it.y } > route.minOf { it.y }) shouldBe true
+        checkStreetWalk(city, route)
+    }
+
+    for (delta in listOf(-2, -1, 0, 1, 2)) test("a sustained meadow at offset $delta keeps the full new street at native grade") {
+        val city = terraceCity()
+        val building = terraceBuilder(city)
+        val surface = terraceSurface { _, z -> if (z in 5..14) 64 + delta else 64 }
+        val stats = mutableListOf<CivRouteSearchStats>()
+        val draft = CivsAutonomousTerraform.draft(city, CivTerraformOption(building, 0), surface, inspectRoute = stats::add)
+        val cells = terraceCapture(draft, surface)
+        val plan = CivsAutonomousTerraform.materialize(draft, cells)
+        val profile = CivsAutonomousTerraform.roadProfile(plan.route)
+        val middle = (6..13).flatMap { z -> (-1..1).map { x -> CivPosition(x, 64 + delta, z) } }
+        stats.size shouldBe 1
+        plan.route.map { it.x }.distinct() shouldBe listOf(0)
+        plan.route.map { it.z } shouldBe (0..18).toList()
+        plan.route.first() shouldBe city.buildings.single().entrance
+        plan.route.last() shouldBe building.entrance
+        middle.all { profile[civsTerrainKey(it.x, it.z)] == it } shouldBe true
+        middle.all { p -> plan.blocks.any { it.position == p && it.before.startsWith("minecraft:grass_block") &&
+            it.after == "minecraft:coarse_dirt" } } shouldBe true
+        plan.route.zipWithNext().count { (a, b) -> a.y != b.y } shouldBe 2 * abs(delta)
+        checkTerrace(plan, draft, cells)
+    }
+
+    test("an accepted route, paid crossing and gate do not follow a lower meadow") {
+        val city = terraceCity()
+        val building = terraceBuilder(city)
+        val surface = terraceSurface { _, z -> if (z in 5..14) 63 else 64 }
+        val accepted = (0..18).map { z -> CivPosition(0, 65, z) }
+        val option = CivTerraformOption(building, 0)
+        CivsAutonomousTerraform.draft(city, option, surface, reservedRoute = accepted).route shouldBe accepted
+        val gate = CivRouteStreet(CivPosition(0, 64, 10), false)
+        val connected = CivsAutonomousTerraform.connection(city, building, surface, CivAutonomousAccess(), emptyList(),
+            streets = listOf(gate))
+        connected.single { it.z == 10 }.y shouldBe 65
+        val crossing = (-4..4).map { x -> CivPosition(x, 65, 10) }
+        val paid = CivAutonomousAccess(mapOf(city.buildings.single().id to crossing))
+        val raised = surface.copy(columns = surface.columns + crossing.associate { p ->
+            civsTerrainKey(p.x, p.z) to CivTerrainSurfaceColumn(p.y - 1, false, dirtPath = true) })
+        val kept = CivsAutonomousTerraform.draft(city, option, raised, paid)
+        kept.route.single { it.z == 10 }.y shouldBe 65
+        kept.columns.filter { it.z == 10 }.all { it.preserve } shouldBe true
+        val plan = CivsAutonomousTerraform.materialize(kept, terraceCapture(kept, raised))
+        plan.blocks.none { it.position.z == 10 } shouldBe true
+    }
+
+    test("a low bend keeps its three-wide level landing and both walking directions") {
+        val city = terraceCity()
+        val building = terraceBuilder(city).copy(rotation = 90, anchor = CivPosition(16, 64, 14),
+            bounds = CivBox(CivPosition(17, 60, 8), CivPosition(29, 76, 20)),
+            entrance = CivPosition(16, 65, 14), control = null)
+        val field = terraceSurface { x, z -> if (z >= 5 && x <= 12) 63 else 64 }
+        val surface = field.copy(columns = field.columns.mapValues { (key, c) ->
+            val x = (key shr 32).toInt(); val z = key.toInt()
+            c.copy(natural = x in -1..1 && z in 0..15 || z in 13..15 && x in -1..16 || x > 16)
+        })
+        val draft = CivsAutonomousTerraform.draft(city, CivTerraformOption(building, 0), surface)
+        val route = draft.route
         val profile = CivsAutonomousTerraform.roadProfile(route)
-        val heights = profile.mapValues { it.value.y }
         val turns = CivsSettlementLayout.turnFloors(route)
-        val states = profile.values.associateWith { p -> CivsSettlementLayout.pathPavement(p, heights, city.style,
-            atTurn = p in turns, downhill = CivsSettlementLayout.routeDownhill(p, route)) }
-        MockBukkitTestRuntime.open().use { paper ->
-            val world = CivsWorksiteWorldFixture("planned-road-turn", collisionForData = { data ->
-                if (CivsRoadMaintenance.surface(data.asString)) roadUpkeepBoxes(data).map { it.at(CivPosition(0, 0, 0)) } else null
-            }).also(paper.server::addWorld)
-            profile.values.forEach { p -> world.loadChunk(p.x shr 4, p.z shr 4) }
-            states.forEach { (p, data) -> world.getBlockAt(p.x, p.y, p.z).setBlockData(Bukkit.createBlockData(data), false) }
-            (roadHalfStepWalk(world, route) != null) shouldBe true
-            (roadHalfStepWalk(world, route.reversed()) != null) shouldBe true
+        turns shouldBe setOf(CivPosition(0, 63, 14))
+        for (x in -1..1) for (z in 13..15) profile[civsTerrainKey(x, z)]?.y shouldBe 63
+        checkStreetWalk(city, route)
+    }
+
+    test("adjoining high and low meadows retain a continuous tread and never form a single-column crest") {
+        val city = terraceCity()
+        val building = terraceBuilder(city).copy(anchor = CivPosition(0, 64, 34),
+            bounds = CivBox(CivPosition(-6, 60, 35), CivPosition(6, 76, 47)),
+            entrance = CivPosition(0, 65, 34), control = null)
+        for (first in listOf(-1, 1)) for (gap in 0..1) {
+            val surface = terraceSurface { _, z -> when (z) {
+                in 5..14 -> 64 + first
+                in 15 + gap..24 + gap -> if (gap == 0) 64 - first else 64 + first
+                else -> 64
+            } }
+            val route = CivsAutonomousTerraform.draft(city, CivTerraformOption(building, 0), surface).route
+            route.zipWithNext().all { (a, b) -> abs(a.y - b.y) <= 1 } shouldBe true
+            route.windowed(3).none { (a, b, c) -> a.y < b.y && c.y < b.y } shouldBe true
         }
+    }
+
+    test("a narrow ditch or an unavailable verge does not supply a new road level") {
+        val city = terraceCity()
+        val building = terraceBuilder(city)
+        val option = CivTerraformOption(building, 0)
+        val ditch = terraceSurface { x, z -> if (z in 5..14 && x == 0) 63 else 64 }
+        CivsAutonomousTerraform.draft(city, option, ditch).route.all { it.y == 65 } shouldBe true
+        val dry = terraceSurface { _, z -> if (z in 5..14) 63 else 64 }
+        val key = civsTerrainKey(1, 10)
+        for (edge in listOf(CivTerrainSurfaceColumn(63, false, waterTopY = 63),
+            CivTerrainSurfaceColumn(63, false), CivTerrainSurfaceColumn(63, false, loaded = false))) {
+            val surface = dry.copy(columns = dry.columns + (key to edge))
+            val draft = CivsAutonomousTerraform.draft(city, option, surface)
+            draft.columns.none { it.x == 1 && it.z == 10 } shouldBe true
+            draft.route.single { it.z == 10 }.y shouldBe 65
+        }
+    }
+
+    for (delta in listOf(-2, -1, 1, 2)) test("upkeep keeps a signed meadow at $delta but still repairs an artificial terrace") {
+        val city = terraceCity(BuildingPhase.ACTIVE)
+        val site = terraceBuilder(city).copy(type = BuildingType.HOUSE)
+        val active = city.copy(buildings = city.buildings + site.copy(phase = BuildingPhase.ACTIVE))
+        val meadow = terraceSurface { _, z -> if (z in 6..14) 64 + delta else 64 }
+        val signed = signedTerrace(city, site, meadow)
+        val route = signed.terrain!!.route
+        route.single { it.z == 10 }.y shouldBe 65 + delta
+        fun grades(plan: CivPlacementPlan) = CivsRoadMaintenance.prepare(active, listOf(plan)).targets
+            .mapNotNull { it.routeOverride }
+        grades(signed) shouldBe emptyList()
+        // The identical accepted walk across a level field has air/dirt before-images,
+        // not an intact grass surface. Existing paid grading can still repair that cut/fill.
+        val flat = terraceSurface { _, _ -> 64 }
+        val repaired = grades(signedTerrace(city, site, flat, route)).first()
+        repaired.originalRoute shouldBe route
+        (CivsRoadTerraces.gradeCost(repaired.route) < CivsRoadTerraces.gradeCost(route)) shouldBe true
+        repaired.validated(active, active.building(site.id)!!)
+        grades(signed.copy(capturedSha256 = null)).isNotEmpty() shouldBe true
+    }
+
+    test("a mixed repair needs a signed majority separately on each side of the slope") {
+        val city = terraceCity(BuildingPhase.ACTIVE)
+        val site = terraceBuilder(city).copy(type = BuildingType.HOUSE, anchor = CivPosition(0, 64, 34),
+            bounds = CivBox(CivPosition(-6, 60, 35), CivPosition(6, 76, 47)),
+            entrance = CivPosition(0, 65, 34), control = null)
+        val active = city.copy(buildings = city.buildings + site.copy(phase = BuildingPhase.ACTIVE))
+        val route = (0..34).map { z -> CivPosition(0, when (z) {
+            in 6..15 -> 66
+            in 17..26 -> 64
+            else -> 65
+        }, z) }
+        fun repairs(rise: Int, dip: Int, edge: Boolean = true): List<CivRoadRouteOverride> {
+            val field = terraceSurface { x, z -> when {
+                x > 0 || !edge && x < 0 -> 64
+                z in 6 until 6 + rise -> 65
+                z in 17 until 17 + dip -> 63
+                else -> 64
+            } }
+            val plan = signedTerrace(city, site, field, route)
+            return CivsRoadMaintenance.prepare(active, listOf(plan)).targets.mapNotNull { it.routeOverride }
+        }
+        val mixed = repairs(5, 5).first()
+        mixed.route[10].y shouldBe 65
+        mixed.route[21].y shouldBe 65
+        repairs(6, 0) shouldBe emptyList()
+        repairs(0, 6) shouldBe emptyList()
+        repairs(10, 10, edge = false).isNotEmpty() shouldBe true
+    }
+
+    test("a neighbouring claimant cannot flatten the first street owner's natural grass ribbon") {
+        val city = terraceCity(BuildingPhase.ACTIVE)
+        val site = terraceBuilder(city).copy(type = BuildingType.HOUSE)
+        val neighbour = site.copy(id = UUID.randomUUID(), rotation = 90, anchor = CivPosition(14, 64, 16),
+            bounds = CivBox(CivPosition(15, 60, 10), CivPosition(27, 76, 22)), entrance = CivPosition(14, 65, 16), control = null)
+        val active = city.copy(buildings = city.buildings + listOf(neighbour, site).map { it.copy(phase = BuildingPhase.ACTIVE) })
+        val meadow = terraceSurface { _, z -> if (z in 6..12) 63 else 64 }
+        val flat = terraceSurface { _, _ -> 64 }
+        val main = CivsAutonomousTerraform.draft(city, CivTerraformOption(site, 0), meadow).route
+        val branch = main.take(17) + (1..14).map { x -> CivPosition(x, 65, 16) }
+        val secondary = signedTerrace(city, neighbour, flat, branch)
+        fun repairs(field: CivTerrainSurface) = CivsRoadMaintenance.prepare(active,
+            listOf(signedTerrace(city, site, field, main), secondary)).targets.filter { it.routeOverride != null }
+        repairs(flat).any { it.source == active.building(neighbour.id) && it.linkedRouteOverrides != null } shouldBe true
+        repairs(meadow) shouldBe emptyList()
+    }
+
+    test("a signed rise does not hide a separate turn repair on the same road") {
+        val city = terraceCity(BuildingPhase.ACTIVE)
+        val site = terraceBuilder(city).copy(type = BuildingType.HOUSE, rotation = 90,
+            anchor = CivPosition(16, 65, 20), bounds = CivBox(CivPosition(17, 61, 14), CivPosition(29, 77, 26)),
+            entrance = CivPosition(16, 66, 20), control = null)
+        val active = city.copy(buildings = city.buildings + site.copy(phase = BuildingPhase.ACTIVE))
+        val field = terraceSurface { _, z -> if (z in 6..12 || z >= 20) 65 else 64 }
+        val route = (0..20).map { z -> CivPosition(0, field.at(0, z)!!.groundY + 1, z) } +
+            (1..16).map { x -> CivPosition(x, 66, 20) }
+        val plan = signedTerrace(city, site, field, route)
+        val repairs = CivsRoadMaintenance.prepare(active, listOf(plan)).targets.mapNotNull { it.routeOverride }
+        repairs.single().changed() shouldBe listOf(20)
+    }
+
+    test("six low grass rows between higher approaches carry a flush street while a short bump stays smooth") {
+        val city = terraceCity()
+        val building = terraceBuilder(city)
+        for (length in 5..7) {
+            val low = 5 until 5 + length
+            val meadow = terraceSurface { _, z -> if (z in low) 63 else 64 }
+            val draft = CivsAutonomousTerraform.draft(city, CivTerraformOption(building, 0), meadow)
+            val floors = draft.columns.filter { it.x in -1..1 && it.z in low }
+            floors.size shouldBe length * 3
+            floors.all { it.groundY == if (length == 5) 64 else 63 } shouldBe true
+        }
+    }
+
+    test("a nearby paid centreline protects its overlapping shoulder even before paving") {
+        val city = terraceCity()
+        val building = terraceBuilder(city)
+        val field = terraceSurface { x, z -> if (x <= 0 && z in 5..14) 63 else 64 }
+        val paid = (4..15).map { z -> CivPosition(2, 65, z) }
+        val street = CivAutonomousAccess(mapOf(city.buildings.single().id to paid))
+        val draft = CivsAutonomousTerraform.draft(city, CivTerraformOption(building, 0), field, street)
+        val shoulder = draft.columns.filter { it.x == 1 && it.z in 5..14 }
+        shoulder.size shouldBe 10
+        shoulder.all { it.groundY == 64 } shouldBe true
     }
 
     for ((name, delta) in listOf("short-hump" to 2, "short-hollow" to -2))
@@ -1341,9 +1531,33 @@ private fun compositeFarm(city: Settlement, rotation: Int = 180): CivBuilding {
     return building.copy(bounds = CivsAutonomousGeometry.futureBounds(city, building))
 }
 
-private fun terraceCity(): Settlement {
+private fun checkStreetWalk(city: Settlement, route: List<CivPosition>) {
+    val profile = CivsAutonomousTerraform.roadProfile(route)
+    val heights = profile.mapValues { it.value.y }
+    val turns = CivsSettlementLayout.turnFloors(route)
+    val states = profile.values.associateWith { p -> CivsSettlementLayout.pathPavement(p, heights, city.style,
+        atTurn = p in turns, downhill = CivsSettlementLayout.routeDownhill(p, route)) }
+    MockBukkitTestRuntime.open().use { paper ->
+        val world = CivsWorksiteWorldFixture("planned-road-turn", collisionForData = { data ->
+            if (CivsRoadMaintenance.surface(data.asString)) roadUpkeepBoxes(data).map { it.at(CivPosition(0, 0, 0)) } else null
+        }).also(paper.server::addWorld)
+        profile.values.forEach { p -> world.loadChunk(p.x shr 4, p.z shr 4) }
+        states.forEach { (p, data) -> world.getBlockAt(p.x, p.y, p.z).setBlockData(Bukkit.createBlockData(data), false) }
+        (roadHalfStepWalk(world, route) != null) shouldBe true
+        (roadHalfStepWalk(world, route.reversed()) != null) shouldBe true
+    }
+}
+
+private fun signedTerrace(city: Settlement, building: CivBuilding, field: CivTerrainSurface,
+    route: List<CivPosition>? = null): CivPlacementPlan {
+    val draft = CivsAutonomousTerraform.draft(city, CivTerraformOption(building, 0), field, reservedRoute = route)
+    return CivPlacementPlan(building.id, city.id, city.worldId, building, emptyList(), capturedSha256 = "a".repeat(64),
+        terrain = CivsAutonomousTerraform.materialize(draft, terraceCapture(draft, field)))
+}
+
+private fun terraceCity(hallPhase: BuildingPhase = BuildingPhase.SITE): Settlement {
     val hall = CivBuilding(UUID.randomUUID(), BuildingType.TOWN_HALL, 1, CivPosition(0, 64, 0), 0, "fixture",
-        CivBox(CivPosition(-4, 64, -8), CivPosition(4, 70, -1)), CivPosition(0, 65, 0), BuildingPhase.SITE,
+        CivBox(CivPosition(-4, 64, -8), CivPosition(4, 70, -1)), CivPosition(0, 65, 0), hallPhase,
         CivPosition(0, 65, -2))
     return Settlement(UUID.randomUUID(), UUID.randomUUID(), "Terrace", UUID.randomUUID(), CivPosition(0, 64, 0),
         48, "fixture", Stock(), listOf(hall), emptyList(), autonomy = CivAutonomy())

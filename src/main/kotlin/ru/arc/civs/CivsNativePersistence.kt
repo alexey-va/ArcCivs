@@ -51,7 +51,8 @@ internal class CivsNativePersistence(
     private data class GroundProof(val id: UUID, val item: ItemProof)
     private data class SlotProof(val position: CivPosition, val type: String, val slot: Int, val item: ItemProof)
     private data class Target(val x: Int, val z: Int, val entities: Boolean,
-        val ground: List<GroundProof>, val slots: List<SlotProof>, val absentContainers: List<CivPosition> = emptyList())
+        val ground: List<GroundProof>, val slots: List<SlotProof>, val absentContainers: List<CivPosition> = emptyList(),
+        val blocks: List<CivPlanBlock> = emptyList())
     private class Pending(val result: CompletableFuture<Unit>, val leases: MutableList<PaperChunkTicketLease>,
         val tasks: LifecycleTaskScope)
     private val binding by lazy { Binding() }
@@ -89,6 +90,20 @@ internal class CivsNativePersistence(
             })
         }
         return persistTargets(transaction.cityId, transaction.id, world, targets, if (before) "before-journal" else "after-native")
+    }
+
+    fun supportsPlatformEdge(): Boolean = civsSupportsNativeItemPersistence(plugin.server.version) &&
+        runCatching { binding.platformEdgeReady() }.getOrDefault(false)
+
+    /** Retire an explicit terrain receipt only after the actual written states survive a cold region read. */
+    fun persistPlatformEdge(tx: CivInventoryTransaction): CompletableFuture<Unit> {
+        check(Bukkit.isPrimaryThread())
+        check(!closed)
+        val world = plugin.server.getWorld(tx.after.worldId) ?: throw CivsNativePersistenceRetry("Terrain world is unloaded")
+        requireNotNull(tx.platformEdge)
+        val targets = requireNotNull(tx.worldChanges).groupBy { (it.position.x shr 4) to (it.position.z shr 4) }
+            .map { (chunk, cells) -> Target(chunk.first, chunk.second, false, emptyList(), emptyList(), blocks = cells) }
+        return persistTargets(tx.cityId, tx.id, world, targets, "platform-edge")
     }
 
     /** The saved retirement intent remains until this fresh chunk record proves the old tile is absent. */
@@ -145,7 +160,8 @@ internal class CivsNativePersistence(
             operation.leases.asReversed().forEach { lease -> runCatching { lease.close() }.onFailure {
                 if (problem == null) problem = it else problem!!.addSuppressed(it)
             } }
-            CivsDiagnostics.event("resident_item_persist", "city" to cityId, "receipt" to receiptId,
+            CivsDiagnostics.event(if (phase == "platform-edge") "platform_edge_persist" else "resident_item_persist",
+                "city" to cityId, "receipt" to receiptId,
                 "phase" to phase, "chunks" to chunks.size,
                 "elapsed_ms" to (System.nanoTime() - started) / 1_000_000,
                 "result" to if (problem == null) "acknowledged" else "unknown")
@@ -214,6 +230,22 @@ internal class CivsNativePersistence(
 
     override fun close() { closed = true; cancelPending() }
 
+    /** Match the selected state through the same codec as SerializableChunkData on both native builds. */
+    private class BlockPalette {
+        private val blockState = Class.forName("net.minecraft.world.level.block.state.BlockState")
+        private val codec = blockState.getField("CODEC").get(null)
+        private val ops = Class.forName("net.minecraft.nbt.NbtOps").getField("INSTANCE").get(null)
+        private val parse = Class.forName("com.mojang.serialization.Decoder").getMethod("parse",
+            Class.forName("com.mojang.serialization.DynamicOps"), Any::class.java)
+        private val decode = Class.forName("com.mojang.serialization.DataResult").getMethod("getOrThrow")
+        private val craft = Class.forName("org.bukkit.craftbukkit.block.data.CraftBlockData")
+        private val create = craft.getDeclaredConstructor(blockState).apply { isAccessible = true }
+        private val asString = craft.getMethod("getAsString")
+
+        fun ready() = asString.returnType == String::class.java
+        fun state(tag: Any): String = asString.invoke(create.newInstance(decode.invoke(parse.invoke(codec, ops, tag)))) as String
+    }
+
     private class Binding {
         private fun type(name: String) = Class.forName(name)
         private val levelType = type("net.minecraft.server.level.ServerLevel")
@@ -260,6 +292,12 @@ internal class CivsNativePersistence(
         private val getInt = compound.getMethod("getInt", String::class.java)
         private val getByte = compound.getMethod("getByte", String::class.java)
         private val getInts = compound.getMethod("getIntArray", String::class.java)
+        private val getLongs by lazy { compound.getMethod("getLongArray", String::class.java) }
+        private val blockStorage by lazy { type("net.minecraft.util.SimpleBitStorage") }
+        private val packedBlocks by lazy { blockStorage.getConstructor(
+            Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, LongArray::class.java) }
+        private val getPackedBlock by lazy { blockStorage.getMethod("get", Int::class.javaPrimitiveType) }
+        private val blockPalette by lazy { BlockPalette() }
         private val copy = compound.getMethod("copy")
         private val remove = compound.getMethod("remove", String::class.java)
         private val accounter = type("net.minecraft.nbt.NbtAccounter")
@@ -267,6 +305,10 @@ internal class CivsNativePersistence(
         private val nbt = type("net.minecraft.nbt.NbtIo")
         private val read = nbt.getMethod("read", DataInput::class.java, accounter)
         private val compressed = nbt.getMethod("readCompressed", java.io.InputStream::class.java, accounter)
+
+        fun platformEdgeReady(): Boolean = getLongs.returnType == Optional::class.java &&
+            packedBlocks.declaringClass == getPackedBlock.declaringClass && getPackedBlock.returnType == Int::class.javaPrimitiveType &&
+            blockPalette.ready()
 
         fun level(world: World): Any = craftWorld.invoke(world)
         fun controller(level: Any, entities: Boolean): Any = getController.invoke(null, level, if (entities) entityType else chunkType)
@@ -296,17 +338,24 @@ internal class CivsNativePersistence(
                     else -> error("External or oversized native record cannot be acknowledged")
                 }
             }
-            if (target.entities) verifyGround(data, target) else verifySlots(data, target)
+            when {
+                target.entities -> verifyGround(data, target)
+                target.blocks.isNotEmpty() -> verifyBlocks(data, target)
+                else -> verifySlots(data, target)
+            }
         }
 
         private fun value(method: java.lang.reflect.Method, tag: Any, key: String): Any? =
             (method.invoke(tag, key) as Optional<*>).orElse(null)
-        private fun list(tag: Any, key: String): List<Any> {
+        private fun tags(tag: Any, key: String): List<Any> {
             val found = value(getList, tag, key) ?: run {
                 check(contains.invoke(tag, key) != true) { "Malformed native NBT list" }
                 return emptyList()
             }
-            return (found as Iterable<*>).map { requireNotNull(it).also { item -> check(compound.isInstance(item)) } }
+            return (found as Iterable<*>).map { requireNotNull(it) }
+        }
+        private fun list(tag: Any, key: String): List<Any> = tags(tag, key).also { entries ->
+            check(entries.all(compound::isInstance)) { "Malformed native NBT compound list" }
         }
         private fun expected(item: ItemProof): Any? = item.bytes?.let { bytes ->
             compressed.invoke(null, ByteArrayInputStream(bytes), quota.invoke(null, 1L * 1024 * 1024)).also { remove.invoke(it, "DataVersion") }
@@ -341,6 +390,38 @@ internal class CivsNativePersistence(
                     val entity = matches.single()
                     check(value(getString, entity, "id") == "minecraft:item" && value(getCompound, entity, "Item") == item) {
                         "Source Item on disk differs from the receipt"
+                    }
+                }
+            }
+        }
+
+        private fun verifyBlocks(data: Any?, target: Target) {
+            check(data != null && value(getInt, data, "xPos") == target.x && value(getInt, data, "zPos") == target.z) {
+                "Terrain chunk missing or at different coordinates"
+            }
+            val sections = list(data, "sections").groupBy { value(getByte, it, "Y") }
+            for ((y, proofs) in target.blocks.groupBy { it.position.y shr 4 }) {
+                val section = sections[y.toByte()].orEmpty()
+                check(section.size <= 1) { "Duplicate terrain section" }
+                val storage = section.singleOrNull()?.let { value(getCompound, it, "block_states") }
+                if (storage == null) {
+                    check(proofs.all { it.after == "minecraft:air" }) { "Terrain section is missing" }
+                    continue
+                }
+                val palette = tags(storage, "palette")
+                check(palette.size in 1..4096) { "Malformed terrain palette" }
+                val packed = if (palette.size == 1) null else {
+                    val bits = maxOf(4, Int.SIZE_BITS - Integer.numberOfLeadingZeros(palette.size - 1))
+                    val values = value(getLongs, storage, "data") as? LongArray ?: error("Missing packed terrain data")
+                    packedBlocks.newInstance(bits, 4096, values)
+                }
+                val decoded = hashMapOf<Int, String>()
+                for (proof in proofs) {
+                    val p = proof.position
+                    val offset = ((p.y and 15) * 16 + (p.z and 15)) * 16 + (p.x and 15)
+                    val index = if (packed == null) 0 else getPackedBlock.invoke(packed, offset) as Int
+                    check(decoded.getOrPut(index) { blockPalette.state(palette[index]) } == proof.after) {
+                        "Native terrain block on disk differs from the receipt at $p"
                     }
                 }
             }

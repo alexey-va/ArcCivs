@@ -1,0 +1,386 @@
+package ru.arc.civs
+
+import com.google.gson.Gson
+import java.util.UUID
+import kotlin.math.abs
+
+enum class CivPlatformEdgeFace { NORTH, EAST, SOUTH, WEST, APRON }
+
+data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, val last: Int, val maxJoinStep: Int = 1) {
+    internal val apron: Boolean get() = face == CivPlatformEdgeFace.APRON
+
+    internal fun check(building: CivBuilding) {
+        if (apron) {
+            edgeRequire(first == -1 && last == 1 && maxJoinStep == 1 && building.entrance.y == building.anchor.y + 1 &&
+                !building.type.isInfrastructure && building.type != BuildingType.TOWN_HALL, "platform-edge-window")
+            return
+        }
+        val box = building.bounds
+        val span = if (face == CivPlatformEdgeFace.NORTH || face == CivPlatformEdgeFace.SOUTH)
+            box.min.x..box.max.x else box.min.z..box.max.z
+        edgeRequire(first in span && last in span && last.toLong() - first + 1 in 4..24 && maxJoinStep in 1..3, "platform-edge-window")
+    }
+
+    internal fun point(building: CivBuilding, axis: Int, distance: Int, y: Int = building.anchor.y): CivPosition {
+        val box = building.bounds
+        return when (face) {
+            CivPlatformEdgeFace.NORTH -> CivPosition(axis, y, box.min.z - distance)
+            CivPlatformEdgeFace.EAST -> CivPosition(box.max.x + distance, y, axis)
+            CivPlatformEdgeFace.SOUTH -> CivPosition(axis, y, box.max.z + distance)
+            CivPlatformEdgeFace.WEST -> CivPosition(box.min.x - distance, y, axis)
+            CivPlatformEdgeFace.APRON -> {
+                val front = CivsAutonomousGeometry.frontage(building)
+                CivPosition(building.entrance.x + front.x * (distance + 1) + front.z * axis, y,
+                    building.entrance.z + front.z * (distance + 1) - front.x * axis)
+            }
+        }
+    }
+
+    internal val reach: Int get() = if (apron) 3 else if (maxJoinStep == 1) CivsPlatformEdge.REACH else 4
+
+    internal fun samples(building: CivBuilding): List<CivPosition> = buildList {
+        val ground = building.anchor.y
+        val heights = if (apron) ground - 2..ground + 3 else ground - CivsPlatformEdge.HEIGHT..ground + CivsPlatformEdge.HEIGHT + 3
+        for (axis in first - 1..last + 1) for (distance in 0..reach)
+            for (y in heights)
+                add(point(building, axis, distance, y))
+    }
+}
+
+/** Only immutable native observations cross the world scan boundary. */
+internal data class CivPlatformEdgeCell(val data: String, val support: Boolean, val clear: Boolean, val dry: Boolean) {
+    val type: String get() = data.substringBefore('[')
+}
+
+data class CivPlatformEdgeWitness(val position: CivPosition, val state: String)
+
+data class CivPlatformEdgeReceipt(
+    val buildingId: UUID,
+    val window: CivPlatformEdgeWindow,
+    val sourceId: UUID,
+    val sourceProof: String,
+    val cut: Boolean,
+    val profiles: List<List<CivPosition>>,
+    val witnesses: List<CivPlatformEdgeWitness>,
+    val cells: List<CivPlanBlock>,
+) {
+    internal fun detached() =
+        copy(profiles = profiles.map { it.toList() }, witnesses = witnesses.toList(), cells = cells.toList())
+
+    internal fun validated(city: Settlement) {
+        val building = CivsPlatformEdge.building(city, buildingId)
+        window.check(building)
+        edgeRequire(sourceId == CivsWarehouseRefit.retainedPlanId(building) && sourceProof.matches(CivsPlatformEdge.PROOF),
+            "platform-edge-source")
+        edgeRequire((cut || window.maxJoinStep == 1) && profiles.size == window.last - window.first + 1 &&
+            cells.size in 1..CivsPlatformEdge.WRITES && witnesses.size in 1..CivsPlatformEdge.WITNESSES, "platform-edge-size")
+        val changes = cells.associateBy { it.position }
+        val observed = witnesses.associateBy { it.position }
+        edgeRequire(changes.size == cells.size && observed.size == witnesses.size &&
+            changes.keys.none { it in observed }, "platform-edge-proof")
+        if (window.apron) {
+            val expected = CivsRetiredApron.shape(city, building, window, sourceId, sourceProof) { p ->
+                observed[p]?.state ?: throw CivsRejection("platform-edge-proof")
+            }
+            edgeRequire(this == expected, "platform-edge-proof")
+            return
+        }
+        val allowed = hashMapOf<Long, CivPosition>()
+        val used = hashSetOf<CivPosition>()
+        val direction = if (cut) 1 else -1
+        for ((index, profile) in profiles.withIndex()) {
+            val axis = window.first + index
+            edgeRequire(profile.size in 3..window.reach + 1, "platform-edge-profile")
+            for ((distance, floor) in profile.withIndex()) {
+                edgeRequire(floor == window.point(building, axis, distance, floor.y) &&
+                    city.contains(floor.x, floor.z) && abs(floor.y.toLong() - building.anchor.y) <= CivsPlatformEdge.HEIGHT,
+                    "platform-edge-profile")
+                if (distance == 0) edgeRequire(floor.y == building.anchor.y, "platform-edge-profile")
+                else {
+                    val delta = floor.y - profile[distance - 1].y
+                    val last = distance == profile.lastIndex
+                    edgeRequire(if (last) (delta in -1..1 || cut && delta in 2..window.maxJoinStep) else delta == direction, "platform-edge-profile")
+                    if (!last) allowed[civsTerrainKey(floor.x, floor.z)] = floor
+                }
+                // Validate the witnessed floor and the walking clearance, including the rise into the next tile.
+                for (dy in 0..CivsPlatformEdge.clearance(profile, distance)) {
+                    val p = floor.copy(y = floor.y + dy)
+                    edgeRequire(p in changes || p in observed, "platform-edge-proof")
+                    used += p
+                }
+            }
+        }
+        for (cell in cells) {
+            val p = cell.position
+            val floor = allowed[civsTerrainKey(p.x, p.z)] ?: throw CivsRejection("platform-edge-proof")
+            edgeRequire(CivsPlatformEdge.validChange(cell, floor, cut), "platform-edge-material")
+            for (neighbor in CivsPlatformEdge.neighbors(p)) {
+                edgeRequire(neighbor in changes || neighbor in observed, "platform-edge-proof")
+                used += neighbor
+            }
+        }
+        for ((column, group) in cells.groupBy { civsTerrainKey(it.position.x, it.position.z) }) {
+            val floor = allowed.getValue(column)
+            val levels = group.map { it.position.y }.sorted()
+            edgeRequire(levels.last() - levels.first() + 1 == levels.size &&
+                group.map { it.position.y } == (if (cut) levels.reversed() else levels) &&
+                (if (cut) levels.first() == floor.y || levels.first() == floor.y + 1 else levels.last() == floor.y),
+                "platform-edge-profile")
+            if (cut) {
+                val above = CivsPlatformEdge.cutRoot(group)
+                edgeRequire(above in changes || above in observed, "platform-edge-proof")
+                used += above
+            } else {
+                val base = floor.copy(y = levels.first() - 1)
+                edgeRequire(base in observed, "platform-edge-proof")
+                used += base
+            }
+        }
+        edgeRequire(allowed.keys == cells.mapTo(hashSetOf()) { civsTerrainKey(it.position.x, it.position.z) } &&
+            observed.keys.all { it in used } && witnesses.all { it.state.length in 1..CivsStore.MAX_BLOCK_STATE_CHARS },
+            "platform-edge-proof")
+    }
+
+    internal fun proof(city: Settlement): String = CivsPlatformEdge.digest(listOf(city.id, city.worldId, city.owner, this))
+}
+
+internal data class CivPlatformEdgeSource(
+    val id: UUID,
+    val proof: String,
+    val rims: Map<Int, List<CivPlanBlock>>,
+    val protected: Set<Long>,
+)
+
+internal object CivsPlatformEdge {
+    const val REACH = 7
+    const val HEIGHT = 8
+    const val MAX_CHANGE = 5
+    const val WRITES = 128
+    const val WITNESSES = 768
+    val PROOF = Regex("[0-9a-f]{64}")
+    private val soils = CivsTerrainPolicy.TERRAFORM_GROUND.mapTo(hashSetOf()) { "minecraft:${it.name.lowercase()}" }
+    private val falling = CivsTerrainPolicy.FALLING_GROUND.mapTo(hashSetOf()) { "minecraft:${it.name.lowercase()}" }
+    // A companion half must never be dislodged as an unjournaled drop.
+    private val cover = setOf("minecraft:short_grass", "minecraft:fern", "minecraft:wildflowers",
+        "minecraft:leaf_litter", "minecraft:pink_petals", "minecraft:bush")
+    private val air = setOf("minecraft:air", "minecraft:cave_air", "minecraft:void_air")
+    private val topsoil = setOf("minecraft:grass_block[snowy=false]", "minecraft:podzol[snowy=false]")
+    private const val DIRT = "minecraft:dirt"
+    private const val AIR = "minecraft:air"
+
+    fun digest(value: Any): String = CivsGateRefit.sha256(Gson().toJson(value).toByteArray(Charsets.UTF_8))
+
+    fun building(city: Settlement, id: UUID): CivBuilding {
+        val building = city.building(id) ?: throw CivsRejection("building-not-found")
+        edgeRequire(city.autonomy?.paused == false && city.pendingDeletion == null &&
+            building.phase == BuildingPhase.ACTIVE && building.type in CivsAutonomy.plotTypes &&
+            building.type != BuildingType.QUARRY && city.constructionOrder(id) == null && id !in city.constructionQueue.orEmpty(), "platform-edge-busy")
+        return building
+    }
+
+    fun source(city: Settlement, building: CivBuilding, window: CivPlatformEdgeWindow, plans: List<CivPlacementPlan>): CivPlatformEdgeSource {
+        window.check(building)
+        val id = CivsWarehouseRefit.retainedPlanId(building)
+        val saved = plans.singleOrNull { it.id == id } ?: throw CivsRejection("platform-edge-source")
+        val original = saved.building
+        val terrain = saved.terrain ?: throw CivsRejection("platform-edge-source")
+        val sameSchematic = original.level == building.level && original.schematicId == building.schematicId ||
+            building.type == BuildingType.TOWN_HALL && original.level < building.level &&
+                original.schematicId.substringBeforeLast('/') == building.schematicId.substringBeforeLast('/')
+        edgeRequire(saved.cityId == city.id && saved.worldId == city.worldId && !saved.adminPlacement &&
+            saved.capturedSha256?.matches(PROOF) == true && original.id == building.id && original.type == building.type &&
+            original.bounds == building.bounds && original.anchor == building.anchor && original.rotation == building.rotation &&
+            original.entrance == building.entrance && sameSchematic && terrain.groundY == building.anchor.y, "platform-edge-source")
+        val rimColumns = (window.first..window.last).associateBy { axis ->
+            window.point(building, axis, 0).let { civsTerrainKey(it.x, it.z) }
+        }
+        val rims = terrain.blocks.asSequence().mapNotNull { cell ->
+            val p = cell.position
+            rimColumns[civsTerrainKey(p.x, p.z)]?.let { it to cell }
+        }.groupBy({ it.first }, { it.second }).mapValues { (_, entries) -> entries.sortedBy { it.position.y } }
+        val candidates = buildSet {
+            for (axis in window.first..window.last) for (distance in 1 until window.reach) {
+                val p = window.point(building, axis, distance)
+                add(civsTerrainKey(p.x, p.z))
+            }
+        }
+        val access = CivAutonomousAccess.from(city, plans)
+        val cap = if (window.apron) {
+            edgeRequire(access.routes[building.id] == terrain.route, "platform-edge-source")
+            CivsRetiredApron.retained(building, terrain, candidates)
+        } else emptyList()
+        val protected = buildSet {
+            addAll(access.roadColumns(city).filter { it in candidates })
+            addAll(access.standing(city, UUID(0, 0)).keys.filter { it in candidates })
+            val plannedRoutes = city.autonomy?.plan?.routes.orEmpty().values
+            for (route in plannedRoutes) addAll(CivsAutonomousTerraform.roadProfile(route).keys.filter { it in candidates })
+            for (route in access.routes.values + plannedRoutes)
+                addAll(CivsRoadTerraces.banks(route).keys.filter { it in candidates })
+            for (p in plans) {
+                val entries = p.terrain?.blocks.orEmpty()
+                for (cell in entries) {
+                    val at = cell.position
+                    val key = civsTerrainKey(at.x, at.z)
+                    if (key in candidates && !(window.apron && p.id == id)) add(key)
+                }
+                p.building.control?.let {
+                    val key = civsTerrainKey(it.x, it.z)
+                    if (key in candidates) add(key)
+                }
+            }
+        }
+        return CivPlatformEdgeSource(id, digest(listOf(saved.capturedSha256, original.anchor, original.bounds, original.rotation,
+            original.entrance, original.schematicId, terrain.groundY, window, rims.toSortedMap(), protected.sorted(), cap)), rims, protected)
+    }
+
+    fun neighbors(p: CivPosition) = listOf(p.copy(x = p.x - 1), p.copy(x = p.x + 1),
+        p.copy(z = p.z - 1), p.copy(z = p.z + 1))
+
+    fun clearance(profile: List<CivPosition>, index: Int): Int {
+        val floor = profile[index]
+        // A bank can finish below an untouched higher surface without offering a climb to its top.
+        if (index == profile.lastIndex && floor.y - profile[index - 1].y > 1) return 0
+        return if (profile.getOrNull(index - 1)?.y == floor.y + 1 || profile.getOrNull(index + 1)?.y == floor.y + 1) 3 else 2
+    }
+
+    fun rimEvidence(source: CivPlatformEdgeSource, axis: Int, grade: Int, cut: Boolean): List<CivPlanBlock> {
+        val retained = source.rims[axis].orEmpty().associateBy { it.position.y }
+        val levels = if (cut) grade + 1..grade + 2 else grade - 1..grade
+        return levels.map { y ->
+            retained[y]?.takeIf {
+                if (cut) it.before.substringBefore('[') in soils && it.after in air
+                else it.before in air && it.after.substringBefore('[') in soils
+            } ?: throw CivsRejection("platform-edge-source", mapOf("axis" to "$axis", "y" to "$y"))
+        }
+    }
+
+    /** The old ground's direct cover is proof too, even above the new headroom. */
+    fun cutRoot(changes: List<CivPlanBlock>): CivPosition {
+        val top = changes.filter { it.after == AIR && it.before.substringBefore('[') in soils }
+            .maxByOrNull { it.position.y }?.position ?: throw CivsRejection("platform-edge-proof")
+        return top.copy(y = top.y + 1)
+    }
+
+    fun safeRoot(data: String): Boolean {
+        val type = data.substringBefore('[')
+        return type in air || type.endsWith("_leaves") || type in cover
+    }
+
+    fun validChange(cell: CivPlanBlock, floor: CivPosition, cut: Boolean): Boolean {
+        val before = cell.before.substringBefore('[')
+        val dy = cell.position.y.toLong() - floor.y
+        val dry = "waterlogged=true" !in cell.before
+        return dry && if (cut) {
+            if (dy == 0L) before in soils && before !in falling && cell.after in topsoil
+            else dy in 1L..MAX_CHANGE + 1L && (before in soils || before in cover) && cell.after == AIR
+        } else dy in (-MAX_CHANGE + 1).toLong()..0L && (before in air || before in cover) &&
+            (if (dy == 0L) cell.after in topsoil else cell.after == DIRT)
+    }
+
+    fun plan(city: Settlement, building: CivBuilding, window: CivPlatformEdgeWindow, source: CivPlatformEdgeSource,
+        native: Map<CivPosition, CivPlatformEdgeCell>): CivPlatformEdgeReceipt? {
+        val grade = building.anchor.y
+        val changes = linkedMapOf<CivPosition, CivPlanBlock>()
+        val witnessed = linkedSetOf<CivPosition>()
+        fun at(p: CivPosition) = native[p] ?: throw CivsRejection("platform-edge-survey")
+        if (window.apron) {
+            edgeRequire(source.protected.isEmpty(), "platform-edge-reserved")
+            val shape = CivsRetiredApron.shape(city, building, window, source.id, source.proof) { at(it).data }
+            if (shape.cells.all { at(it.position).data == it.after }) return null
+            for (cell in shape.cells) edgeRequire(at(cell.position).dry && at(cell.position).data == cell.before,
+                "platform-edge-world-changed", cell.position)
+            return shape.also { it.validated(city) }
+        }
+        fun requireStable(p: CivPosition, natural: Boolean = true) {
+            val old = at(p)
+            edgeRequire(old.support && old.dry && (!natural || old.type in soils && old.type !in falling),
+                "platform-edge-support", p)
+            witnessed += p
+        }
+        fun surface(axis: Int, distance: Int): CivPosition {
+            for (y in grade + HEIGHT downTo grade - HEIGHT) {
+                val p = window.point(building, axis, distance, y)
+                if (at(p).type in soils) return p
+            }
+            throw CivsRejection("platform-edge-ground")
+        }
+        val near = (window.first..window.last).map { surface(it, 1) }
+        if (near.all { abs(it.y - grade) <= 1 }) return null
+        val cut = near.first().y > grade
+        val sign = if (cut) 1 else -1
+        val minimum = if (window.maxJoinStep == 1) 2 else 4
+        edgeRequire((cut || window.maxJoinStep == 1) && near.all { (it.y - grade) * sign >= minimum },
+            "platform-edge-incomplete-group")
+        fun change(p: CivPosition, after: String, floor: CivPosition) {
+            val old = at(p)
+            if (old.data == after) return
+            val cell = CivPlanBlock(p, old.data, after)
+            edgeRequire(old.dry && validChange(cell, floor, cut), "platform-edge-material", p)
+            edgeRequire(changes.putIfAbsent(p, cell) == null && changes.size <= WRITES, "platform-edge-size")
+            for (neighbor in neighbors(p)) {
+                val beside = at(neighbor)
+                edgeRequire(beside.dry, "platform-edge-liquid", neighbor)
+                // Physics may refresh adjacent blocks when the journal retires.
+                if (after == AIR) edgeRequire(beside.clear || beside.type in soils ||
+                    beside.type.endsWith("_leaves"), "platform-edge-side", neighbor)
+                witnessed += neighbor
+            }
+        }
+        val profiles = near.mapIndexed { index, _ ->
+            val axis = window.first + index
+            val rim = window.point(building, axis, 0)
+            val evidence = rimEvidence(source, axis, grade, cut)
+            if (cut) edgeRequire(evidence.all { at(it.position).data in air }, "platform-edge-source", rim)
+            requireStable(rim, natural = false)
+            val profile = mutableListOf(rim)
+            for (distance in 1..window.reach) {
+                val old = surface(axis, distance)
+                val difference = old.y - profile.last().y
+                if (abs(difference) <= 1 || difference in 2..window.maxJoinStep && distance > 1) {
+                    requireStable(old)
+                    profile += old
+                    break
+                }
+                val floor = old.copy(y = profile.last().y + sign)
+                edgeRequire(distance < window.reach && difference * sign > 1 && abs(old.y - floor.y) <= MAX_CHANGE,
+                    "platform-edge-no-join", old)
+                edgeRequire(civsTerrainKey(old.x, old.z) !in source.protected, "platform-edge-reserved", old)
+                profile += floor
+                val top = if (at(old).type == "minecraft:podzol") "minecraft:podzol[snowy=false]" else "minecraft:grass_block[snowy=false]"
+                if (cut) {
+                    val above = old.copy(y = old.y + 1)
+                    val rooted = at(above)
+                    edgeRequire(rooted.dry && safeRoot(rooted.data) && (rooted.type !in cover || rooted.clear),
+                        "platform-edge-tree", above)
+                    if (rooted.type in cover) change(above, AIR, floor) else witnessed += above
+                    requireStable(floor)
+                    for (y in old.y downTo floor.y + 1) change(old.copy(y = y), AIR, floor)
+                    change(floor, top, floor)
+                } else {
+                    requireStable(old)
+                    for (y in old.y + 1..floor.y) {
+                        val p = old.copy(y = y)
+                        edgeRequire(at(p).clear, "platform-edge-clearance", p)
+                        change(p, if (y == floor.y) top else DIRT, floor)
+                    }
+                }
+            }
+            for ((indexInRay, floor) in profile.withIndex()) for (dy in 1..clearance(profile, indexInRay)) {
+                val p = floor.copy(y = floor.y + dy)
+                val changed = changes[p]
+                edgeRequire(if (changed == null) at(p).clear else changed.after in air, "platform-edge-clearance", p)
+                witnessed += p
+            }
+            profile
+        }
+        return CivPlatformEdgeReceipt(building.id, window, source.id, source.proof, cut, profiles,
+            witnessed.filter { it !in changes }.map { CivPlatformEdgeWitness(it, at(it).data) }, changes.values.toList())
+            .also { it.validated(city) }
+    }
+}
+
+internal fun edgeRequire(condition: Boolean, reason: String, position: CivPosition? = null) {
+    if (!condition) throw CivsRejection(reason, position?.let {
+        mapOf("x" to "${it.x}", "y" to "${it.y}", "z" to "${it.z}")
+    }.orEmpty())
+}

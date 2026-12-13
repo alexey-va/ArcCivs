@@ -129,10 +129,10 @@ internal data class CivAutonomousAccess(val routes: Map<UUID, List<CivPosition>>
         }
         city.buildings.filter { it.id != exceptBuildingId }.forEach { building ->
             // A pinned SITE prepares only its entrance column; its wider terrace does not exist yet.
-            val approach = if (building.phase == BuildingPhase.ACTIVE) CivsAutonomousGeometry.approach(building)
+            val route = routes[building.id]?.takeIf { building.phase == BuildingPhase.ACTIVE && !building.type.isInfrastructure }
+            val approach = if (building.phase == BuildingPhase.ACTIVE) CivsAutonomousGeometry.approach(building, route.orEmpty())
                 else listOf(building.entrance)
             // This is a reservation grade; preserved native capture still has to prove its actual support and clearance.
-            val route = routes[building.id]?.takeIf { building.phase == BuildingPhase.ACTIVE && !building.type.isInfrastructure }
             val path = route?.let { entrancePath(city, building, it, context) }
             val paidApproach = if (route == null) approach else approach.map { nominal ->
                 (path?.floor(nominal.x, nominal.z) ?: CivsAutonomousTerraform.approachFloor(route, nominal))

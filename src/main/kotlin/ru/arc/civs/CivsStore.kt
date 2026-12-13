@@ -499,7 +499,7 @@ class CivsStore(
         val snapshot = plan.copy(building = snapshotBuilding(plan.building), blocks = plan.blocks.toList(), terrain = plan.terrain?.let {
             it.copy(blocks = it.blocks.toList(), route = it.route.toList(), waterFoundations = it.waterFoundations?.toList(),
                 requiredGrass = it.requiredGrass?.toList(), paidGateFloors = it.paidGateFloors?.toList(),
-                paidWaterFloors = it.paidWaterFloors?.toList())
+                paidWaterFloors = it.paidWaterFloors?.toList(), platformEdgeCells = it.platformEdgeCells?.toSet())
         })
         return submitPlanChange(snapshot.id) {
             // A failed atomic write can have reached rename; never retain its previous cached value.
@@ -621,7 +621,7 @@ class CivsStore(
         verifyBufferReceipt(root, tx)
     }
 
-    /** Detached in-process item intent. New operations are checkpointed with their city, never per operation. */
+    /** Most intents live in RAM. Explicit terrain recovery needs its exact before-city and intent on disk. */
     fun saveInventoryTransaction(transaction: CivInventoryTransaction): CompletableFuture<CivInventoryTransaction> = changingCity(transaction.cityId) {
         val snapshot = transaction.copy(after = snapshotCity(transaction.after), changes = transaction.changes.toList(),
             playerDebit = transaction.playerDebit?.let { it.copy(changes = it.changes.toList()) },
@@ -631,6 +631,7 @@ class CivsStore(
             mine = transaction.mine?.detached(),
             mineOpening = transaction.mineOpening?.detached(),
             authoredVegetation = transaction.authoredVegetation?.detached(),
+            platformEdge = transaction.platformEdge?.detached(),
             upkeep = transaction.upkeep?.detached(),
             cargoDropoff = transaction.cargoDropoff?.detached(),
             cargoPickup = transaction.cargoPickup?.detached(),
@@ -679,6 +680,20 @@ class CivsStore(
                 "Ground item already has an inventory transaction"
             }
             consumedItems.admit(trustedRoot, snapshot, pending)
+            if (snapshot.platformEdge != null) {
+                if (current != snapshot.after.copy(revision = snapshot.beforeRevision)) throw CivsRejection("stale-city")
+                // A split native write must recover against the exact city even before its next periodic checkpoint.
+                if ((fileRevisions[current.id] ?: -1L) < current.revision) writeCity(trustedRoot, current)
+                try {
+                    inventoryTransactionStore(trustedRoot, snapshot.id).write(InventoryTransactionDocument(SCHEMA_VERSION, snapshot))
+                    forceDirectories(trustedRoot)
+                } catch (failure: Exception) {
+                    pendingReceipts = null
+                    throw failure
+                }
+                checkNotNull(pendingReceipts)[snapshot.id] = snapshot
+                return@submit snapshot
+            }
             synchronized(ramLock) {
                 require(localPending.values.none { it.id == snapshot.id } && lastLocal[snapshot.cityId]?.id != snapshot.id) {
                     "Inventory transaction already has a local owner"
@@ -689,7 +704,7 @@ class CivsStore(
         }
     }
 
-    /** Native slots match their after-state. New city revisions remain in RAM; old disk receipts finish durably. */
+    /** Native endpoints match their after-state. Disk receipts finish durably, other revisions stay in RAM. */
     internal fun completeInventoryTransaction(transaction: CivInventoryTransaction): CompletableFuture<Settlement> = changingCity(transaction.cityId) { submit {
         val root = ramRoot()
         val current = requireNotNull(currentCity(root, transaction.cityId)) { "Inventory city disappeared" }
@@ -1183,7 +1198,8 @@ class CivsStore(
             route = java.util.List.copyOf(it.route), waterFoundations = it.waterFoundations?.let { java.util.List.copyOf(it) },
             requiredGrass = it.requiredGrass?.let { java.util.List.copyOf(it) },
             paidGateFloors = it.paidGateFloors?.let { java.util.List.copyOf(it) },
-            paidWaterFloors = it.paidWaterFloors?.let { java.util.List.copyOf(it) }) },
+            paidWaterFloors = it.paidWaterFloors?.let { java.util.List.copyOf(it) },
+            platformEdgeCells = it.platformEdgeCells?.let { java.util.Collections.unmodifiableSet(LinkedHashSet(it)) }) },
     ).also { planCache[it.id] = it }
 
     private fun snapshotBuilding(building: CivBuilding) = building.copy(transit = building.transit?.toList())
@@ -1267,6 +1283,9 @@ class CivsStore(
                 terrain.bounds.min.z <= terrain.bounds.max.z)
             require(paidGateCells.all { terrain.bounds.contains(it.x, it.y, it.z) })
             require(terrain.groundY in -4095..4095)
+            val platformEdges = terrain.platformEdgeCells.orEmpty()
+            require(platformEdges.size <= CivsAutonomousTerraform.MAX_PLATFORM_EDGE_CELLS &&
+                (platformEdges.isEmpty() || terrain.route.isNotEmpty()))
             val terrainCoordinates = hashSetOf<CivPosition>()
             terrain.blocks.forEach { cell ->
                 requireSafePosition(cell.position)
@@ -1278,6 +1297,7 @@ class CivsStore(
                     terrain.route.isEmpty() && cell.after == "minecraft:air" && cell.position !in coordinates
                 require((cell.position != building.control || hallMarkerCut) && terrainCoordinates.add(cell.position))
                 require(validBoundedText(cell.before, MAX_BLOCK_STATE_CHARS) && validBoundedText(cell.after, MAX_BLOCK_STATE_CHARS))
+                if (cell.position in platformEdges) require(CivsAutonomousTerraform.validPlatformEdgeCell(building, cell))
                 if (terrain.route.isEmpty()) {
                     val p = cell.position
                     val footprint = p.x in bounds.min.x..bounds.max.x && p.z in bounds.min.z..bounds.max.z
@@ -1287,6 +1307,7 @@ class CivsStore(
                     require(if (cell.after == "minecraft:air") p.y > ground else cell.after == "minecraft:dirt" && p.y <= ground)
                 }
             }
+            require(terrainCoordinates.containsAll(platformEdges))
             terrain.route.forEach(::requireSafePosition)
             terrain.route.zipWithNext().forEach { (a, b) ->
                 require(kotlin.math.abs(a.x.toLong() - b.x) + kotlin.math.abs(a.z.toLong() - b.z) == 1L &&

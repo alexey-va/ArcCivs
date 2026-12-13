@@ -17,6 +17,7 @@ internal data class CivRetainedPlanSource(
     val waterFoundations: List<CivWaterFoundation>,
     val paidGateFloors: List<CivPosition>,
     val paidWaterFloors: List<CivPosition>,
+    val earthworks: List<CivRoadGround>,
 ) {
     companion object {
         fun from(plan: CivPlacementPlan): CivRetainedPlanSource {
@@ -36,7 +37,8 @@ internal data class CivRetainedPlanSource(
                 if (infrastructure) java.util.List.copyOf(plan.blocks.map { CivSettlementBlock(it.position, it.after) }) else emptyList(),
                 if (infrastructure) java.util.List.copyOf(terrain?.waterFoundations.orEmpty()) else emptyList(),
                 if (infrastructure) java.util.List.copyOf(terrain?.paidGateFloors.orEmpty()) else emptyList(),
-                if (infrastructure) java.util.List.copyOf(terrain?.paidWaterFloors.orEmpty()) else emptyList())
+                if (infrastructure) java.util.List.copyOf(terrain?.paidWaterFloors.orEmpty()) else emptyList(),
+                CivsRoadGrounds.capture(plan))
         }
     }
 }
