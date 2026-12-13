@@ -113,6 +113,12 @@ internal fun citizenFixedTerrain(type: Material): CitizenSnapshotState? = when (
     else -> null
 }
 
+/** Only these two dry shapes in the fixed terrain table support an entire construction cell. */
+internal fun civsFixedTerrainFloor(type: Material): Boolean {
+    val state = citizenFixedTerrain(type)
+    return state === fixedCube || state === fixedPath
+}
+
 /** Ground passages only: opening a trapdoor could remove a resident's floor or ladder access. */
 internal fun citizenRouteOpenable(data: BlockData): Openable? = when (data) {
     is Door -> data

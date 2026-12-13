@@ -12,7 +12,7 @@ internal const val CIVS_RESIDENT_CURSOR_SLOT = -1
 /** Plain stacks keep the small legacy representation; custom components retain native bytes. */
 data class CivResidentItem(val material: String, val amount: Int, val data: String? = null) {
     fun validated(): CivResidentItem = apply {
-        require(material.matches(MATERIAL) && amount in 1..64)
+        require(material.matches(MATERIAL) && amount in 1..MAX_AMOUNT)
         data?.let { require(it.length <= 32_768 && Base64.getDecoder().decode(it).size <= 24_576) }
     }
 
@@ -34,6 +34,7 @@ data class CivResidentItem(val material: String, val amount: Int, val data: Stri
     }
 
     companion object {
+        internal const val MAX_AMOUNT = 64
         private val MATERIAL = Regex("[A-Z][A-Z0-9_]{0,63}")
 
         fun of(item: ItemStack?): CivResidentItem? = encode(item, false)
@@ -92,22 +93,40 @@ internal object CivsEquipment {
     fun usableCount(worker: CivWorker, material: String): Int = plainCount(worker, material) -
         (worker.cargo?.takeIf { it.inventoryBacked && it.material == material }?.amount?.toInt() ?: 0)
 
+    /** A native Item can be picked up only when its whole stack fits in the ordinary bag. */
+    internal fun canCollectGround(slots: List<CivResidentItem?>, stack: ItemStack): Boolean {
+        val maximum = minOf(stack.maxStackSize, CivResidentItem.MAX_AMOUNT)
+        if (stack.amount !in 1..maximum) return false
+        val item = CivResidentItem.of(stack) ?: return false
+        var remaining = item.amount
+        for (slot in BAG until SLOTS) {
+            remaining -= groundRoom(slots[slot], item, maximum)
+            if (remaining <= 0) return true
+        }
+        return false
+    }
+
     /** Ground belongings go into bag slots only; finding gear never changes the resident's equipment. */
     internal fun collectGround(worker: CivWorker, item: CivResidentItem): Pair<CivWorker, Int> {
         val slots = slots(worker).toMutableList()
-        val maximum = item.stack().maxStackSize
+        val maximum = minOf(item.stack().maxStackSize, CivResidentItem.MAX_AMOUNT)
         var remaining = item.amount
         for (empty in listOf(false, true)) for (slot in BAG until SLOTS) {
             val before = slots[slot]
-            if (remaining == 0 || (before == null) != empty || before != null &&
-                (before.material != item.material || before.data != item.data)) continue
-            val moved = minOf(remaining, maximum - (before?.amount ?: 0))
+            if (remaining == 0 || (before == null) != empty) continue
+            val moved = minOf(remaining, groundRoom(before, item, maximum))
             if (moved <= 0) continue
             slots[slot] = item.copy(amount = (before?.amount ?: 0) + moved)
             remaining -= moved
         }
         val moved = item.amount - remaining
         return (if (moved == 0) worker else replace(worker, slots).copy(hasCollectedItems = true)) to moved
+    }
+
+    private fun groundRoom(before: CivResidentItem?, item: CivResidentItem, maximum: Int): Int = when {
+        before == null -> maximum
+        before.material == item.material && before.data == item.data -> (maximum - before.amount).coerceAtLeast(0)
+        else -> 0
     }
 
     /** Equipment, food, work inputs and any shipment remain personal; only spare bag contents can go home. */

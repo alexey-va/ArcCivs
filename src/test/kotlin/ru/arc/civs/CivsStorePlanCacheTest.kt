@@ -111,20 +111,70 @@ class CivsStorePlanCacheTest : FreeSpec({
         store.loadPlan(original.id).join() shouldBe finalPlan
     }
 
-    "four recent plans are retained and an access protects the recently used plan" {
+    "rotating five active villages keeps the same committed plan for every batch" {
         val plans = List(5) { plan() }
+        plans.forEach { writePlan(root, it) }
+        val store = CivsStore(root, directExecutor)
+        val initial = plans.map { requireNotNull(store.loadPlan(it.id).join()) }
+        var reads = 0
+        mockkConstructor(AtomicFileStore::class) {
+            every { anyConstructed<AtomicFileStore<Any>>().loadOrNull() } answers { reads++; callOriginal() }
+            val hits = List(12) { initial.count { store.loadPlan(it.id).join() === it } }
+            reads shouldBe 0
+            hits.sum() shouldBe 60
+        }
+    }
+
+    "the small plan limit protects recently accessed plans and evicts the oldest" {
+        val plans = List(17) { plan() }
         plans.forEach { writePlan(root, it) }
         val store = CivsStore(root, directExecutor)
         var reads = 0
         mockkConstructor(AtomicFileStore::class) {
             every { anyConstructed<AtomicFileStore<Any>>().loadOrNull() } answers { reads++; callOriginal() }
-            plans.take(4).forEach { store.loadPlan(it.id).join() shouldBe it }
+            plans.dropLast(1).forEach { store.loadPlan(it.id).join() shouldBe it }
             store.loadPlan(plans.first().id).join() shouldBe plans.first()
             store.loadPlan(plans.last().id).join() shouldBe plans.last()
             store.loadPlan(plans.first().id).join() shouldBe plans.first()
             store.loadPlan(plans[1].id).join() shouldBe plans[1]
-            reads shouldBe 6 // Four initial reads, the fifth plan, then the evicted second plan.
+            reads shouldBe 18 // Seventeen initial reads and the evicted second plan.
         }
+    }
+
+    "large builds retain four recent plans while ordinary projects share the remaining budget" {
+        val ids = List(7) { UUID(0, it.toLong()) }
+        val cache = CivsPlanCache<Int> { it }
+        val large = CivsStore.MAX_PLAN_BLOCKS
+        ids.take(4).forEach { cache[it] = large }
+        cache[ids.first()] shouldBe large
+        cache[ids[4]] = 1
+        cache[ids[1]] shouldBe null
+        cache[ids.first()] shouldBe large
+        cache[ids[5]] = 1
+        ids.count { cache[it] != null } shouldBe 5
+        cache[ids[6]] = large * 2
+        ids.count { cache[it] != null } shouldBe 4
+        cache[ids[6]] = 1
+        cache.removeIf { _, cost -> cost == large }
+        cache.remove(ids[4])
+        ids.filter { cache[it] != null } shouldBe ids.takeLast(2)
+        cache.clear()
+        ids.none { cache[it] != null } shouldBe true
+    }
+
+    "one large project does not evict four small neighbours" {
+        val cache = CivsPlanCache<Int> { it }
+        val cells = listOf(8427, 8995, 5594, 133_000, 8232)
+        cells.forEachIndexed { index, count -> cache[UUID(0, index.toLong())] = count }
+        cells.indices.map { cache[UUID(0, it.toLong())] } shouldBe cells
+    }
+
+    "long block states and terrain count towards the plan weight" {
+        val base = plan()
+        val cell = base.blocks.single().copy(after = "a".repeat(256))
+        val land = CivTerraformPlan(base.building.bounds, listOf(cell), listOf(cell.position), 64, 0, 1)
+        base.cacheWeight() shouldBe 1
+        base.copy(terrain = land).cacheWeight() shouldBe 5
     }
 
     "cache hits execute under the same serialized IO ordering as replacement and deletion" {

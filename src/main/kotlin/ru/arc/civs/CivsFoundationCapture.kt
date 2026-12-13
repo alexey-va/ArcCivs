@@ -160,8 +160,9 @@ internal class TerraformCapture(access: CivsWorld, city: Settlement, private val
             naturalTerraform(block) && ownerCanModify(block, shoulderFill) && try {
             checkTerrainOwnership(position); true
         } catch (_: CivsRejection) { false }
-        val cell = CivTerraformCell(position, block.blockData.asString, safe,
-            !naturalLeaves(block.blockData) && (column.preserve || !block.type.hasGravity()) &&
+        val data = block.blockData
+        val cell = CivTerraformCell(position, data.asString, safe,
+            !naturalLeaves(data) && (column.preserve || !block.type.hasGravity()) &&
                 (if (column.preserve) routeTerraformSupport(block) else fullTerraformSupport(block)), passableTerraform(block))
         index++
         if (column.retainsClearance) column.checkRetainedClearance(cell)

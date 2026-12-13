@@ -222,6 +222,85 @@ class CivsMultipleProducerStaffingTest : FunSpec({
         allocateCivSupplies(snapshot, blockedTrips = setOf(blocked)).provisionStaffing shouldBe emptyMap()
     }
 
+    test("a full depot can staff an unpaid direct trip from a quarry without promising its reserve") {
+        val base = staffedVillage()
+        val depot = base.buildings.first { it.type == BuildingType.WAREHOUSE }
+        val hut = base.buildings.first { it.type == BuildingType.BUILDER_HUT }
+        val quarry = base.buildings.first { it.type == BuildingType.QUARRY }
+        val tavern = base.buildings.single { it.type == BuildingType.TAVERN }
+        val house = base.buildings.first { it.type == BuildingType.HOUSE }
+        val order = CivConstruction(UUID(0, 713), house.id, 1, 2, 0, ConstructionPhase.WAITING_MATERIALS, Stock(),
+            materials = mapOf("COBBLESTONE" to 16L), payment = CivConstructionPayment())
+        val city = base.copy(construction = order)
+        val busy = allocateCivSupplies(staffingObservation(base, listOf(CivSupplyRequest(tavern.id, "BREAD", 64, 0)),
+            mapOf(depot.id to mapOf("BREAD" to 64L)))).plans.mapValues { it.value.copy(carrying = true) }
+        busy.size shouldBe 1
+        val stock = mapOf(quarry.id to mapOf("COBBLESTONE" to 48L))
+        val requests = CivsLogistics.requests(city) { stock[it].orEmpty() }.filter { it.construction }
+        requests.single().buildingId shouldBe hut.id
+        val raw = staffingObservation(city, requests, stock)
+        val full = raw.stores.getValue(depot.id).copy(capacity = CivSupplyCapacity(0, emptyMap()))
+        val source = raw.stores.getValue(quarry.id).copy(desiredStock = mapOf("COBBLESTONE" to 32L))
+        val input = raw.copy(stores = raw.stores + mapOf(depot.id to full, quarry.id to source),
+            provisions = CivProvisionStaffing.capture(city), constructionId = order.id, couriers = emptyList(), retained = busy)
+        val first = allocateCivSupplies(input)
+        first.plans shouldBe busy
+        first.provisionStaffing shouldBe mapOf(depot.id to 2)
+        val staffed = CivsRules.autoAssign(base, base.owner, 2_000, first.provisionStaffing)
+        val free = staffingObservation(staffed, requests, stock).couriers.filter { it.warehouseId == depot.id && it.workerId !in busy }
+        val next = allocateCivSupplies(input.copy(couriers = free, provisions = CivProvisionStaffing.capture(staffed)))
+        next.plans.getValue(busy.keys.single()) shouldBe busy.values.single()
+        val cargo = next.plans.getValue(free.single().workerId).cargo
+        cargo.directInput shouldBe true
+        cargo.sourceBuildingId shouldBe quarry.id
+        cargo.targetBuildingId shouldBe hut.id
+        cargo.amount shouldBe 16L
+        next.provisionStaffing shouldBe emptyMap()
+        source.stock shouldBe stock.getValue(quarry.id)
+        val blocked = CivSupplyTrip(quarry.id, null, hut.id, "COBBLESTONE")
+        allocateCivSupplies(input, blockedTrips = setOf(blocked)).provisionStaffing shouldBe emptyMap()
+        allocateCivSupplies(input.copy(requests = listOf(requests.single().copy(inTransit = 16)))).provisionStaffing shouldBe emptyMap()
+        fun withoutTrip(store: CivSupplyStore) {
+            allocateCivSupplies(input.copy(stores = input.stores + (store.id to store))).provisionStaffing shouldBe emptyMap()
+        }
+        withoutTrip(raw.stores.getValue(depot.id))
+        withoutTrip(raw.stores.getValue(hut.id).copy(capacity = CivSupplyCapacity(0, emptyMap())))
+        withoutTrip(source.copy(control = CivPosition(200, 64, 200)))
+        withoutTrip(source.copy(desiredStock = source.stock))
+    }
+
+    test("construction cannot recruit a courier for the same cobblestone committed to a crusher and its normal reserve") {
+        val base = staffedVillage()
+        val depot = base.buildings.first { it.type == BuildingType.WAREHOUSE }
+        val crusher = base.buildings.first { it.type == BuildingType.CRUSHER }
+        val worker = base.workers.first { it.assignment == crusher.id }
+        val tavern = base.buildings.single { it.type == BuildingType.TAVERN }
+        val house = base.buildings.first { it.type == BuildingType.HOUSE }
+        val order = CivConstruction(UUID(0, 714), house.id, 1, 2, 0, ConstructionPhase.WAITING_MATERIALS, Stock(),
+            materials = mapOf("COBBLESTONE" to 1L, "GRAVEL" to 1L), payment = CivConstructionPayment())
+        val city = base.copy(construction = order)
+        val busy = allocateCivSupplies(staffingObservation(base, listOf(CivSupplyRequest(tavern.id, "BREAD", 64, 0)),
+            mapOf(depot.id to mapOf("BREAD" to 64L)))).plans.mapValues { it.value.copy(carrying = true) }
+        busy.size shouldBe 1
+        val requests = CivsLogistics.requests(city) { emptyMap() }.filter { it.construction }
+        val raw = staffingObservation(city, requests, emptyMap())
+        val full = raw.stores.getValue(depot.id).copy(capacity = CivSupplyCapacity(0, emptyMap()))
+        val craft = CivCraftWorker(worker.id, crusher.id, worker.completedCycles, crusher.level, emptyMap(), false,
+            BuildingType.CRUSHER, setOf("GRAVEL"), "GRAVEL")
+        fun plan(count: Long): CivSupplyAllocation {
+            val source = raw.stores.getValue(crusher.id).copy(stock = mapOf("COBBLESTONE" to count),
+                desiredStock = mapOf("COBBLESTONE" to 2L), outputMaterial = "GRAVEL")
+            return allocateCivSupplies(raw.copy(stores = raw.stores + mapOf(depot.id to full, crusher.id to source),
+                provisions = CivProvisionStaffing.capture(city), constructionId = order.id, couriers = emptyList(),
+                retained = busy, craftWorkers = listOf(craft)))
+        }
+        val reserved = plan(3)
+        reserved.crafts.getValue(worker.id).inputs shouldBe mapOf("COBBLESTONE" to 2L)
+        reserved.provisionStaffing shouldBe emptyMap()
+        plan(4).provisionStaffing shouldBe emptyMap()
+        plan(5).provisionStaffing shouldBe mapOf(depot.id to 2)
+    }
+
     test("only a current ordinary supply result publishes staffing") {
         val city = staffedVillage()
         val depot = city.buildings.first { it.type == BuildingType.WAREHOUSE }

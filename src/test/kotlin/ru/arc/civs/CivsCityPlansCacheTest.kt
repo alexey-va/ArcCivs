@@ -38,7 +38,7 @@ class CivsCityPlansCacheTest : FunSpec({
             val raw = h.await(h.owner.loadAutonomousPlans(h.city))
             raw.size shouldBe 5
             raw.map { it.blocks.single().after }.toSet() shouldBe setOf("minecraft:stone")
-            h.reads shouldBe 10
+            h.reads shouldBe 5
         } }
     }
 
@@ -174,13 +174,15 @@ class CivsCityPlansCacheTest : FunSpec({
                     listOf(0))))
             }
             queued.runNext()
-            h.await(pending)
+            val obsolete = h.await(pending)
             if (change in listOf("clear", "remove", "adopted-plan")) h.owner.forestryRoute(h.city.id) shouldBe emptySet()
             val before = h.reads
             val next = h.owner.loadAutonomousAccess(h.city)
+            queued.size shouldBe 1
             queued.runNext()
             val access = h.await(next)
-            (h.reads > before) shouldBe true
+            (access === obsolete) shouldBe false
+            h.reads shouldBe before
             if (change == "capture") access.routes.getValue(h.city.buildings[1].id)[2].y shouldBe 64
         } }
         }

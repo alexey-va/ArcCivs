@@ -60,6 +60,7 @@ internal class CivsConstructionRuntime(
             require(plan.blocks.size in 1..CivsStore.MAX_PLAN_BLOCKS) { "Invalid construction plan size" }
         }
 
+        val cacheWeight = plan.cacheWeight()
         val batches = batchConfig?.let { civsConstructionBatches(plan, order) }
         private val cellIndices = buildMap(plan.blocks.size) {
             for (index in plan.blocks.indices) put(plan.blocks[index].position, index)
@@ -116,9 +117,7 @@ internal class CivsConstructionRuntime(
     private val placementRuns = mutableMapOf<UUID, UUID>()
     private val placementAccess = mutableMapOf<UUID, PlacementAccess>()
     // Keep only recent active orders, with no decoded schematics. The store can replace a loaded plan.
-    private val preparedPlans = object : LinkedHashMap<UUID, PreparedPlan>(4, .75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<UUID, PreparedPlan>): Boolean = size > 4
-    }
+    private val preparedPlans = CivsPlanCache(PreparedPlan::cacheWeight)
     private val constructionFocus = mutableMapOf<UUID, ConstructionFocus>()
     private val constructionSupplyNeeds = mutableMapOf<UUID, ConstructionSupplyNeed>()
     private val constructionSites = mutableMapOf<UUID, CompletableFuture<CivConstructionSite>>()
@@ -176,7 +175,7 @@ internal class CivsConstructionRuntime(
     fun retain() {
         constructionFocus.entries.removeIf { (cityId, focus) -> cities[cityId]?.construction?.id != focus.orderId }
         constructionSupplyNeeds.entries.removeIf { (cityId, needs) -> cities[cityId]?.construction?.id != needs.orderId }
-        preparedPlans.entries.removeIf { (cityId, prepared) -> cities[cityId]?.construction?.id != prepared.plan.id }
+        preparedPlans.removeIf { cityId, prepared -> cities[cityId]?.construction?.id != prepared.plan.id }
         constructionSites.keys.retainAll(cities.values.mapNotNull { it.construction?.id }.toSet())
         yieldedBuilderWaits.entries.removeIf { (cityId, wait) -> !wait.matches(cities[cityId]?.construction) }
         val at = now()

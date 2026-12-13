@@ -161,6 +161,11 @@ after planning the existing crew's trips. A staffing forecast reserves no
 items. A subsequent observation must issue the trip. The existing critical
 assignment rule can return a spare courier to an essential vacancy, while the
 last courier stays at the depot. This also works without garrison orders.
+When a full warehouse has no stock for the current construction request, the
+planner can forecast one direct trip to the builder hut from a reachable
+producer. The forecast checks the producer's remaining surplus, the actual
+source-to-hut route and the hut's remaining space. A blocked trip, a promised
+delivery or stock reserved for production cannot fund another courier.
 
 Population uses the same active-minute ageing and family rules after
 migration, without offline catch-up. Planning submits sites and upgrades through
@@ -436,6 +441,10 @@ maintenance and physical stock counts. Field work and maintenance each keep
 one pending pass, yielding between jobs. Movement keeps its own tick cadence.
 Chunk readiness for route envelopes is shared within a movement frame and
 invalidated by chunk events. Actual strides and arrivals still check live terrain.
+Earthwork surveys use the same fixed cube and dirt path shapes as navigation.
+Unknown shapes, farmland and waterlogged variants keep their native checks.
+The scan records the exact current block state and still checks ownership,
+protected blocks and pending receipts before admitting an edit.
 A standalone navigation owner uses the same configured
 limits. These are aggregate budgets between indivisible native calls,
 not a promise that copying collision geometry is free. Each route admits at
@@ -572,6 +581,15 @@ Storage accepts any visible valid side of its
 actual barrel. A courier shows one compact back parcel only while carrying goods;
 it remains inside the normal resident's horizontal body envelope.
 No duplicated pools, schematic cache or display transport. No schematic IO or future waiting on the gameplay thread.
+
+The store keeps verified immutable placement plans under its IO lock. The
+construction runtime keeps only the active orders' derived batches and indexes,
+keyed by city and checked against the exact plan instance and batch settings.
+Each LRU keeps four recent projects and up to sixteen within the old four-plan
+cell budget. Terrain, auxiliary positions and long block states contribute to
+that budget. Weight is computed off the gameplay thread. Save, delete and reload
+still invalidate the stored instance. Every placement verifies its captured
+schematic separately and releases it after use.
 
 Construction uses the host's paced schematic overload: at most one accepted
 block or indivisible pair every five ticks. Its primary-thread readiness check
@@ -759,6 +777,12 @@ An unassigned adult with an active home can first appear on a safe public
 cell next to that home. An explicit admission point takes priority. The depot
 remains the fallback within the same 117-candidate cap. Residents already
 present start walks at their current feet.
+While the founding hall is still a SITE, a free adult without an active home
+can arrive on the ground just outside it, including after a restart. The
+three entrance lanes share the usual limit of 13 loaded heightmap reads.
+The starting position and at least one reachable step must both be public.
+A viewer who can see the camp keeps a visible admission. This keeps arrivals
+off isolated doorway ledges and tree crowns while the first street is unfinished.
 
 When watched, free adults can choose different destinations around town,
 including the plan board, park, tavern, bakery, library and residential streets.
@@ -824,6 +848,13 @@ for a clear passage have separate observed states. Only a terminal route
 failure reports an unreachable destination. A failed idle handoff resumes
 the idle cycle after backoff. An interrupted or failed lesson releases only
 the route owned by that lesson. Leisure still grants no work cycle or resource.
+An idle collector selects a ground stack only if it fits in the ordinary bag
+in full. The existing bounded scan checks the same material, item metadata
+and stack size as the ground pickup transaction. The transaction rechecks
+each stack against the space left by earlier items in that pickup. The lower
+of the native stack limit and the 64-item resident slot limit applies to
+both checks. An empty search skips the bag, and reach checks stop at eight
+immediate pickup candidates.
 Assigned producers retain their 2–6.5s successful rest so asynchronous courier
 allocation can validate the same stationary meeting, including the fast farm lane.
 Turning reduces accumulated yaw before choosing the shortest bounded turn,
@@ -1161,7 +1192,11 @@ partial stacks/empty slots and producer meetings cannot be booked twice. Accepte
 survive unrelated city revisions; relevant native generations and domain inputs fence new
 results. Inventory events and journal writes invalidate the affected holders. The dispatcher
 coalesces requests for the affected city, including changes to courier availability and chunk
-activity. It checks eligibility every five seconds. An eligible quiet city gets a stock audit
+activity. An already known city write defers capture for 250 ms before reading
+residents or roads and leaves the admission slot free. A due production review
+can still read under an item-only receipt. A write starting during a capture
+still invalidates that observation. The dispatcher checks eligibility every five seconds.
+An eligible quiet city gets a stock audit
 on the 30-second production review interval to detect native writers that bypass events.
 Active logistics, failed production reviews and readers that need fresh stock can request an
 earlier capture. Physical observations expire after five seconds. Failed trips receive backoff.

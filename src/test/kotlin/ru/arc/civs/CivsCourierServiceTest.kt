@@ -125,6 +125,32 @@ class CivsCourierServiceTest : FunSpec({
         }
     }
 
+    test("requests arriving during a known save wait without a failed capture and resume after the cooldown") {
+        serviceScenario { h ->
+            val ready = h.city.copy(stock = Stock(), inventory = CivInventory(CivStorageMode.VIRTUAL))
+            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(ready))
+            h.start()
+            val dispatcher = CivsService::class.java.getDeclaredField("supply").also { it.isAccessible = true }
+                .get(h.service) as CivsSupplyDispatcher
+            dispatcher.remove(ready.id)
+            val save = h.service.addMember(h.player, h.paper.addPlayer("BusySupply").name)
+            save.isDone shouldBe false
+            repeat(8) {
+                dispatcher.request(ready.id)
+                dispatcher.pulse()
+            }
+            dispatcher.failure(ready.id) shouldBe null
+            dispatcher.observation(ready.id) shouldBe null
+            h.time += CivsSupplyDispatcher.COALESCE_MILLIS - 1
+            h.commit()
+            save.join()
+            dispatcher.observation(ready.id) shouldBe null
+            h.time++
+            h.tickUntil("supply request after save") { dispatcher.observation(ready.id) != null }
+            dispatcher.failure(ready.id) shouldBe null
+        }
+    }
+
     test("a resumed supply capture retires when a city save begins instead of spinning the native queue") {
         serviceScenario { h ->
             every { h.store.load() } returns CompletableFuture.completedFuture(listOf(h.city.copy(stock = Stock(), inventory = CivInventory(CivStorageMode.VIRTUAL))))

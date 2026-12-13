@@ -93,9 +93,7 @@ class CivsStore(
     private val completedReceipts = ConcurrentHashMap<UUID, UUID>()
     private val directoryReady = ConcurrentHashMap.newKeySet<UUID>()
     // Recent order/retained/preview plans only, never whole villages. All access stays under ioLock.
-    private val planCache = object : LinkedHashMap<UUID, CivPlacementPlan>(4, .75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<UUID, CivPlacementPlan>): Boolean = size > 4
-    }
+    private val planCache = CivsPlanCache(CivPlacementPlan::cacheWeight)
     private val consumedItems = CivsConsumedItems()
     private data class PlanChanges(val sequence: Long = 0, val all: Long = 0, val byId: Map<UUID, Long> = emptyMap())
     private val planChanges = AtomicReference(PlanChanges())

@@ -98,8 +98,9 @@ internal fun civsCanReachContainer(feet: Location, point: CivPosition, nearbyFoo
 
 internal fun civsGroundItemAvailable(item: Item, workerId: UUID): Boolean = item.isValid && !item.isDead &&
     item.isOnGround && item.pickupDelay <= 0 && item.canMobPickup() && item.canPlayerPickup() &&
-    (item.owner == null || item.owner == workerId) && item.itemStack.amount > 0 &&
-    !item.itemStack.type.isAir && citizenChunkReady(item.world, item.location.blockX shr 4, item.location.blockZ shr 4)
+    (item.owner == null || item.owner == workerId) && item.itemStack.let { stack ->
+        !stack.type.isAir && stack.amount in 1..minOf(stack.maxStackSize, CivResidentItem.MAX_AMOUNT)
+    } && citizenChunkReady(item.world, item.location.blockX shr 4, item.location.blockZ shr 4)
 
 /** A short real reach and clear eye ray; no ground query ever loads a chunk or collects an airborne item. */
 internal fun civsCanCollect(feet: Location, item: Item, workerId: UUID, reach: Double = 2.0): Boolean {

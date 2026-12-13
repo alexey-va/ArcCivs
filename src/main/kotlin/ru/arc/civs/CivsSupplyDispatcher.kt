@@ -85,15 +85,15 @@ internal data class CivSupplySnapshot(val cityId: UUID, val inputKey: Any,
 }
 
 /**
- * Owner-thread scheduling, acceptance and temporary reservations. Capture returns a resumable
- * owner-only supplier: null means one bounded step finished, a snapshot means capture completed.
+ * Owner-thread scheduling, acceptance and temporary reservations. A null capture defers admission
+ * during a known save. An admitted cursor returns null between bounded steps and a snapshot on completion.
  * Validation runs on the owner after pure computation, against relevant inputs rather than the
  * city's unrelated revision. Physical pickup/dropoff remain the existing durable receipts.
  */
 internal class CivsSupplyDispatcher(
     private val tasks: LifecycleTaskScope,
     nativeWork: BudgetedTaskQueue?,
-    private val capture: (UUID, Map<UUID, CivCourierPlan>) -> (() -> CivSupplySnapshot?),
+    private val capture: (UUID, Map<UUID, CivCourierPlan>) -> (() -> CivSupplySnapshot?)?,
     private val validate: (CivSupplySnapshot, Map<UUID, CivCourierPlan>) -> Boolean,
     executor: Executor? = null,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -400,7 +400,13 @@ internal class CivsSupplyDispatcher(
         city.blockedWorkers.entries.removeIf { it.value <= now }
         city.blockedTrips.entries.removeIf { it.value <= now }
         try {
-            val job = Job(city.generation, capture(id, city.plans.toMap()))
+            val step = capture(id, city.plans.toMap())
+            if (step == null) {
+                city.requested = true
+                city.after = now + COALESCE_MILLIS
+                return
+            }
+            val job = Job(city.generation, step)
             city.job = job
             job.native = nativeWork.submit({ current(id, city, job) }) {
                 val snapshot = requireNotNull(job.step).invoke()
@@ -625,8 +631,17 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
     require(snapshot.maximumTransferDistance in 1..CivsLogistics.MAX_TRANSFER_DISTANCE)
     if (snapshot.couriers.size > 48 || snapshot.workerSources.size > 48) throw CivSupplyBudget()
     val crafts = CivsCarpentry.allocate(snapshot, cancelled)
-    val stores = snapshot.stores.mapValues { (id, store) -> store.copy(desiredStock = store.desiredStock + crafts.required[id].orEmpty()) }
+    // Pickup protects both the usual local reserve and the ingredients of committed batches.
+    val stores = if (crafts.required.isEmpty()) snapshot.stores else snapshot.stores.mapValues { (id, store) ->
+        val inputs = crafts.required[id]
+        if (inputs.isNullOrEmpty()) return@mapValues store
+        val reserve = store.desiredStock.toMutableMap()
+        inputs.forEach { (material, count) -> reserve.merge(material, count, Math::addExact) }
+        store.copy(desiredStock = reserve)
+    }
     val stock = stores.mapValues { it.value.stock.toMutableMap() }
+    fun surplus(source: CivSupplyStore, material: String) =
+        ((stock[source.id]?.get(material) ?: 0L) - (source.desiredStock[material] ?: 0L)).coerceAtLeast(0)
     // Closed-stock Auto is legacy; ordinary goods become sources only after a native workplace deposit.
     val sources = snapshot.workerSources.filter { snapshot.autonomousStock }.associateBy { it.workerId }
     val excess = sources.mapValues { it.value.excess.toMutableMap() }
@@ -846,9 +861,7 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
                 for (source in stores.values) {
                     checkBudget()
                     if (source.id != warehouse.id && snapshot.directInputRoute(source, target, key.material, key.construction)) {
-                        val available = ((stock[source.id]?.get(key.material) ?: 0L) -
-                            (source.desiredStock[key.material] ?: 0L)).coerceAtLeast(0)
-                        offer(source, target, key.material, minOf(needed, available), key, directInput = true)
+                        offer(source, target, key.material, minOf(needed, surplus(source, key.material)), key, directInput = true)
                     }
                 }
         }
@@ -1010,15 +1023,32 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
                 val destination = stores[if (key.construction) reliefHuts[id] ?: continue else key.target] ?: continue
                 val material = key.material
                 if (depot.id == destination.id || depot.capacity.virtualRoom != null || destination.capacity.virtualRoom != null ||
-                    !CivsLogistics.withinRoute(snapshot.maximumTransferDistance, depot.control, destination.control) ||
-                    CivSupplyTrip(id, null, destination.id, material) in blockedTrips) continue
-                val local = stock.getValue(id)
-                val available = minOf(remaining, local[material] ?: 0L, roomFor(destination.id, material, key.construction))
-                if (available <= 0L) continue
-                val amount = minOf(available, CivsLogistics.MAX_CARGO * (slots - busy))
+                    !CivsLogistics.withinRoute(snapshot.maximumTransferDistance, depot.control, destination.control)) continue
+                val room = roomFor(destination.id, material, key.construction)
+                if (room <= 0L) continue
+                var source = depot
+                var available = if (CivSupplyTrip(id, null, destination.id, material) in blockedTrips) 0L
+                    else stock.getValue(id)[material] ?: 0L
+                if (available <= 0L) {
+                    // A full depot can still send one helper straight from a producer to the working hut.
+                    if (!key.construction || !snapshot.directInputTarget(depot, destination, true) ||
+                        roomFor(id, material) > 0L) continue
+                    for (candidate in stores.values) {
+                        if (!withinBudget()) break@relief
+                        val free = surplus(candidate, material)
+                        if (free <= 0L || candidate.id == id || !snapshot.directInputRoute(candidate, destination, material, true) ||
+                            CivSupplyTrip(candidate.id, null, destination.id, material) in blockedTrips) continue
+                        source = candidate
+                        available = minOf(free, CivsLogistics.MAX_CARGO)
+                        break
+                    }
+                    if (available <= 0L) continue
+                }
+                val amount = minOf(remaining, room, available, CivsLogistics.MAX_CARGO * (slots - busy))
                 val trips = ((amount - 1) / CivsLogistics.MAX_CARGO + 1).toInt()
                 extra[id] = busy + trips
                 depotWork[id] = busy + trips
+                val local = stock.getValue(source.id)
                 local[material] = local.getValue(material) - amount
                 reserveRoom(destination.id, material, amount)
                 remaining -= amount

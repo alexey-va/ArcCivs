@@ -121,13 +121,17 @@ internal class CivsCargoRequests(
         }
     }
 
-    fun captureSupply(cityId: UUID, retained: Map<UUID, CivCourierPlan>): () -> CivSupplySnapshot? {
+    fun captureSupply(cityId: UUID, retained: Map<UUID, CivCourierPlan>): (() -> CivSupplySnapshot?)? {
+        // A known write cannot yield a valid observation. Wait before collecting the resident and road views.
+        // An item-only receipt still permits a due production review under its original validation fence.
+        val itemReceipt = if (cityId !in records.busy) null else {
+            val receipt = storage.supplyReadReceipt(cityId) ?: return null
+            if (records.cities[cityId]?.autonomy?.paused == true || !supply.productionReviewDue(cityId, authority.now())) return null
+            receipt
+        }
         val frame = authority.settlementWorkFrame(cityId) ?: throw CivsRejection("storage-unavailable")
         val city = frame.city.takeIf { it.inventory != null || it.autonomy?.paused == false }
             ?: throw CivsRejection("storage-unavailable")
-        val itemReceipt = supplyReadReceipt(cityId)
-        if (itemReceipt != null && (city.autonomy?.paused == true || !supply.productionReviewDue(cityId, authority.now())))
-            throw CivsRejection("city-busy")
         if (CivsAutonomy.legacyStock(city)) {
             val capture = storage.startSupplyCapture(city)
             return capture@{

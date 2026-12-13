@@ -5,6 +5,7 @@ import org.bukkit.HeightMap
 import org.bukkit.World
 import org.bukkit.util.BoundingBox
 import java.util.UUID
+import kotlin.math.abs
 
 /** Owning-thread admission state, retry history and bounded native spawn selection. */
 internal class CivsCitizenAdmissions(
@@ -78,11 +79,14 @@ internal class CivsCitizenAdmissions(
     fun origin(city: Settlement, workerId: UUID, plan: CitizenPlan): CivPosition =
         admissionOrigins[workerId]?.takeIf { it.first == city.id }?.second ?: plan.spawnOrigin
 
+    private fun freeArrival(city: Settlement, worker: CivWorker, plan: CitizenPlan): Boolean =
+        plan.idleReason == "unassigned" && worker.assignment == null && !CivsResidents.isChild(worker) &&
+            worker.cargo == null && worker.pendingStock == null && worker.hasCollectedItems != true &&
+            admissionOrigins[worker.id]?.first != city.id
+
     /** The sleep fallback can also return the hall or an unassigned bed. Neither is the resident's own home. */
     fun homeEntrance(city: Settlement, worker: CivWorker, plan: CitizenPlan): CivPosition? {
-        if (plan.idleReason != "unassigned" || worker.assignment != null || CivsResidents.isChild(worker) ||
-            worker.cargo != null || worker.pendingStock != null || worker.hasCollectedItems == true ||
-            admissionOrigins[worker.id]?.first == city.id) return null
+        if (!freeArrival(city, worker, plan)) return null
         return worker.homeId?.let(city::building)?.takeIf { it.phase == BuildingPhase.ACTIVE && it.type.isResidence }?.entrance
     }
 
@@ -165,9 +169,8 @@ internal class CivsCitizenAdmissions(
         val samples = mutableListOf<CitizenSpawnSample>()
         val rejections = linkedMapOf<String, Int>()
         var inspected = 0
-        val entrance = watchedHomeOnly ?: plan?.let { current ->
-            city.workers.getOrNull(ordinal)?.let { homeEntrance(city, it, current) }
-        }
+        val worker = city.workers.getOrNull(ordinal)
+        val entrance = watchedHomeOnly ?: if (worker != null && plan != null) homeEntrance(city, worker, plan) else null
         val homeCells = if (entrance != null && (watchedHomeOnly != null ||
                 citizenChunkReady(world, entrance.x shr 4, entrance.z shr 4))) {
             // A background ticket must not turn a viewer's priority slot into an unseen resident.
@@ -177,23 +180,57 @@ internal class CivsCitizenAdmissions(
                     citizenRouteCellAllowed(city, emptySet(), point.x, point.z)
             }.toSet()
         } else emptySet()
+        val camp = if (entrance == null && city.autonomy != null && worker != null && plan != null &&
+            freeArrival(city, worker, plan)) {
+            city.buildings.firstOrNull { it.type == BuildingType.TOWN_HALL }?.takeIf { hall ->
+                hall.control == storage && civsAutonomousHallSite(city, hall) && city.construction?.buildingId != hall.id
+            }
+        } else null
+        val watchedCamp = camp != null && storage != null && citizenHasViewer(city.worldId, storage.point(), viewers, viewerRange)
+        val campExits = if (camp == null) null else mutableListOf<CivPosition>()
         // Two admissions per pulse share at most 234 candidate checks and 26 loaded heightmap reads.
         val candidates = sequence {
             yieldAll(homeCells)
             if (storage == null) return@sequence
             val nearby = citizenSpawnCandidates(storage, ordinal)
             val originalFloor = nearby.takeWhile { it.y == storage.y }.toList()
-            yieldAll(originalFloor)
-            // A buried camp can be more than four blocks below its actual outdoor footing.
-            // Resolve only these same columns; an authored interior floor still has first choice.
-            for (column in originalFloor) {
-                if (!city.contains(column.x, column.z) || !citizenChunkReady(world, column.x shr 4, column.z shr 4) ||
+            var heightReads = 0
+            fun surface(column: CivPosition): CivPosition? {
+                if (heightReads == originalFloor.size || !city.contains(column.x, column.z) ||
+                    !citizenChunkReady(world, column.x shr 4, column.z shr 4) ||
                     city.buildings.any { it.phase == BuildingPhase.ACTIVE && it.type != BuildingType.ROAD &&
-                        CivsAutonomousGeometry.horizontalContains(it.bounds, column) }) continue
+                        CivsAutonomousGeometry.horizontalContains(it.bounds, column) }) return null
+                heightReads++
                 val feetY = world.getHighestBlockYAt(column.x, column.z, HeightMap.MOTION_BLOCKING_NO_LEAVES).toLong() + 1
-                if (feetY == column.y.toLong() || feetY <= world.minHeight || feetY + 1 >= world.maxHeight) continue
-                val surface = column.copy(y = feetY.toInt())
-                if (citizenIdleTerrain(world, surface)) yield(surface)
+                if (feetY <= world.minHeight || feetY + 1 >= world.maxHeight) return null
+                return column.copy(y = feetY.toInt())
+            }
+            if (camp != null) {
+                // Before the first road, the prepared doorway can be an island above the forest floor.
+                // Try one outward step in each lane of the hall approach, within the same height budget.
+                val front = CivsAutonomousGeometry.frontage(camp)
+                val door = camp.entrance
+                fun ground(lane: Int, depth: Int): CivPosition? {
+                    val column = door.copy(x = door.x + front.x * depth + front.z * lane,
+                        z = door.z + front.z * depth - front.x * lane)
+                    if (!citizenRouteCellAllowed(city, emptySet(), column.x, column.z)) return null
+                    val feet = surface(column) ?: return null
+                    return feet.takeIf { abs(it.y.toLong() - door.y) <= CivsAutonomousTerraform.MAXIMUM_CHANGE &&
+                        world.getBlockAt(it.x, it.y - 1, it.z).type in CivsTerrainPolicy.TERRAFORM_GROUND }
+                }
+                for (lane in intArrayOf(0, -1, 1)) {
+                    val start = ground(lane, 1) ?: continue
+                    val exit = ground(lane, 2) ?: continue
+                    if (!citizenIdleTerrain(world, exit)) continue
+                    campExits?.add(exit)
+                    yield(start)
+                }
+            }
+            yieldAll(originalFloor)
+            // A buried depot can be more than four blocks below its actual outdoor footing.
+            for (column in originalFloor) {
+                val point = surface(column) ?: continue
+                if (point != column && citizenIdleTerrain(world, point)) yield(point)
             }
             yieldAll(nearby.drop(originalFloor.size))
         }.distinct().take(CITIZEN_SPAWN_CANDIDATE_LIMIT)
@@ -204,13 +241,19 @@ internal class CivsCitizenAdmissions(
                 !city.contains(point.x, point.z) -> "outside-city"
                 !citizenControlClear(city, point) -> "control-obstructed"
                 !citizenStandable(world, point) -> "not-standable"
+                camp != null && !citizenIdleTerrain(world, point) -> "unsafe-footing"
+                camp != null && !citizenRouteCellAllowed(city, emptySet(), point.x, point.z) -> "private-plot"
+                watchedCamp && !citizenHasViewer(city.worldId, point.point(), viewers, viewerRange) -> {
+                    // A visible resident can step out of view. A future building footprint is never an exit.
+                    campExits?.add(point)
+                    "sleeping"
+                }
                 entrance != null && point in homeCells &&
                     !citizenSafeIdlePosition(world, entrance, point.point(), city.buildings) -> "unsafe-footing"
                 !activeAt(city.id, world.uid, point.point(), viewers) -> "sleeping"
-                else -> {
-                    val body = citizenStandingBounds(location, 1.0)
-                    if (occupied(world.uid, body)) "occupied" else null
-                }
+                occupied(world.uid, citizenStandingBounds(location, 1.0)) -> "occupied"
+                campExits != null && !campExit(world, point, campExits) -> "no-camp-exit"
+                else -> null
             }
             if (samples.size < CITIZEN_SPAWN_SAMPLE_LIMIT || reason == null) {
                 val level = citizenChunkLoadLevel(world, point.x shr 4, point.z shr 4)
@@ -223,6 +266,17 @@ internal class CivsCitizenAdmissions(
             rejections[reason] = (rejections[reason] ?: 0) + 1
         }
         return CitizenSpawnSearch(null, at, inspected, rejections, samples, missedHome = if (storage == null) watchedHomeOnly else null)
+    }
+
+    /** Reuse the approach or an already admitted foothold; never probe more columns for a fallback. */
+    private fun campExit(world: World, point: CivPosition, exits: MutableList<CivPosition>): Boolean {
+        for (next in exits) {
+            if (abs(next.y.toLong() - point.y) > 1 ||
+                abs(next.x.toLong() - point.x) + abs(next.z.toLong() - point.z) != 1L) continue
+            if (citizenPacketStepClear(world, point.point(), next.point(), false)) return true
+        }
+        exits += point
+        return false
     }
 
     companion object {

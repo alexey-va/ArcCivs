@@ -587,6 +587,36 @@ class CivsSupplyDispatcherTest : FunSpec({
         }
     }
 
+    test("known saves leave all 48 admission slots available and retry once for coalesced requests") {
+        MockBukkitTestRuntime.open().use { paper ->
+            val tasks = LifecycleTaskScope(BukkitTaskScheduler(paper.createSimplePlugin("SupplyDeferredAdmission")))
+            val work = BudgetedTaskQueue(tasks, maximumSteps = 64, nanoTime = { 0L })
+            val ids = (1..49).map { UUID(3, it.toLong()) }
+            val attempts = mutableMapOf<UUID, Int>()
+            var now = 0L
+            val dispatcher = CivsSupplyDispatcher(tasks, work, { id, _ ->
+                attempts[id] = (attempts[id] ?: 0) + 1
+                if (now == 0L && id != ids.last()) null else ({ supplyFixture().copy(cityId = id) })
+            }, { _, _ -> true }, Executor(Runnable::run), { now })
+            try {
+                ids.forEach { dispatcher.request(it) }
+                dispatcher.pulse()
+                dispatcher.plan(ids.last(), SUPPLY_COURIER)?.cargo?.amount shouldBe 64L
+                ids.all { attempts[it] == 1 && dispatcher.failure(it) == null } shouldBe true
+                now = CivsSupplyDispatcher.COALESCE_MILLIS - 1
+                repeat(5) { dispatcher.request(ids.first()) }
+                paper.performTicks(1)
+                dispatcher.pulse()
+                attempts.values.toSet() shouldBe setOf(1)
+                now++
+                paper.performTicks(1)
+                dispatcher.pulse()
+                ids.dropLast(1).all { attempts[it] == 2 } shouldBe true
+                ids.all { dispatcher.plan(it, SUPPLY_COURIER) != null } shouldBe true
+            } finally { dispatcher.close(); work.close(); tasks.close() }
+        }
+    }
+
     test("busy capture steps release all admission slots and retry only after the short cooldown") {
         MockBukkitTestRuntime.open().use { paper ->
             val tasks = LifecycleTaskScope(BukkitTaskScheduler(paper.createSimplePlugin("SupplyBusyAdmission")))

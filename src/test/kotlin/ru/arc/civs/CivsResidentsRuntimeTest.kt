@@ -647,12 +647,21 @@ class CivsResidentsRuntimeTest : FunSpec({
         }
     }
 
-    test("idle collection walks into actual reach before one bounded pickup request") {
+    for (fullBag in listOf(false, true)) test("idle collection walks into reach for a whole stack with full bag=$fullBag") {
         residentRuntime { h ->
             h.collectionEnabled = true
             h.navigationNow = 2_000
             val start = h.owner.residentFeet(h.workerId)!!
-            val item = h.groundAt(start.clone().add(5.0, 0.0, 0.0))
+            if (fullBag) {
+                val items = List(CivsEquipment.SLOTS) { slot -> when {
+                    slot == CivsEquipment.BAG -> CivResidentItem("COAL", 60)
+                    slot > CivsEquipment.BAG -> CivResidentItem("STONE", 64)
+                    else -> null
+                } }
+                h.city = h.city.copy(workers = listOf(h.city.workers.single().copy(items = items)))
+                h.groundAt(start.clone().add(1.0, 0.0, 0.0), amount = 8)
+            }
+            val item = h.groundAt(start.clone().add(5.0, 0.0, 0.0), amount = 4)
             h.owner.pulse(2_000)
             h.groundRequests shouldBe emptyList()
             (h.routeIdentity() != null) shouldBe true // A real leisure route owns the approach.
@@ -5880,7 +5889,10 @@ internal class ResidentRuntime(val paper: MockBukkitTestRuntime, private val use
         }.also(world.threatEntities::add)
     }
 
-    fun groundAt(at: Location) = civsGroundFixture(paper, world, at, ItemStack(Material.COAL)).also(world.threatEntities::add)
+    fun groundAt(at: Location) = groundAt(at, 1)
+
+    fun groundAt(at: Location, amount: Int) =
+        civsGroundFixture(paper, world, at, ItemStack(Material.COAL, amount)).also(world.threatEntities::add)
 
     fun hit(amount: Double) = owner.damage(workerId, amount)
     fun constructionSite(): CivConstructionSite? = city.construction?.let {

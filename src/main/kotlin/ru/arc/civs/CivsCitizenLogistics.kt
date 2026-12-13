@@ -331,13 +331,19 @@ internal class CivsCitizenLogistics(
         if (night) return false
         val origin = actor.npc.location
         val radius = if (idle) 8.0 else 2.0
-        val nearby = world.getNearbyEntities(origin, radius, 2.0, radius) { it is org.bukkit.entity.Item }.asSequence()
+        val drops = world.getNearbyEntities(origin, radius, 2.0, radius) { it is org.bukkit.entity.Item }
+        if (drops.isEmpty()) {
+            if (idle) noPickupTarget(actor, now)
+            return false
+        }
+        val slots = CivsEquipment.slots(worker)
+        val nearby = drops.asSequence()
             .filterIsInstance<org.bukkit.entity.Item>().take(32)
             .filter { city.contains(it.location.blockX, it.location.blockZ) && civsGroundItemAvailable(it, worker.id) }
-            .filter { item -> CivResidentItem.of(item.itemStack)?.let { CivsEquipment.collectGround(worker, it).second > 0 } == true }
+            .filter { CivsEquipment.canCollectGround(slots, it.itemStack) }
             .sortedWith(compareBy<org.bukkit.entity.Item> { origin.distanceSquared(it.location) }.thenBy { it.uniqueId })
             .toList()
-        val reachable = nearby.filter { civsCanCollect(origin, it, worker.id) }.take(8)
+        val reachable = nearby.asSequence().filter { civsCanCollect(origin, it, worker.id) }.take(8).toList()
         if (reachable.isNotEmpty()) {
             if (actor.collectionSeek != null) routes.cancelRoute(actor)
             leisure.stopCamp(actor, "ground-pickup")
@@ -349,9 +355,7 @@ internal class CivsCitizenLogistics(
         if (!idle) return false
         val item = nearby.firstOrNull { civsCanCollect(origin, it, worker.id, 8.0) }
         if (item == null) {
-            if (actor.collectionSeek != null) routes.cancelRoute(actor)
-            actor.collectionSeek = null
-            actor.collectionRetryAt = now + 2_000
+            noPickupTarget(actor, now)
             return false
         }
         val standing = citizenCollectedItemTarget(city, world, item.location)
@@ -369,6 +373,12 @@ internal class CivsCitizenLogistics(
         }
         runtime.statuses[worker.id] = "collecting-items"
         return true
+    }
+
+    private fun noPickupTarget(actor: CitizenActor, now: Long) {
+        if (actor.collectionSeek != null) routes.cancelRoute(actor)
+        actor.collectionSeek = null
+        actor.collectionRetryAt = now + 2_000
     }
 
     private fun clearCollectedRoute(actor: CitizenActor) {

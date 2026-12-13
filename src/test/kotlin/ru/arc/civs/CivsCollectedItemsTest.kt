@@ -128,6 +128,10 @@ class CivsCollectedItemsTest : FunSpec({
         val slots = MutableList<CivResidentItem?>(CivsEquipment.SLOTS) { if (it >= CivsEquipment.BAG) CivResidentItem("STONE", 64) else null }
         slots[6] = CivResidentItem.of(custom.clone().apply { amount = 60 })
         val worker = city.workers.single().copy(items = slots)
+        CivsEquipment.canCollectGround(slots, custom) shouldBe false
+        CivsEquipment.canCollectGround(slots, custom.clone().apply { amount = 4 }) shouldBe true
+        CivsEquipment.canCollectGround(slots + listOf(null), ItemStack(Material.COAL, 4)) shouldBe false
+        CivsEquipment.canCollectGround(slots, ItemStack(Material.IRON_PICKAXE)) shouldBe false
         val (updated, moved) = CivsEquipment.collectGround(worker, requireNotNull(CivResidentItem.of(custom)))
         moved shouldBe 4
         updated.items!![6] shouldBe slots[6]!!.copy(amount = 64)
@@ -151,6 +155,30 @@ class CivsCollectedItemsTest : FunSpec({
         } }, hasCollectedItems = true)
         CivsEquipment.homeSurplus(worker, mapOf("BREAD" to 16L, "WHEAT_SEEDS" to 16L)) shouldBe mapOf(6 to 4, 7 to 4, 9 to 2)
         CivsLogistics.workerReserve(city, worker) shouldBe mapOf("BREAD" to 16L)
+    }
+
+    test("a larger native stack limit cannot overflow a 64 item resident slot") {
+        val custom = ItemStack(Material.COAL, 8).apply { editMeta { it.setMaxStackSize(99) } }
+        custom.maxStackSize shouldBe 99
+        val slots = MutableList<CivResidentItem?>(CivsEquipment.SLOTS) { if (it >= CivsEquipment.BAG) CivResidentItem("STONE", 64) else null }
+        slots[CivsEquipment.BAG] = CivResidentItem.of(custom.clone().apply { amount = 60 })
+        CivsEquipment.canCollectGround(slots, custom) shouldBe false
+        CivsEquipment.canCollectGround(slots, custom.clone().apply { amount = 4 }) shouldBe true
+        slots[CivsEquipment.BAG + 1] = null
+        CivsEquipment.canCollectGround(slots, custom) shouldBe true
+        val (updated, moved) = CivsEquipment.collectGround(city.workers.single().copy(items = slots), requireNotNull(CivResidentItem.of(custom)))
+        moved shouldBe 8
+        updated.items!![CivsEquipment.BAG] shouldBe slots[CivsEquipment.BAG]!!.copy(amount = 64)
+        updated.items[CivsEquipment.BAG + 1] shouldBe slots[CivsEquipment.BAG]!!.copy(amount = 4)
+    }
+
+    test("an oversized native item is not a pickup target and cannot reach receipt encoding") {
+        val stack = ItemStack(Material.COAL, 65)
+        val worker = city.workers.single()
+        val drop = civsGroundFixture(paper, world, Location(world, 3.5, 64.0, .5), stack)
+        CivsEquipment.canCollectGround(CivsEquipment.slots(worker), stack) shouldBe false
+        civsGroundItemAvailable(drop, worker.id) shouldBe false
+        drop.itemStack.amount shouldBe 65
     }
 
     test("native pickup leaves a partial fitting stack untouched until the whole stack fits") {

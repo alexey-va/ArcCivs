@@ -30,18 +30,25 @@ internal object CivsTerrainPolicy {
     fun naturalTerraform(block: Block): Boolean = block.type.isAir || terraformMaterial(block.type) && !block.isLiquid &&
         (block.blockData as? Waterlogged)?.isWaterlogged != true && block.state !is TileState
 
-    fun fullTerraformSupport(block: Block): Boolean = block.type.isSolid && !block.isLiquid &&
-        (block.blockData as? Waterlogged)?.isWaterlogged != true && block.collisionShape.boundingBoxes.any {
-            it.minX <= 0.0 && it.minZ <= 0.0 && it.maxX >= 1.0 && it.maxZ >= 1.0 &&
-                it.maxY >= if (block.type in setOf(Material.DIRT_PATH, Material.FARMLAND)) 15.0 / 16.0 else 1.0
+    fun fullTerraformSupport(block: Block): Boolean {
+        val type = block.type
+        if (!type.isSolid || block.isLiquid) return false
+        if (civsFixedTerrainFloor(type)) return true
+        if ((block.blockData as? Waterlogged)?.isWaterlogged == true) return false
+        val height = if (type == Material.DIRT_PATH || type == Material.FARMLAND) 15.0 / 16.0 else 1.0
+        return block.collisionShape.boundingBoxes.any {
+            it.minX <= 0.0 && it.minZ <= 0.0 && it.maxX >= 1.0 && it.maxZ >= 1.0 && it.maxY >= height
         }
+    }
 
     /** Retained paved steps are walkable; foundations still require a full supporting top face. */
     fun routeTerraformSupport(block: Block): Boolean = fullTerraformSupport(block) ||
         civsRetainedRouteStep(block.blockData)
 
-    fun passableTerraform(block: Block): Boolean = block.type.isAir ||
-        naturalTerraform(block) && block.collisionShape.boundingBoxes.isEmpty()
+    fun passableTerraform(block: Block): Boolean {
+        val type = block.type
+        return type.isAir || !civsFixedTerrainFloor(type) && naturalTerraform(block) && block.collisionShape.boundingBoxes.isEmpty()
+    }
 
     fun requireTerrainRoute(route: List<CivPosition>, building: CivBuilding, allowManualFoundation: Boolean = false) {
         if (allowManualFoundation && route.isEmpty()) return
