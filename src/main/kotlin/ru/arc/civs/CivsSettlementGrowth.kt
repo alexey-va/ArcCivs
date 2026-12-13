@@ -1,7 +1,10 @@
 package ru.arc.civs
 
+import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
+import it.unimi.dsi.fastutil.longs.LongSets
 import kotlin.math.abs
-import java.util.ArrayDeque
 
 /** Ordinary accepted buildings and one next goal determine growth; the maximum town is only a forecast. */
 internal object CivsSettlementGrowth {
@@ -57,26 +60,30 @@ internal object CivsSettlementGrowth {
         val maximumSpan = (CivsSettlementLayout.MAXIMUM_HALF_WIDTH + 10) * 2 + 1
         if (maxX.toLong() - minX + 1 !in 1L..maximumSpan.toLong() ||
             maxZ.toLong() - minZ + 1 !in 1L..maximumSpan.toLong()) return emptySet()
-        val closed = edges.flatMapTo(hashSetOf()) { box -> (box.min.x..box.max.x).flatMap { x ->
-            (box.min.z..box.max.z).map { z -> civsTerrainKey(x, z) }
-        } }
-        val exterior = hashSetOf<Long>()
-        val queue = ArrayDeque<Pair<Int, Int>>()
+        val closed = LongOpenHashSet()
+        for (box in edges) for (x in box.min.x..box.max.x) for (z in box.min.z..box.max.z)
+            closed.add(civsTerrainKey(x, z))
+        val exterior = LongOpenHashSet()
+        val queue = LongArrayFIFOQueue()
         fun add(x: Int, z: Int) {
             val key = civsTerrainKey(x, z)
-            if (x in minX..maxX && z in minZ..maxZ && key !in closed && exterior.add(key)) queue.add(x to z)
+            if (x in minX..maxX && z in minZ..maxZ && key !in closed && exterior.add(key)) queue.enqueue(key)
         }
         for (x in minX..maxX) { add(x, minZ); add(x, maxZ) }
         for (z in minZ..maxZ) { add(minX, z); add(maxX, z) }
-        while (queue.isNotEmpty()) {
-            val (x, z) = queue.removeFirst()
+        while (!queue.isEmpty) {
+            val key = queue.dequeueLong()
+            val x = (key shr 32).toInt()
+            val z = key.toInt()
             add(x - 1, z); add(x + 1, z); add(x, z - 1); add(x, z + 1)
         }
-        return buildSet {
-            for (x in minX..maxX) for (z in minZ..maxZ) {
-                val key = civsTerrainKey(x, z)
-                if (key !in closed && key !in exterior) add(key)
-            }
+        // Keep the original X-major order for all consumers, including diagnostics.
+        val area = (maxX - minX + 1) * (maxZ - minZ + 1)
+        val interior = LongLinkedOpenHashSet(area - closed.size - exterior.size)
+        for (x in minX..maxX) for (z in minZ..maxZ) {
+            val key = civsTerrainKey(x, z)
+            if (key !in closed && key !in exterior) interior.add(key)
         }
+        return LongSets.unmodifiable(interior)
     }
 }

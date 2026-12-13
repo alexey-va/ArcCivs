@@ -1046,6 +1046,7 @@ internal object CivsAutonomousGeometry {
         val entries = city.buildings.flatMap(::approach)
         val fields = city.buildings.flatMap { CivsWorksiteLayouts.field(it) + CivsWorksiteLayouts.irrigation(it) }
         val roads = access.standing(city, current.id).values
+        val reserved = entries + fields + roads
         val result = mutableListOf<CivsAutonomousCandidate>()
         // ponytail: 64 compact candidates; add terrain-aware infill only if this finite profile cannot fit.
         for (radius in listOf(18, 32, 46, 60)) for (sector in 0 until 16) {
@@ -1065,9 +1066,8 @@ internal object CivsAutonomousGeometry {
             val building = current.copy(anchor = anchor, rotation = turns * 90, bounds = box,
                 entrance = point(current.entrance), control = current.control?.let(::point))
             if (!city.contains(box.min.x, box.min.z) || !city.contains(box.max.x, box.max.z) ||
-                approach(building).any { !city.contains(it.x, it.z) } ||
-                occupied.any { overlaps(box, it, 2) } || (entries + fields + roads).any { horizontalContains(box, it) } ||
-                approach(building).any { p -> occupied.any { horizontalContains(it, p) } } ||
+                occupied.any { overlaps(box, it, 2) } || reserved.any { horizontalContains(box, it) } ||
+                approach(building).any { p -> !city.contains(p.x, p.z) || occupied.any { horizontalContains(it, p) } } ||
                 !CivsRules.workRouteWithinReach(city, building.entrance)) continue
             result += CivsAutonomousCandidate(building)
         }
@@ -1084,10 +1084,11 @@ internal object CivsAutonomousGeometry {
     fun approach(building: CivBuilding): List<CivPosition> {
         if (building.type.isInfrastructure) return listOf(building.entrance)
         val front = frontage(building)
-        return (0..3).flatMap { distance -> (-1..1).map { side ->
-            CivPosition(building.entrance.x + front.x * distance + front.z * side, building.entrance.y,
-                building.entrance.z + front.z * distance - front.x * side)
-        } }
+        return buildList(12) {
+            for (distance in 0..3) for (side in -1..1)
+                add(CivPosition(building.entrance.x + front.x * distance + front.z * side, building.entrance.y,
+                    building.entrance.z + front.z * distance - front.x * side))
+        }
     }
 
     fun frontage(building: CivBuilding): CivPosition = rotate(CivPosition(0, 0, 1), building.rotation / 90)

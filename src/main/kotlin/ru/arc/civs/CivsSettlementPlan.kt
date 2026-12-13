@@ -481,6 +481,16 @@ internal object CivsSettlementPlans {
         }
     }
 
+    private fun CivSettlementPlan.unbuiltPerimeter(retained: CivAutonomousAccess) =
+        retained.infrastructure.isEmpty() && perimeterEntrances == null &&
+            completedPerimeters.isNullOrEmpty() && plots.none { it.fortification != null }
+
+    private fun CivSettlementPlan.deferredExterior(city: Settlement): CivBuilding? {
+        val marker = deferredPerimeter?.takeIf { it.stage == "infrastructure" } ?: return null
+        return city.building(marker.plotId)?.takeIf { it.phase == BuildingPhase.ACTIVE &&
+            it.anchor == marker.plotAnchor && it.type in CivsSettlementLayout.exteriorTypes }
+    }
+
     private fun growQuarter(city: Settlement, templates: Map<BuildingType, Pair<CivBuilding, CivBuilding>>,
         surface: CivTerrainSurface, retained: CivAutonomousAccess, profile: List<BuildingType>,
         fortification: CivFortificationTemplate?): CivSettlementPlan {
@@ -496,19 +506,12 @@ internal object CivsSettlementPlans {
         var civicFallbackAvailable = paidCivicStage(city, surface, retained, profile) != null
         val exteriorTarget = profile.lastOrNull()?.takeIf { type ->
             prior != null && type in CivsSettlementLayout.exteriorTypes && profile.dropLast(1) == actual &&
-                paidInfrastructure.isEmpty() && retained.infrastructure.isEmpty() &&
-                prior.perimeterEntrances == null &&
-                prior.completedPerimeters.isNullOrEmpty() && prior.plots.none { it.fortification != null } &&
+                paidInfrastructure.isEmpty() && prior.unbuiltPerimeter(retained) &&
                 city.constructionQueue.orEmpty().isEmpty() && city.pendingControls.orEmpty().isEmpty() &&
                 CivsAutonomy.nextGoal(city)?.let { it.type == type && it.targetLevel == 1 && it.buildingId == null } == true
         }
         val freshExteriorTarget = exteriorTarget?.takeIf { prior?.deferredPerimeter == null }
-        val continuingExterior = exteriorTarget?.let {
-            prior?.deferredPerimeter?.takeIf { deferred -> deferred.stage == "infrastructure" }?.let { deferred ->
-                city.building(deferred.plotId)?.takeIf { owner -> owner.phase == BuildingPhase.ACTIVE &&
-                    owner.anchor == deferred.plotAnchor && owner.type in CivsSettlementLayout.exteriorTypes }
-            }
-        }
+        val continuingExterior = exteriorTarget?.let { prior?.deferredExterior(city) }
         val civicTarget = profile.lastOrNull()?.takeIf {
             profile.dropLast(1) == actual && !it.isInfrastructure && it !in CivsSettlementLayout.exteriorTypes && it != BuildingType.DECORATION &&
                 city.buildings.all { building -> building.phase == BuildingPhase.ACTIVE } &&
@@ -929,6 +932,11 @@ internal object CivsSettlementPlans {
             })
             val reachable: (CivTerraformOption) -> Boolean = { !bootstrap || CivsRules.workRouteWithinReach(city, it.building.entrance) }
             val standing = access.standing(navigable, id)
+            val extendFarmFrontage = type == BuildingType.FARM && occurrence == 0 &&
+                frame.gates.size == 1 && !frame.fortified && adopted?.halfWidth == frame.halfWidth &&
+                adopted.gates.singleOrNull() == frame.gates.single().passage &&
+                city.buildings.none { it.type.isInfrastructure } && adopted.unbuiltPerimeter(retained) &&
+                adopted.deferredExterior(city) != null
             var chosen: CivTerraformDraft? = null
             var firstAttempted: CivBuilding? = null
             for (infill in if (optional) listOf(false) else listOf(false, true)) {
@@ -943,7 +951,7 @@ internal object CivsSettlementPlans {
                         }).any(reachable)
                 }
                 val candidates = if (infill) CivsSettlementLayout.infill(projected, current, future, access, frame, eligible)
-                    else CivsSettlementLayout.candidates(projected, current, future, access, frame, eligible)
+                    else CivsSettlementLayout.candidates(projected, current, future, access, frame, extendFarmFrontage, eligible)
                 stages["${stage}_candidates"] = candidates.size.toString()
                 val options = CivsAutonomousTerraform.options(navigable, candidates, surface, standing = standing, rejected = { reason, at ->
                     rejected.merge(reason, 1, Int::plus)

@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import kotlin.math.abs
@@ -70,6 +71,8 @@ internal object CivsSettlementLayout {
     private const val GATE_HALF_WIDTH = 2
     private const val MAXIMUM_PIECE_LENGTH = 24
     private const val MAXIMUM_ROAD_COLUMNS = 96
+    private val exteriorOffsets = listOf(0, -8, 8, -16, 16, -24, 24, -32, 32, -36, 36)
+    private val farmOffsets = exteriorOffsets + listOf(-44, 44, -52, 52)
     private val neighbourhoods = listOf(
         setOf(BuildingType.HOUSE, BuildingType.TAVERN, BuildingType.BAKERY),
         setOf(BuildingType.SMELTERY, BuildingType.CRUSHER, BuildingType.BLACKSMITH, BuildingType.STONEMASON),
@@ -170,6 +173,7 @@ internal object CivsSettlementLayout {
 
     fun candidates(city: Settlement, current: CivBuilding, future: CivBuilding,
         access: CivAutonomousAccess = CivAutonomousAccess(), frame: CivSettlementFrame = frame(city),
+        extendFarmFrontage: Boolean = false,
         eligible: (CivBuilding) -> Boolean = { true }): List<CivsAutonomousCandidate> {
         val exterior = current.type in exteriorTypes
         val choices = mutableListOf<Pair<CivPosition, Int>>()
@@ -187,10 +191,16 @@ internal object CivsSettlementLayout {
             }
         }
         if (exterior) {
-            val offsets = if (frame.halfWidth > 56) listOf(0) + (1..5).flatMap { step ->
-                val span = (frame.halfWidth - 12) * step / 5
-                listOf(-span, span)
-            } else listOf(0, -8, 8, -16, 16, -24, 24, -32, 32, -36, 36)
+            val offsets = when {
+                frame.halfWidth > 56 -> listOf(0) + (1..5).flatMap { step ->
+                    val span = (frame.halfWidth - 12) * step / 5
+                    listOf(-span, span)
+                }
+                // A single exit may face a steep drop. Sample two more bays along that same street
+                // before ranking grades, within the existing footprint, reach and route budgets.
+                extendFarmFrontage -> farmOffsets
+                else -> exteriorOffsets
+            }
             val edge = frame.halfWidth + 8
             val flank = frame.halfWidth / 2
             // Keep a legal close frontage when the wider core puts the ordinary flank beyond work reach.
@@ -287,12 +297,17 @@ internal object CivsSettlementLayout {
         val occupied = city.buildings.filter { it.id != current.id }.map { CivsAutonomousGeometry.futureBounds(city, it) } +
             city.constructionOrders().mapNotNull { it.plannedBuilding?.takeIf { planned -> planned.id != current.id }?.bounds } +
             access.reservedFortificationPorts
-        val protected = (city.buildings.filter { it.id != current.id }.flatMap(CivsAutonomousGeometry::approach) +
-            access.standing(city, current.id).values).mapTo(hashSetOf(), ::key)
+        val protected = LongOpenHashSet()
+        for (building in city.buildings) if (building.id != current.id)
+            for (p in CivsAutonomousGeometry.approach(building)) protected.add(key(p))
+        for (p in access.standing(city, current.id).values) protected.add(key(p))
         val frontages = streetFrontages(city, access, frame)
-        val streetCells = access.routes.values.flatMap { CivsAutonomousTerraform.roadProfile(it).values }.mapTo(hashSetOf(), ::key)
-        if (reserveUnbuiltStreets && frontages.isEmpty())
-            frame.streets.flatMap { CivsAutonomousTerraform.roadProfile(streetPoints(it)).values }.mapTo(streetCells, ::key)
+        val streetCells = LongOpenHashSet()
+        fun reserveStreet(walk: List<CivPosition>) {
+            for (p in CivsAutonomousTerraform.roadProfile(walk).values) streetCells.add(key(p))
+        }
+        for (route in access.routes.values) reserveStreet(route)
+        if (reserveUnbuiltStreets && frontages.isEmpty()) for (street in frame.streets) reserveStreet(streetPoints(street))
         val frontageKeys = frontages.groupBy({ it.second }, { key(it.first) }).mapValues { it.value.toHashSet() }
         fun streetDistance(b: CivBuilding): Int? {
             val turns = b.rotation / 90
@@ -303,7 +318,15 @@ internal object CivsSettlementLayout {
         }
         // Farm frontage remains exterior; an autonomous farm may also use an ordinary bounded inner yard.
         val exterior = reserveUnbuiltStreets && current.type in exteriorTypes
-        val interior = if (exterior) emptySet() else CivsSettlementGrowth.interior(frame)
+        val interior = if (exterior) null else CivsSettlementGrowth.interior(frame)
+        // Check the whole upgrade envelope once. Infill can propose thousands of plots per district.
+        fun freeColumns(bounds: CivBox): Boolean {
+            for (x in bounds.min.x..bounds.max.x) for (z in bounds.min.z..bounds.max.z) {
+                val column = key(x, z)
+                if (column in protected || interior != null && (column !in interior || column in streetCells)) return false
+            }
+            return true
+        }
         // Small raw worksites use an available flank while the new quarter still needs wide farm parcels.
         // This only ranks the existing finite candidates; terrain, spacing and depot reach still admit them.
         val preserveWideBay = current.type in setOf(BuildingType.FORESTER, BuildingType.QUARRY) && frame.halfWidth > 56 &&
@@ -336,7 +359,12 @@ internal object CivsSettlementLayout {
             val entryOffset = rotate(current.entrance, turns)
             val anchor = CivPosition(entry.x - entryOffset.x, city.center.y, entry.z - entryOffset.z)
             fun point(p: CivPosition) = rotate(p, turns).let { CivPosition(anchor.x + it.x, anchor.y + it.y, anchor.z + it.z) }
-            return current.copy(anchor = anchor, rotation = turns * 90, bounds = box(corners(envelope).map(::point)),
+            // Quarter turns preserve opposite corners, including the authored Y range.
+            val a = point(envelope.min)
+            val b = point(envelope.max)
+            val bounds = CivBox(CivPosition(minOf(a.x, b.x), a.y, minOf(a.z, b.z)),
+                CivPosition(maxOf(a.x, b.x), b.y, maxOf(a.z, b.z)))
+            return current.copy(anchor = anchor, rotation = turns * 90, bounds = bounds,
                 entrance = point(current.entrance), control = current.control?.let(::point))
         }
         fun nearGate(b: CivBuilding) = frame.gates.minOf { manhattan(it.center, b.entrance) }
@@ -400,17 +428,15 @@ internal object CivsSettlementLayout {
             val bounds = b.bounds
             (!park || centralPark(city, b)) &&
                 city.contains(bounds.min.x, bounds.min.z) && city.contains(bounds.max.x, bounds.max.z) &&
-                CivsAutonomousGeometry.approach(b).all { city.contains(it.x, it.z) } &&
                 occupied.none { CivsAutonomousGeometry.overlaps(bounds, it, 2) } &&
-                (bounds.min.x..bounds.max.x).none { x -> (bounds.min.z..bounds.max.z).any { z -> key(x, z) in protected } } &&
-                CivsAutonomousGeometry.approach(b).none { p -> occupied.any { contains(it, p) } } &&
-                CivsAutonomousGeometry.approach(b).none { p -> frame.wallObstacles.any { contains(it, p) } } &&
                 frame.wallObstacles.none { CivsAutonomousGeometry.overlaps(bounds, it, 2) } &&
                 (if (exterior) !CivsAutonomousGeometry.overlaps(bounds, frame.core, 3) else
-                    corners(bounds).all { insideCore(frame, it, if (frame.fortified) 5 else 4) } &&
-                        (bounds.min.x..bounds.max.x).all { x -> (bounds.min.z..bounds.max.z).all { z -> key(x, z) in interior } } &&
-                        !CivsAutonomousGeometry.overlaps(bounds, frame.court) &&
-                        (bounds.min.x..bounds.max.x).none { x -> (bounds.min.z..bounds.max.z).any { z -> key(x, z) in streetCells } }) &&
+                    insideCore(frame, bounds.min, if (frame.fortified) 5 else 4) &&
+                        insideCore(frame, bounds.max, if (frame.fortified) 5 else 4) &&
+                        !CivsAutonomousGeometry.overlaps(bounds, frame.court)) &&
+                freeColumns(bounds) && CivsAutonomousGeometry.approach(b).all { p ->
+                    city.contains(p.x, p.z) && occupied.none { contains(it, p) } && frame.wallObstacles.none { contains(it, p) }
+                } &&
                 // Frontage is preferred by ranking. Infill may extend a short
                 // connected lane when every existing street plot is unavailable.
                 CivsRules.workRouteWithinReach(city, b.entrance)

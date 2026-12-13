@@ -5,7 +5,8 @@ import com.google.gson.JsonParser
 
 /** Authored, pinned work areas; live terrain is still checked before every action. */
 internal object CivsWorksiteLayouts {
-    private data class Field(val columns: Set<Pair<Int, Int>>, val bounds: CivBox?)
+    private class Field(val columns: Set<Pair<Int, Int>>, val bounds: CivBox?,
+                        val soil: List<CivPosition> = emptyList(), val water: List<CivPosition> = emptyList())
     private data class PreviousFarm(val farm: JsonObject, val bounds: CivBox)
     private data class Catalog(val sites: Map<String, JsonObject>, val fields: Map<String, Field>,
         val previousFarms: Map<String, PreviousFarm> = emptyMap())
@@ -75,11 +76,13 @@ internal object CivsWorksiteLayouts {
 
     private fun field(site: JsonObject): Field {
         val farm = site.getAsJsonObject("farm")
-        val cells = listOf("soilCells", "irrigationCells").flatMap { farm?.getAsJsonArray(it)?.map(::vector).orEmpty() }
+        val soil = farm?.getAsJsonArray("soilCells")?.map(::vector).orEmpty()
+        val water = farm?.getAsJsonArray("irrigationCells")?.map(::vector).orEmpty()
+        val cells = soil + water
         if (cells.isEmpty()) return Field(emptySet(), null)
         val min = CivPosition(cells.minOf { it.x }, cells.minOf { it.y }, cells.minOf { it.z })
         val max = CivPosition(cells.maxOf { it.x }, cells.maxOf { it.y }, cells.maxOf { it.z })
-        return Field(cells.mapTo(hashSetOf()) { it.x to it.z }, CivBox(min, max))
+        return Field(cells.mapTo(hashSetOf()) { it.x to it.z }, CivBox(min, max), soil, water)
     }
 
     fun site(building: CivBuilding): JsonObject? = catalog.sites[building.schematicId] ?: sites[building.schematicId]
@@ -173,14 +176,33 @@ internal object CivsWorksiteLayouts {
         val cells = (if (building.farmFieldVersion == CivsFarmFields.VERSION && CivsFarmFields.supported(building))
             CivsFarmFields.columns(building) else authoredField(building)?.columns)
             ?.takeIf { it.isNotEmpty() } ?: return false
+        val local = localColumn(building, x, z)
+        return local in cells || previous(building)?.bounds?.let {
+            local.first in it.min.x..it.max.x && local.second in it.min.z..it.max.z
+        } == true
+    }
+
+    private fun localColumn(building: CivBuilding, x: Int, z: Int): Pair<Int, Int> {
         val dx = x - building.anchor.x
         val dz = z - building.anchor.z
-        val (localX, localZ) = when (Math.floorMod(building.rotation / 90, 4)) {
+        return when (Math.floorMod(building.rotation / 90, 4)) {
             0 -> dx to dz; 1 -> dz to -dx; 2 -> -dx to -dz; else -> -dz to dx
         }
-        return (localX to localZ) in cells || previous(building)?.bounds?.let {
-            localX in it.min.x..it.max.x && localZ in it.min.z..it.max.z
-        } == true
+    }
+
+    /** Forestry checks the current soil and its crops at their exact heights. Only expanded farms include water. */
+    fun protectsFromForestry(building: CivBuilding, point: CivPosition): Boolean {
+        val expanded = building.farmFieldVersion == CivsFarmFields.VERSION
+        val y = point.y - building.anchor.y
+        if (expanded && CivsFarmFields.supported(building))
+            return y in 0..1 && isField(building, point.x, point.z)
+        val field = authoredField(building) ?: return false
+        val bounds = field.bounds ?: return false
+        if (y !in bounds.min.y..bounds.max.y + 1) return false
+        val (x, z) = localColumn(building, point.x, point.z)
+        if (x !in bounds.min.x..bounds.max.x || z !in bounds.min.z..bounds.max.z) return false
+        fun covers(cells: List<CivPosition>) = cells.any { it.x == x && it.z == z && y in it.y..it.y + 1 }
+        return covers(field.soil) || expanded && covers(field.water)
     }
 
     fun field(building: CivBuilding): List<CivPosition> = if (building.farmFieldVersion == CivsFarmFields.VERSION &&

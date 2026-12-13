@@ -1121,6 +1121,10 @@ an isolated attributable crown retains its existing collection behavior.
 An exhausted, unpaid stance candidate yields to later trees or planting plots;
 budget-pending candidates and paid durable jobs are retained. The worksites
 debug snapshot exposes forest cursors, capture phase and precise rejection.
+Tree probes check the catalog's local field cells at their authored heights
+through the inverse building rotation. Both soil and the block above it stay
+protected. Only expanded farms add irrigation to this forestry check. A probe
+never needs to project a whole field into world coordinates or read more blocks.
 `Settlement.forestryJobs` stores one compact state table, relative cell codes and
 cursor per mill. A field-local Base64 codec stores three bytes per cell, with
 size, coordinate and palette bounds checked before admission; fifteen maximal
@@ -1646,6 +1650,13 @@ its fresh native capture remains authoritative for placement.
 When a wider core puts the ordinary exterior flank beyond the unchanged work
 reach, a closer frontage is considered under the same wall, apron and envelope
 guards. A small worksite must leave a feasible broad farm bay available.
+If an active exterior worksite has deferred an unbuilt compact ring with one
+gate, the first farm also samples bays 44 and 52 blocks to either side of the
+depot axis. The candidate must still fit its final envelope and pass the same
+grade, reach, routing and native checks. The extra positions share the original
+64-option limit. Each search indexes protected columns and street shoulders
+once and tests a plot's upgrade envelope in one pass. The flood fill preserves
+X-major order. No terrain decision is cached across searches.
 
 The board and runtime consume this same persisted geometry. If a storage
 request arrives while the next ordinary parcel already has an adopted route,
