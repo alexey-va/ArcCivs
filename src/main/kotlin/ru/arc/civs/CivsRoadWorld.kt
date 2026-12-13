@@ -421,7 +421,8 @@ internal class CivsRoadWorld(
         world: World, settlements: List<Settlement>) {
         val targets = junction.targets(city, after = true)
         val prior = junction.targets(city, after = false).associateBy { civsTerrainKey(it.floor.x, it.floor.z) }
-        val pavement = CivsRoadMaintenance.ownedPavement(city, upkeep)
+        val pavement by lazy(LazyThreadSafetyMode.NONE) { CivsRoadMaintenance.ownedPavement(city, upkeep) }
+        val neighbours = settlements.filter { it.worldId == city.worldId }
         val projected = hashMapOf<CivPosition, BlockData>()
         fun read(p: CivPosition): Block {
             requireCivs(p.y in world.minHeight until world.maxHeight, "outside-world")
@@ -432,7 +433,7 @@ internal class CivsRoadWorld(
             val floor = target.floor
             requireCivs(city.contains(floor.x, floor.z) && world.worldBorder.isInside(
                 Location(world, floor.x + .5, floor.y.toDouble(), floor.z + .5)), "outside-border")
-            for (other in settlements.filter { it.worldId == city.worldId }) {
+            for (other in neighbours) {
                 requireCivs(other.id == city.id || !other.contains(floor.x, floor.z), "city-overlap")
                 fun column(p: CivPosition) = p.x == floor.x && p.z == floor.z
                 requireCivs(other.inventory?.containers.orEmpty().none(::column) &&
@@ -453,9 +454,11 @@ internal class CivsRoadWorld(
             val support = read(floor.copy(y = floor.y - 1))
             requireCivs(roadUpkeepGround(support) && fullTerraformSupport(support) ||
                 CivsRoadMaintenance.surface(support.blockData.asString) && civsRetainedRouteStep(support.blockData), "autonomy-no-path")
-            val cover = CivsRoadMaintenance.covers(floor, (1..CivsRoadMaintenance.MAX_CLEARANCE).map {
+            val clearance = (1..CivsRoadMaintenance.MAX_CLEARANCE).map {
                 read(floor.copy(y = floor.y + it)).blockData.asString
-            }, pavement) ?: throw CivsRejection("protected-terrain")
+            }
+            val cover = CivsRoadMaintenance.covers(floor, clearance)
+                ?: CivsRoadMaintenance.covers(floor, clearance, pavement) ?: throw CivsRejection("protected-terrain")
             requireCivs(canModify(city.owner, block, finish.material), "lands-denied")
             if (finish is Stairs || finish.material == Material.DIRT_PATH) for ((dx, dz) in listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1))
                 requireCivs(roadUpkeepSideSafe(read(floor.copy(x = floor.x + dx, z = floor.z + dz))), "protected-terrain")
@@ -505,7 +508,8 @@ internal class CivsRoadWorld(
         val profile = accepted.filterKeys { it in columns }
         val levels = accepted.mapValues { it.value.y }
         val turns = CivsSettlementLayout.turnFloors(repair.route)
-        val pavement = CivsRoadMaintenance.ownedPavement(city, upkeep)
+        val pavement by lazy(LazyThreadSafetyMode.NONE) { CivsRoadMaintenance.ownedPavement(city, upkeep) }
+        val neighbours = settlements.filter { it.worldId == city.worldId }
         val projected = hashMapOf<CivPosition, BlockData>()
         // A Block is a live handle. Never share a handle or a projected state with another capture or commit.
         val seen = if (restored == null) null else hashMapOf<CivPosition, Block>()
@@ -517,7 +521,7 @@ internal class CivsRoadWorld(
         for (floor in profile.values) {
             requireCivs(city.contains(floor.x, floor.z) && world.worldBorder.isInside(
                 Location(world, floor.x + .5, floor.y.toDouble(), floor.z + .5)), "outside-border")
-            for (other in settlements.filter { it.worldId == city.worldId }) {
+            for (other in neighbours) {
                 requireCivs(other.id == city.id || !other.contains(floor.x, floor.z), "city-overlap")
                 fun column(p: CivPosition) = p.x == floor.x && p.z == floor.z
                 requireCivs(other.inventory?.containers.orEmpty().none(::column) &&
@@ -585,9 +589,11 @@ internal class CivsRoadWorld(
                 projected[position] = Bukkit.createBlockData(Material.COBBLESTONE)
             }
             requireCivs(supported, "autonomy-no-path")
-            val cover = CivsRoadMaintenance.covers(floor, (1..CivsRoadMaintenance.MAX_CLEARANCE).map {
+            val clearance = (1..CivsRoadMaintenance.MAX_CLEARANCE).map {
                 read(floor.copy(y = floor.y + it)).blockData.asString
-            }, pavement) ?: throw CivsRejection("protected-terrain")
+            }
+            val cover = CivsRoadMaintenance.covers(floor, clearance)
+                ?: CivsRoadMaintenance.covers(floor, clearance, pavement) ?: throw CivsRejection("protected-terrain")
             requireCivs(canModify(city.owner, block, finish.material), "lands-denied")
             for (change in cover) {
                 val head = read(change.position)

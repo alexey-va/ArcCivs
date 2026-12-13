@@ -541,6 +541,12 @@ in the shared, owner-populated palette before requesting a missing shape.
 Context-dependent boxes stay per position. Movement checks the current
 block type on each step.
 
+The snapshot decoder samples BlockData once per section for each of 16
+explicitly listed materials with a single native state. Every other material
+keeps its exact per-cell data, including snowy grass, oriented deepslate and
+stairs. The lookup is local to the decoding worker. It preserves first sample
+positions and palette order without a server-thread round trip.
+
 Neighbourhoods share immutable cells within one search. A capture resolves
 support costs before publishing its dense array. Later costs replace cell
 references only in future captures. A standing node can reuse its first
@@ -559,6 +565,11 @@ with only clear space above the feet. Fire, liquid, a clipped bottom row,
 an interpolation rounding past the envelope, or a possible collision keeps
 the sample checks. Supplied geometry callbacks always retain their own reads.
 Native movement data lasts for one synchronous check.
+
+Search and packet movement share support checks on a level diagonal between
+block centres. When only the edge of a foot touches a stair at a quarter
+sample, the approach to that corner also needs support. Two such contacts
+require support across the join. Ordinary level floors keep the direct checks.
 
 When the worker can build the next set of neighbours entirely from sections
 already supplied to the search, it can advance A* immediately. At the end
@@ -1836,6 +1847,16 @@ preflight checks the final cut, support, headroom and permissions; each later
 column still requires its own exact before/after receipt. Only natural ground
 and a verified old pavement state at its original road height may be cleared.
 This preflight never supplies navigation arrival, work credit or free world writes.
+Background observation leaves a viable grade at the head of the queue.
+Until a builder selects it, observation can retry after 100 ticks or after
+a network change. Builder selection, payment and recovery still read the
+live blocks. A selected worker denied a turn in the shared eight-probe budget
+can finish that check in the background, including while a plot waits.
+The retry uses the same budget and cannot select a new job. This keeps
+infrequent builders from losing every turn to the 40-tick queue expiry.
+Old pavement ownership is resolved within the current check only if a
+support or clearance actually needs that evidence.
+
 A missing retained floor in a physical city may also restore an AIR-only vertical
 foundation down to its current solid base, within the existing 24-block terraform
 limit including the floor. Every added foundation cell costs one additional
@@ -1907,6 +1928,15 @@ It preserves the mine cursor format, supplies, ordinary tool use and drops.
 Before and after, a reserve cycle produces one item in six seconds. Physical
 excavation can replace that cycle, with no second payout. Vault, emeralds,
 tokens and player XP receive no direct credit in either case.
+
+After a V7 upgrade, an existing dry pocket just under the paid landing
+can prevent the first two rungs from being installed. A miner standing
+at the authored approach may line one exposed cell at a time, consuming
+one carried cobblestone per wall. Every receipt rechecks the roof, backing,
+exterior, dry pocket, reach and exact stance. The backing and ladder remain
+separate paid actions. Damaged cover, fluids or another unsafe opening
+retain the original refusal. This does not change order thresholds or
+item, currency or XP rates. Lining awards no drops.
 
 ## Settlement commerce
 

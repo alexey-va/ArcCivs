@@ -526,10 +526,11 @@ internal class CivsTownHallApproach private constructor(
         private const val DEPTH = 10
         private const val SIDE = 4
         private val hash = Regex("[0-9a-f]{64}")
-        fun air(data: String) = data in setOf("minecraft:air", "minecraft:void_air", "minecraft:cave_air")
-        fun cover(data: String) = data.substringBefore('[') in setOf("minecraft:short_grass", "minecraft:fern", "minecraft:tall_grass",
+        fun air(data: String) = data == "minecraft:air" || data == "minecraft:void_air" || data == "minecraft:cave_air"
+        private val groundCover = setOf("minecraft:short_grass", "minecraft:fern", "minecraft:tall_grass",
             "minecraft:large_fern", "minecraft:poppy", "minecraft:dandelion", "minecraft:cornflower", "minecraft:azure_bluet",
             "minecraft:oxeye_daisy", "minecraft:leaf_litter", "minecraft:snow", "minecraft:wildflowers")
+        fun cover(data: String) = data.substringBefore('[') in groundCover
 
         fun capture(city: Settlement, plans: Map<UUID, CivRetainedPlanSource>, routes: Map<UUID, List<CivPosition>>): CivHallApproach? {
             val hall = city.buildings.singleOrNull { it.phase == BuildingPhase.ACTIVE && it.type == BuildingType.TOWN_HALL } ?: return null

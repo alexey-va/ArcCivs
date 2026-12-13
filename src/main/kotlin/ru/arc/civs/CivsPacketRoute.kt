@@ -960,8 +960,7 @@ internal class CitizenPacketRoute(
     }
 
     private fun flatSupportClear(from: CitizenPoint, to: CitizenPoint, movingEnd: Boolean = false): Boolean {
-        val endpointSupport = if (movingEnd) null else { point: CitizenPoint -> citizenPacketSupported(world, point) }
-        return citizenFlatSupportClear(from, to, endpointSupport) { citizenWalkingSupported(world, it) }
+        return citizenFlatWalkClear(from, to, movingEnd) { sample, climb -> citizenPacketSupported(world, sample, climb) }
     }
 
     internal fun releaseGrapple() {

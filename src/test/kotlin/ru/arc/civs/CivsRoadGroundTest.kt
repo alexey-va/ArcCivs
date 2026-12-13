@@ -4,6 +4,7 @@ import com.google.gson.Gson
 import io.kotest.assertions.throwables.shouldThrowAny
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import ru.arc.core.BukkitTaskScheduler
@@ -74,6 +75,87 @@ class CivsRoadGroundTest : FunSpec({
         val jobs = CivsRoadMaintenance.prepare(orphan, live).targets
         jobs.none { cut.near(it.floor) } shouldBe true
         jobs.any { it.source.id == other.id && it.floor.x == 10 && it.floor.z == 15 } shouldBe true
+    }
+
+    for (available in listOf(false, true))
+    test("one live grade leaves the next probe to its worker even before background retry, available=$available") {
+        val (city, saved) = groundStreet(-1)
+        val network = CivsRoadMaintenance.prepare(city, listOf(saved))
+        val cut = network.targets.single { it.routeOverride != null }
+        val native = mockk<CivsWorld>()
+        var tick = 0
+        val probes = mutableListOf<Int>()
+        var live = true
+        every { native.captureRoadUpkeep(any(), any(), any(), any()) } answers {
+            thirdArg<CivRoadUpkeep>() shouldBe cut
+            probes += tick
+            if (live) roadAdmissionWork(city, cut) else null
+        }
+        val roads = CivsRoadMaintenance(native, registerSurface = { _, _ -> }) { tick }
+        roads.publish(city, network)
+        repeat(5) {
+            roads.backfillSurfaces(city) { available }
+            tick += 10
+        }
+        probes shouldBe listOf(0)
+        roads.requirements(city) shouldBe emptyMap()
+        roads.admitDevelopment(city) shouldBe false
+        val worker = city.workers.single()
+        val first = requireNotNull(roads.plan(city, worker))
+        first.upkeep shouldBe cut
+        probes shouldBe listOf(0, 50)
+        tick = 200
+        roads.backfillSurfaces(city) { available }
+        probes shouldBe listOf(0, 50)
+        roads.plan(city, worker) shouldBe first
+        probes shouldBe listOf(0, 50, 200)
+        live = false
+        tick++
+        roads.plan(city, worker) shouldBe null
+        probes shouldBe listOf(0, 50, 200, 201)
+        roads.admitDevelopment(city) shouldBe true
+    }
+
+    test("an idle grade observer leaves the same tick available to another town") {
+        val (city, saved) = groundStreet(-1)
+        val other = roadAdmissionCity()
+        val native = mockk<CivsWorld>()
+        every { native.captureRoadUpkeep(any(), any(), any(), any()) } answers { roadAdmissionWork(firstArg(), thirdArg()) }
+        val roads = CivsRoadMaintenance(native, registerSurface = { _, _ -> }) { 0 }
+        roads.publish(city, CivsRoadMaintenance.prepare(city, listOf(saved)))
+        roads.publish(other, roadAdmissionNetwork(other))
+        roads.backfillSurfaces(city) { false }
+        requireNotNull(roads.plan(other, other.workers.single())).workerId shouldBe other.workers.single().id
+        verify(exactly = 2) { native.captureRoadUpkeep(any(), any(), any(), any()) }
+    }
+
+    for (height in listOf(-1, 3))
+    test("fresh network and normal retry reopen observation, refused cut releases development, height=$height") {
+        val (city, saved) = groundStreet(height)
+        val prepared = CivsRoadMaintenance.prepare(city, listOf(saved))
+        val cut = prepared.targets.single { it.routeOverride != null }
+        val network = prepared.copy(targets = listOf(cut))
+        val native = mockk<CivsWorld>()
+        var tick = 0
+        val probes = mutableListOf<Int>()
+        every { native.captureRoadUpkeep(any(), any(), any(), any()) } answers {
+            probes += tick
+            if (tick < 101) roadAdmissionWork(city, thirdArg()) else null
+        }
+        val roads = CivsRoadMaintenance(native, registerSurface = { _, _ -> }) { tick }
+        roads.publish(city, network)
+        roads.backfillSurfaces(city)
+        tick++
+        roads.publish(city, network.copy())
+        roads.backfillSurfaces(city)
+        roads.admitDevelopment(city) shouldBe false
+        repeat(12) {
+            tick += 10
+            roads.backfillSurfaces(city)
+        }
+        probes shouldBe listOf(0, 1, 101)
+        roads.admitDevelopment(city) shouldBe true
+        roads.requirements(city) shouldBe emptyMap()
     }
 
     test("restore three lanes in either direction by normal, exactly paid, restartable column receipts") {
@@ -182,7 +264,7 @@ class CivsRoadGroundTest : FunSpec({
     }
 })
 
-private fun groundStreet(height: Int, world: UUID = UUID(389, 2)): Pair<Settlement, CivPlacementPlan> {
+internal fun groundStreet(height: Int, world: UUID = UUID(389, 2)): Pair<Settlement, CivPlacementPlan> {
     val hall = CivBuilding(UUID(389, 3), BuildingType.TOWN_HALL, 1, CivPosition(0, 64, -4), 0, "fixture/hall",
         CivBox(CivPosition(-4, 64, -8), CivPosition(4, 70, -1)), CivPosition(0, 65, 0), BuildingPhase.ACTIVE)
     val builder = hall.copy(id = UUID(389, 4), type = BuildingType.BUILDER_HUT, anchor = CivPosition(-30, 64, 0),

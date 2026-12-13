@@ -32,7 +32,7 @@ internal data class CivMineSafetyScan(val building: CivBuilding, val target: Civ
     val sections: Map<String, Long> = emptyMap(),
     var next: Int = 0, val deferredAirWalls: MutableSet<CivPosition> = hashSetOf())
 internal data class CivMineProtection(val exposed: CivPosition, val block: CivPosition, val material: Material?,
-    val transferFooting: Boolean = false)
+    val transferFooting: Boolean = false, val liningOrdinal: Int? = null)
 
 
 /** Retained mine execution, cover probes, paid safety frontier and receipt authority. */
@@ -382,7 +382,16 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
             CivsMinePlan.forBuilding(building, it.version)?.expectedAt(local, it.nextStep, it.sectionSteps.orEmpty(), building.rotation)
         } == cell.after
         // Removing an exact paid block reuses its existing mine opening instead of requiring untouched ground above it.
-        if (generatorFace || restoredSolid || ownedBefore && after.isAir) return true
+        if (generatorFace || restoredSolid) return true
+        if (ownedBefore && after.isAir) {
+            // A paid landing wall still separates the shaft from the open pocket until widening is independently safe.
+            val step = plan.steps[ordinal]
+            val lined = step.branch == "landing" && step.point == local && step.floor == 1 &&
+                saved?.seals?.get(CivsMineProgress.key(local)) == cell.before && saved.levels?.singleOrNull()?.version == 7 &&
+                liningRow(building, plan, plan.backing.copy(y = local.y)) &&
+                kotlin.math.abs(local.x - plan.bottom.x) + kotlin.math.abs(local.z - plan.bottom.z) == 1
+            if (!lined) return true
+        }
         // Tie cover-free AIR repair to the saved excavation or its adjoining rung; ready body cuts keep their cover.
         val previous = plan.steps.getOrNull(ordinal - 1)
         val currentSeal = plan.version == 7 && sealing && before.isAir && cell.after == "minecraft:cobblestone" &&
@@ -657,7 +666,18 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
             if (plan.version == 7 && cell.after.startsWith("minecraft:ladder["))
                 requireCivs(supportedRung(building, world, plan, cell.position.y - building.anchor.y)
                     ?: throw CivsRejection("chunks-unloaded"), "stale-worksite")
+            if (cell.after.startsWith("minecraft:ladder[") && requiresLiningStance(city, building, work)) {
+                val rung = CivsMinePlan.localPoint(building, cell.position)
+                requireCivs(!work.remoteWork && work.standing == cell.position.copy(y = cell.position.y + 1) &&
+                    safeLinedRung(city, building, world, plan, rung, requireNotNull(saved), ordinal, false) &&
+                    approaches.workAccessible(city, building, world, work) == true, "stale-worksite")
+            }
             val sealing = work.status == "securing-mine"
+            // An ordinary support receipt must install and complete its authored backing, never a lateral wall.
+            if (!sealing && work.miningOrdinal != null && cell.after == "minecraft:cobblestone" &&
+                liningRow(building, plan, plan.steps[ordinal].point) && plan.steps[ordinal].shaftSupport)
+                requireCivs(cell.position == CivsWorksiteLayouts.point(building, plan.steps[ordinal].point) &&
+                    plan.completed(ordinal, work.miningStep ?: 0L, work.miningSections.orEmpty()), "stale-worksite")
             if (sealing) {
                 val origins = work.miningFrontier?.let(::listOf) ?: listOfNotNull(
                     plan.steps.getOrNull((work.miningAccessStep ?: work.miningStep ?: 0).toInt())?.point,
@@ -667,7 +687,14 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
                     mineFrontier(city, building, world, plan, origin,
                     work.miningExcavation?.let(::setOf).orEmpty(), accessStep = work.miningAccessStep ?: work.miningStep ?: 0,
                     reserved = reserved, sectionSteps = work.miningAccessSections.orEmpty())?.any {
-                        it.block == local && (it.material?.createBlockData()?.asString == cell.after ||
+                        it.block == local && (it.liningOrdinal == null || it.liningOrdinal == work.miningOrdinal &&
+                            !work.remoteWork && !work.autonomousVisual && !work.miningGenerator && work.miningFrontier == origin &&
+                            work.focus == cell.position && work.miningSections == sections && work.miningStep == access &&
+                            work.durationMillis == 2_000L && work.miningDeferredSeals.isNullOrEmpty() &&
+                            work.changes.size == 1 && work.inputs == mapOf("COBBLESTONE" to 1L) && work.outputs.isEmpty() &&
+                            work.standing == CivsWorksiteLayouts.point(building, it.exposed.copy(y = it.exposed.y + 1)) &&
+                            approaches.workAccessible(city, building, world, work) == true) &&
+                            (it.material?.createBlockData()?.asString == cell.after ||
                             clearingLava && it.material == null && local in plan.positions)
                     } == true }, "stale-worksite")
             }
@@ -1142,7 +1169,11 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
             costs.keys.firstOrNull { !autonomous && CivsEquipment.plainCount(worker, it) < 1 }?.let { material ->
                 return prepareQuarry(city, worker, building, world, material)
             }
+            val lined = !excavating && supportWork == Material.LADDER && linedRung(building, geometry, state, local)
+            if (lined && !safeLinedRung(city, building, world, geometry, local, requireNotNull(state), ordinal, true))
+                return context.blocked(worker, "worksite-protected", point = point, reason = "mine-lower-frontier")
             val standing = beside(city, worker, building, world, point, ladder = true,
+                requiredStanding = if (lined) point.copy(y = point.y + 1) else null,
                 miningStep = if (excavating) next - 1 else next, miningAccessStep = next - 1,
                 preferred = step.approach?.let { CivsWorksiteLayouts.point(building, it) }) ?: return null
             val outputs = if (autonomous || block.type.isAir) emptyMap() else drops(block, tool(worker))
@@ -1224,6 +1255,9 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
         val sides = listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
         val effect = excavations.singleOrNull() ?: around
         val connected = hashSetOf<CivPosition>()
+        // Reuse only materials from this invocation's two-row survey. A receipt always surveys again.
+        val interior = if (excavations.isEmpty() && liningRow(building, geometry, around))
+            HashMap<CivPosition, Material>(24) else null
         val landings = listOfNotNull(geometry.entranceLanding) + geometry.floors
         // Deep access is a narrow ladder until its spine is paid; enclose that passage locally.
         // The frozen V5 rows retain their wider frontier, including the upper boundary row.
@@ -1249,7 +1283,10 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
                         context.blocked(worker, "worksite-unloaded", point = observed, reason = "hazard-neighbour-unavailable")
                         return null
                     }
-                    if (block.type.isAir || block.type == Material.LADDER || block.type == Material.TORCH) open += local
+                    val type = block.type
+                    if (interior != null && kotlin.math.abs(x - geometry.bottom.x) <= 1 &&
+                        kotlin.math.abs(z - geometry.bottom.z) <= 1) interior[local] = type
+                    if (type.isAir || type == Material.LADDER || type == Material.TORCH) open += local
                 }
             }
             val pending = ArrayDeque(open.filter { local ->
@@ -1266,7 +1303,7 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
                 pending.addAll(neighbours.filter { it in open && it !in connected })
             }
         }
-        return buildList {
+        val frontier = buildList {
             if ((effect.x to effect.z) in geometry.shaftColumns) {
                 if (effect.y == geometry.transferFeetY) {
                     // Legacy air can expose this row before its later paid floor steps.
@@ -1341,6 +1378,108 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
             if (geometry.version == 7 && task.material == Material.COBBLESTONE &&
                 cappedSurfaceRailingHeadroom(city, building, world, geometry, task)) task.copy(material = null) else task
         }.also { check(it.size <= 54 + geometry.transferFloor.size) }
+        // Keep the entire exterior frontier. One paid interior wall can disconnect a pre-existing air pocket.
+        if (interior == null || frontier.isEmpty() || frontier.size >= 54) return frontier
+        val lining = upgradeLining(city, building, world, geometry, around, spineCount.toInt(), sides, frontier,
+            interior, worker != null) ?: return frontier
+        val wall = lining.wall ?: return frontier
+        return listOf(MineProtection(lining.shaft, wall, Material.COBBLESTONE, liningOrdinal = lining.ordinal)) + frontier
+    }
+
+    private data class UpgradeLining(val shaft: CivPosition, val ordinal: Int, val wall: CivPosition?)
+
+    private fun safeLinedRung(city: Settlement, building: CivBuilding, world: World, plan: CivsMinePlan, rung: CivPosition,
+        saved: CivMinePlanState, ordinal: Int, budgeted: Boolean): Boolean {
+        val count = plan.sectionCount("spine", saved.nextStep, saved.sectionSteps.orEmpty()).toInt()
+        val lining = upgradeLining(city, building, world, plan, plan.backing.copy(y = rung.y), count, LINING_SIDES,
+            emptyList(), emptyMap(), budgeted) ?: return false
+        return lining.wall == null && lining.ordinal + 1 == ordinal && lining.shaft == rung
+    }
+
+    /** Enclose an already open approach from the last paid ladder. This never approves a cut or a liquid replacement. */
+    private fun upgradeLining(city: Settlement, building: CivBuilding, world: World, plan: CivsMinePlan, backing: CivPosition,
+        count: Int, sides: List<Pair<Int, Int>>, frontier: List<MineProtection>, interior: Map<CivPosition, Material>,
+        budgeted: Boolean): UpgradeLining? {
+        if (city.inventory?.mode != CivStorageMode.PHYSICAL) return null
+        val saved = city.minePlans?.get(building.id.toString()) ?: return null
+        val previous = saved.levels?.singleOrNull() ?: return null
+        val old = previous.building
+        val cap = plan.ladderAt(plan.transferFeetY - 1)
+        if (saved.version != 7 || previous.version != 7 || previous.excavation != cap || saved.excavation != cap ||
+            old.id != building.id || old.level != 1 || old.type != building.type || old.phase != BuildingPhase.ACTIVE ||
+            old.anchor != building.anchor || old.rotation != building.rotation) return null
+        val prior = CivsMinePlan.forBuilding(old) ?: return null
+        val sections = previous.sectionSteps ?: return null
+        val paid = prior.sectionCount("spine", previous.nextStep, sections).toInt()
+        val current = plan.sectionCount("spine", saved.nextStep, saved.sectionSteps ?: return null).toInt()
+        val spine = plan.sections.getValue("spine")
+        val ordinal = spine.getOrNull(count) ?: return null
+        if (prior.bottom != plan.bottom || prior.facing != plan.facing || prior.center != plan.center ||
+            paid != plan.upperSpine.size + 2 || plan.steps[ordinal].point != backing || !plan.steps[ordinal].shaftSupport ||
+            current != count && !(current == 0 && count == paid && saved.nextStep == 0L && saved.sectionSteps.isEmpty())) return null
+        fun native(local: CivPosition): Block? {
+            if (budgeted && context.mineChecksRemaining > 0) context.mineChecksRemaining--
+            return observeMineHazard(world, CivsWorksiteLayouts.point(building, local))
+        }
+        fun typeAt(point: CivPosition) = interior[point] ?: native(point)?.type
+        fun rock(type: Material) = CivsMineSafety.natural(type) && type.isOccluding && !type.hasGravity()
+        val shaft = plan.ladderAt(backing.y)
+        if (typeAt(shaft)?.isAir != true) return null
+        if (budgeted) context.mineChecksRemaining = (context.mineChecksRemaining - plan.upperSpine.size).coerceAtLeast(0)
+        if (earlySurfaceObstruction(building, world, plan, false) != null) return null
+        // Every cell of the paid floor must still close the roof. Only the backing can retain sound native rock.
+        val support = plan.backing.copy(y = cap.y)
+        for (x in cap.x - 1..cap.x + 1) for (z in cap.z - 1..cap.z + 1) {
+            val point = CivPosition(x, cap.y, z)
+            val expected = prior.expectedAt(point, previous.nextStep, sections, old.rotation) ?: return null
+            if (point == cap) {
+                if (native(point)?.blockData?.asString != expected || !expected.startsWith("minecraft:ladder[")) return null
+            } else {
+                val type = typeAt(point) ?: return null
+                if (expected != "minecraft:cobblestone" || type != Material.COBBLESTONE && !(point == support && rock(type))) return null
+            }
+        }
+        fun wallAt(point: CivPosition, type: Material): Boolean {
+            if (saved.seals?.get(CivsMineProgress.key(point)) == "minecraft:cobblestone") return type == Material.COBBLESTONE
+            return rock(type) || type == Material.COBBLESTONE &&
+                plan.expectedAt(point, saved.nextStep, saved.sectionSteps) == "minecraft:cobblestone"
+        }
+        for (y in cap.y - 1 downTo backing.y + 1) {
+            val rung = plan.ladderAt(y)
+            val expected = plan.expectedAt(rung, saved.nextStep, saved.sectionSteps, building.rotation) ?: return null
+            if (native(rung)?.blockData?.asString != expected || !expected.startsWith("minecraft:ladder[")) return null
+            for ((dx, dz) in sides) {
+                val point = rung.copy(x = rung.x + dx, z = rung.z + dz)
+                if (!wallAt(point, typeAt(point) ?: return null)) return null
+            }
+        }
+        // The connected-air scan omits a flooded corner, the block below the shaft and cells hidden by each wall.
+        fun dry(point: CivPosition): Boolean {
+            val type = typeAt(point) ?: return false
+            return type.isAir || rock(type)
+        }
+        for (dx in -1..1) for (dz in -1..1) {
+            val p = shaft.copy(x = shaft.x + dx, z = shaft.z + dz)
+            if (!dry(p.copy(y = p.y - 1)) || dx != 0 && dz != 0 && !dry(p)) return null
+        }
+        var wall: CivPosition? = null
+        for ((dx, dz) in sides) {
+            if (!dry(shaft.copy(x = shaft.x + 2 * dx, z = shaft.z + 2 * dz))) return null
+            val point = shaft.copy(x = shaft.x + dx, z = shaft.z + dz)
+            val type = typeAt(point) ?: return null
+            if (type.isAir) {
+                if (wall == null) wall = point
+            } else if (!wallAt(point, type)) return null
+        }
+        if (wall == null) return UpgradeLining(shaft, ordinal, null)
+        var pocket = false
+        for (task in frontier) {
+            if (task.block.y != backing.y) continue
+            val block = native(task.block) ?: return null
+            if (block.type.isAir && task.material == Material.COBBLESTONE) pocket = true
+            else if (!rock(block.type)) return null
+        }
+        return if (pocket) UpgradeLining(shaft, ordinal, wall) else null
     }
 
     fun mineExposed(task: MineProtection, excavations: Set<CivPosition>, opening: Block): Boolean {
@@ -1445,6 +1584,10 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
                 context.blocked(worker, "searching-work")
                 return@repeat
             }
+            if (task.liningOrdinal != null && (execution?.ordinal != task.liningOrdinal || !block.type.isAir)) {
+                mineSafety.remove(worker.id)
+                return context.blocked(worker, "searching-work")
+            }
             if (task.transferFooting && !block.type.isAir) { scan.next++; return@repeat }
             if (!mineProtectionNeeded(block, task.material)) { scan.next++; return@repeat }
             if (task.material == null) {
@@ -1471,7 +1614,9 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
             val miningStep = city.minePlans?.get(building.id.toString())?.takeIf { it.version == CivsMinePlan.VERSION }?.nextStep ?: 0L
             val standing = beside(city, worker, building, world, point, ladder = true, miningStep = miningStep,
                 miningAccessStep = effectiveProgress,
+                requiredStanding = if (task.liningOrdinal == null) null else exposed.copy(y = exposed.y + 1),
                 preferred = step.approach?.let { CivsWorksiteLayouts.point(building, it) }) ?: run {
+                if (task.liningOrdinal != null) return null
                 if (!context.spotSearchPending && task.transferFooting && context.currentNeed(city, worker)?.status == "worksite-no-access") {
                     scan.next++
                     context.blocked(worker, "searching-work")
@@ -1525,9 +1670,10 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
     private fun beside(city: Settlement, worker: CivWorker, building: CivBuilding, world: World, target: CivPosition,
         allowOwn: Boolean = true, ladder: Boolean = false, miningStep: Long? = null,
         preferred: CivPosition? = null, miningAccessStep: Long? = miningStep,
-        capture: (() -> CivWorldWork?)? = null, allowRemote: Boolean = true): CivWorkApproach? =
+        capture: (() -> CivWorldWork?)? = null, allowRemote: Boolean = true,
+        requiredStanding: CivPosition? = null): CivWorkApproach? =
         approaches.beside(city, worker, building, world, target, allowOwn, ladder, miningStep, preferred,
-            miningAccessStep, capture, allowRemote, mineExecutions[building.id])
+            miningAccessStep, capture, allowRemote, mineExecutions[building.id], requiredStanding)
 
     private fun work(worker: CivWorker, building: CivBuilding, approach: CivWorkApproach, changes: List<CivPlanBlock>,
         inputs: Map<String, Long> = emptyMap(), outputs: Map<String, Long> = emptyMap(), status: String,
@@ -1543,6 +1689,33 @@ internal class CivsMineWorksite(context: CivsWorksiteContext, approaches: CivsWo
     private fun position(block: Block) = CivPosition(block.x, block.y, block.z)
 
     companion object {
+        private val LINING_SIDES = listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
+        private fun liningRow(building: CivBuilding, plan: CivsMinePlan, point: CivPosition) =
+            plan.version == 7 && building.level == 2 && point.x == plan.backing.x && point.z == plan.backing.z &&
+                point.y > plan.floors.first().feetY && point.y < plan.transferFeetY - 1
+
+        private fun linedRung(building: CivBuilding, plan: CivsMinePlan, saved: CivMinePlanState?, point: CivPosition): Boolean {
+            if (!liningRow(building, plan, plan.backing.copy(y = point.y)) || point != plan.ladderAt(point.y) ||
+                saved?.levels?.singleOrNull()?.version != 7) return false
+            val seals = saved.seals ?: return false
+            return LINING_SIDES.any { (dx, dz) ->
+                val wall = point.copy(x = point.x + dx, z = point.z + dz)
+                wall != plan.backing.copy(y = point.y) && seals[CivsMineProgress.key(wall)] == "minecraft:cobblestone"
+            }
+        }
+
+        fun requiresLiningStance(city: Settlement, building: CivBuilding, work: CivWorldWork): Boolean {
+            if (building.type != BuildingType.QUARRY || building.level != 2 || work.miningPlanVersion != 7) return false
+            val plan = CivsMinePlan.forBuilding(building) ?: return false
+            val cell = work.changes.singleOrNull() ?: return false
+            val local = CivsMinePlan.localPoint(building, cell.position)
+            if (cell.after.startsWith("minecraft:ladder["))
+                return linedRung(building, plan, city.minePlans?.get(building.id.toString()), local)
+            val origin = work.miningFrontier ?: return false
+            val shaft = plan.ladderAt(origin.y)
+            return work.status == "securing-mine" && liningRow(building, plan, origin) && local.y == origin.y &&
+                kotlin.math.abs(local.x - shaft.x) + kotlin.math.abs(local.z - shaft.z) == 1
+        }
         private const val SURFACE_RAILING = "0/shaft/railing"
         private const val LOWER_WORK_BEFORE_RAIL_CHECK = 8
         private val EARLY_SURFACE_SECTIONS = listOf("0/shaft/entrance", "0/shaft/opening")

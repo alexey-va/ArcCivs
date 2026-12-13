@@ -219,7 +219,10 @@ internal fun citizenPacketSupported(world: World, point: CitizenPoint, allowClim
 
 /** Foot contacts carry a packet across inset seams and the low half of a stair beside full ground. */
 internal inline fun citizenWalkingSupported(point: CitizenPoint, supported: (CitizenPoint, Boolean) -> Boolean): Boolean {
-    if (supported(point, true)) return true
+    return supported(point, true) || citizenWalkingContact(point, supported)
+}
+
+internal inline fun citizenWalkingContact(point: CitizenPoint, supported: (CitizenPoint, Boolean) -> Boolean): Boolean {
     val offset = .15
     if (floor(point.x - offset) != floor(point.x + offset) &&
         supported(point.copy(x = point.x - offset), false) && supported(point.copy(x = point.x + offset), false) ||
@@ -238,6 +241,32 @@ internal inline fun citizenWalkingSupported(point: CitizenPoint, supported: (Cit
     val cornerX = point.x + if (point.x - x < .5) -foot else foot
     val cornerZ = point.z + if (point.z - z < .5) -foot else foot
     return floor(cornerX) != x && floor(cornerZ) != z && supported(point.copy(x = cornerX, z = cornerZ), false)
+}
+
+/** At a diagonal stair join the two quarter samples can rest on opposite high treads
+ * without meeting over the low halves. Probe each side beyond the .298 foot reach. */
+internal inline fun citizenFlatWalkClear(from: CitizenPoint, to: CitizenPoint, movingEnd: Boolean = true,
+                                        crossinline supported: (CitizenPoint, Boolean) -> Boolean): Boolean {
+    val dx = to.x - from.x
+    val dz = to.z - from.z
+    if (abs(dx) == 1.0 && abs(dz) == 1.0 && from.y == to.y &&
+        from.x == floor(from.x) + .5 && from.z == floor(from.z) + .5) {
+        if (!supported(to, true) && (!movingEnd || !citizenWalkingContact(to, supported))) return false
+        val first = CitizenPoint(from.x + dx * .25, from.y, from.z + dz * .25)
+        val firstDirect = supported(first, true)
+        if (!firstDirect && !citizenWalkingContact(first, supported)) return false
+        val last = CitizenPoint(from.x + dx * .75, from.y, from.z + dz * .75)
+        val lastDirect = supported(last, true)
+        if (!lastDirect && !citizenWalkingContact(last, supported)) return false
+        if (!firstDirect && !lastDirect &&
+            (!citizenWalkingSupported(CitizenPoint(from.x + dx / 3, from.y, from.z + dz / 3), supported) ||
+             !citizenWalkingSupported(CitizenPoint(to.x - dx / 3, to.y, to.z - dz / 3), supported))) return false
+        // At an outer corner the other block can carry the quarter sample but not the approach to the centre.
+        return (firstDirect || citizenWalkingSupported(CitizenPoint(from.x + dx * .125, from.y, from.z + dz * .125), supported)) &&
+            (lastDirect || citizenWalkingSupported(CitizenPoint(to.x - dx * .125, to.y, to.z - dz * .125), supported))
+    }
+    val endpoint = if (movingEnd) null else { point: CitizenPoint -> supported(point, true) }
+    return citizenFlatSupportClear(from, to, endpoint) { citizenWalkingSupported(it, supported) }
 }
 
 internal fun citizenWalkingSupported(world: World, point: CitizenPoint): Boolean =

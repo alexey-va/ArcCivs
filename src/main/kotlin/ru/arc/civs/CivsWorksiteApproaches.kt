@@ -35,7 +35,7 @@ internal class CivsWorksiteApproaches(
         var next: Int = 0, var nextAim: Int = 0, var sawStanding: Boolean = false,
         val remote: RemoteWorkProbe = RemoteWorkProbe(), var captured: Cached? = null,
         var ordinaryAttempted: Boolean = false, var remoteFinished: Boolean = false,
-        var verifiedCrownRevision: Long? = null)
+        var verifiedCrownRevision: Long? = null, val requiredStanding: CivPosition? = null)
     val workSpots = hashMapOf<UUID, WorkSpotSearch>()
     data class WorkSpotKey(val building: CivBuilding, val step: Long?, val focus: CivPosition? = null)
     data class RejectedWorkSpots(val key: WorkSpotKey, var lastFocus: CivPosition,
@@ -153,7 +153,7 @@ internal class CivsWorksiteApproaches(
         rejected.retryAt = null
         rejected.pending = context.cached.remove(worker.id)
         rejected.checkedChanges = 0
-        rejected.remoteChecked = work.remoteWork
+        rejected.remoteChecked = work.remoteWork || CivsMineWorksite.requiresLiningStance(city, building, work)
         rejected.temporaryRemoteStanding = work.standing.takeIf { temporary && work.remoteWork }
         if (building.type == BuildingType.FORESTER && work.remoteWork && !temporary) rejected.remote.observed(work.standing)
         rejected.remote.candidate = null
@@ -353,7 +353,7 @@ internal class CivsWorksiteApproaches(
                        allowOwn: Boolean = true, ladder: Boolean = false, miningStep: Long? = null,
                        preferred: CivPosition? = null, miningAccessStep: Long? = miningStep,
                        capture: (() -> CivWorldWork?)? = null, allowRemote: Boolean = true,
-        execution: CivMineExecution? = null): CivWorkApproach? {
+        execution: CivMineExecution? = null, requiredStanding: CivPosition? = null): CivWorkApproach? {
         val rejected = rejectedWorkSpots[worker.id]?.takeIf {
             it.key == standingKey(worker, building, miningStep, target, execution?.ordinal)
         }
@@ -368,8 +368,15 @@ internal class CivsWorksiteApproaches(
         val shaftApproach = if (ladder) mineShaftApproach(building, target) else null
         val reach = citizenWorkReach(building.type)
         val search = workSpots[worker.id]?.takeIf {
-            it.buildingId == building.id && it.target == target && it.allowOwn == allowOwn && it.ladder == ladder
+            it.buildingId == building.id && it.target == target && it.allowOwn == allowOwn && it.ladder == ladder &&
+                it.requiredStanding == requiredStanding
         } ?: run {
+            // A paid rung is the only allowed origin for this wall. Keep the ordinary stance, ray and retry checks.
+            if (requiredStanding != null) {
+                val offset = CivPosition(requiredStanding.x - target.x, requiredStanding.y - target.y, requiredStanding.z - target.z)
+                return@run WorkSpotSearch(building.id, target, allowOwn, ladder, listOf(offset), requiredStanding = requiredStanding)
+                    .also { workSpots[worker.id] = it }
+            }
             var offsets = if (ladder) LADDER_WORK_OFFSETS else WORK_OFFSETS
             preferred?.let { offsets = (listOf(CivPosition(it.x - target.x, it.y - target.y, it.z - target.z)) + offsets).distinct() }
             if (shaftApproach != null) {
@@ -399,7 +406,7 @@ internal class CivsWorksiteApproaches(
         val connectedHeights = hashMapOf<Int, Boolean>()
         // Worksite pulses can precede NPC creation. No actor is not a failed
         // approach: keep ordinary progress and reserve the remote probe for spawn.
-        val remoteAvailable = allowRemote && context.residentFeet(worker.id)?.world == world
+        val remoteAvailable = requiredStanding == null && allowRemote && context.residentFeet(worker.id)?.world == world
         fun pending(): CivWorkApproach? {
             context.spotSearchPending = true
             context.blocked(worker, "searching-work")

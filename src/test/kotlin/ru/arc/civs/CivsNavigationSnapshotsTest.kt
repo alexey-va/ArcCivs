@@ -1285,12 +1285,56 @@ class CivsNavigationSnapshotsTest : FunSpec({
         }
     }
 
+    test("a section interns only state-free materials and keeps exact state and first sample order") {
+        MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use { paper ->
+            val types = listOf(Material.AIR, Material.CAVE_AIR, Material.VOID_AIR, Material.STONE,
+                Material.DIRT, Material.COARSE_DIRT, Material.ROOTED_DIRT, Material.COBBLESTONE,
+                Material.STONE_BRICKS, Material.DIRT_PATH, Material.SAND, Material.GRAVEL,
+                Material.OAK_PLANKS, Material.SPRUCE_PLANKS, Material.ANDESITE, Material.GRANITE)
+            val simple = types.map { type ->
+                paper.server.createBlockData(type).also { withClue(type) { ('[' in it.asString) shouldBe false } }
+            }
+            val variable = listOf("grass_block[snowy=false]", "grass_block[snowy=true]",
+                "deepslate[axis=x]", "deepslate[axis=y]", "snow",
+                "oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=true]",
+                "oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]").map {
+                paper.server.createBlockData("minecraft:$it")
+            }
+            val states = simple + variable
+            val original = linkedMapOf<CivPosition, BlockData>()
+            for (y in -29 until -18) for (z in 0..15) for (x in 0..15)
+                original[CivPosition(x, y, z)] = states[original.size % states.size]
+            val native = CivsNavigationChunkSnapshotFixture(-7, 11, -29, -18, "stateful", 0, simple[3], original)
+            val reads = mutableMapOf<Material, Int>()
+            val snapshot = object : ChunkSnapshot by native {
+                override fun getBlockData(x: Int, y: Int, z: Int): BlockData =
+                    native.getBlockData(x, y, z).also { reads[it.material] = reads.getOrDefault(it.material, 0) + 1 }
+            }
+            val section = CitizenSnapshotSection.decode(snapshot, -29, -18, -2, 1, 0)
+            val samples = linkedMapOf<BlockData, CivPosition>()
+            for ((p, data) in original) {
+                val worldPoint = p.copy(x = p.x - 7 * 16, z = p.z + 11 * 16)
+                section.at(worldPoint).data shouldBe data
+                samples.putIfAbsent(data, worldPoint)
+            }
+            section.samples.entries.toList() shouldBe samples.entries.toList()
+            types.forEach { withClue(it) { reads[it] shouldBe 1 } }
+            for (type in variable.map { it.material }.distinct())
+                reads[type] shouldBe original.values.count { it.material == type }
+        }
+    }
+
     test("independent routes share decoded passability but apply their own cell policy") {
         MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use { paper ->
             val stone = paper.server.createBlockData("minecraft:stone")
             val native = CivsNavigationChunkSnapshotFixture(0, 0, -64, 320, "shared-passability", 0, stone, emptyMap())
             var snapshotReads = 0
+            var typeReads = 0
             val snapshot = object : ChunkSnapshot by native {
+                override fun getBlockType(x: Int, y: Int, z: Int): Material {
+                    typeReads++
+                    return native.getBlockType(x, y, z)
+                }
                 override fun getBlockData(x: Int, y: Int, z: Int): BlockData {
                     snapshotReads++
                     return native.getBlockData(x, y, z)
@@ -1303,7 +1347,8 @@ class CivsNavigationSnapshotsTest : FunSpec({
                 CitizenSnapshotState(CitizenTerrainShape(false, false, false, false,
                     if (data.material.isAir) emptyList() else full), dynamic = false)
             }
-            snapshotReads shouldBe 8192
+            typeReads shouldBe 8192
+            snapshotReads shouldBe 2
             val node = CitizenSearchNode(2, 64.0, 2)
             fun route(allowed: Boolean): CitizenSearchCapture {
                 val checked = mutableListOf<CivPosition>()
@@ -1332,7 +1377,8 @@ class CivsNavigationSnapshotsTest : FunSpec({
             for ((point, block) in denied.blocks) block shouldBe CitizenTerrainBlock(true, false, false, false,
                 false, false, 1.0, if (point.y >= 64) emptyList() else full)
             admitted.blocks.getValue(feet.copy(y = 63)).boxes shouldBeSameInstanceAs denied.blocks.getValue(feet.copy(y = 63)).boxes
-            snapshotReads shouldBe 8192
+            typeReads shouldBe 8192
+            snapshotReads shouldBe 2
         }
     }
 
@@ -1351,8 +1397,10 @@ class CivsNavigationSnapshotsTest : FunSpec({
             pending.advance(CitizenSnapshotInput()).dynamics shouldBe mapOf(at to snow)
 
             // These extra states are in the same immutable section, outside the probe's 63 cells.
-            val extra = List(257) { mockk<BlockData>() }
+            val extra = List(257) { mockk<BlockData> { every { material } returns Material.OAK_STAIRS } }
             val replacement = object : ChunkSnapshot by original {
+                override fun getBlockType(x: Int, y: Int, z: Int) =
+                    extra.getOrNull((y - 70) * 256 + z * 16 + x)?.material ?: original.getBlockType(x, y, z)
                 override fun getBlockData(x: Int, y: Int, z: Int): BlockData =
                     extra.getOrNull((y - 70) * 256 + z * 16 + x) ?: original.getBlockData(x, y, z)
             }

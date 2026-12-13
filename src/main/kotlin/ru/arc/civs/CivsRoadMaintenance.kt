@@ -397,6 +397,8 @@ internal data class CivRoadUpkeepNetwork(val cityId: UUID, val worldId: UUID,
     val deferredDescent: CivRoadDescentDeferral? = null) {
     val waitingRepairs = targets.filter { it.waitingRepair }
     var waitingPass: CivRoadWaitingPass? = null
+    // A background observation can delay another observation, never a builder's live capture.
+    @Transient var observedGrade: Pair<CivRoadUpkeep, Int>? = null
 
     // Built with the detached network, so a report never searches the target list.
     @Transient
@@ -430,7 +432,8 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
     }
     private val missingSurfaces = mutableMapOf<UUID, MissingSurface>()
     private data class Selection(val work: CivWorldWork, val rejectedStandings: Set<CivPosition> = emptySet(),
-        val temporaryUntil: Map<CivPosition, Int> = emptyMap(), val retryAt: Int? = null, val carriedOnly: Boolean = false) {
+        val temporaryUntil: Map<CivPosition, Int> = emptyMap(), val retryAt: Int? = null, val carriedOnly: Boolean = false,
+        val deferredProbe: Boolean = false) {
         fun withoutExpiredOccupancy(now: Int): Selection {
             if (temporaryUntil.isEmpty()) return this
             val expired = temporaryUntil.filterValues { now >= it }.keys
@@ -516,7 +519,10 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
     fun publish(city: Settlement, prepared: CivRoadUpkeepNetwork) {
         require(prepared.matches(city))
         val previous = networks.put(city.id, prepared)
-        if (previous !== prepared) missingSurfaces.remove(city.id)
+        if (previous !== prepared) {
+            missingSurfaces.remove(city.id)
+            prepared.observedGrade = null
+        }
         if (previous == null || !previous.matches(city) ||
             previous?.targets != prepared.targets) {
             releaseBuilder(city.id)
@@ -550,6 +556,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         }
         if (upkeep.routeOverride != null) return // The first cut waits for its matching network publication.
         val network = networks[city.id]?.takeIf { it.matches(city) } ?: return
+        network.observedGrade = null
         val grade = gradeTargets(city, network)
         if (grade.none { it.routeOverride == null && it.floor == upkeep.floor }) return
         // Retry grades first, then pending cleanup before its already inspected prefix.
@@ -575,7 +582,9 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
     private fun currentMissingSurface(city: Settlement): MissingSurface? = missingSurfaces[city.id]
         ?.takeIf { it.target.owner == city.owner && it.fresh(currentTick()) }
 
-    fun plan(city: Settlement, worker: CivWorker): CivWorldWork? {
+    fun plan(city: Settlement, worker: CivWorker): CivWorldWork? = plan(city, worker, refreshOnly = false)
+
+    private fun plan(city: Settlement, worker: CivWorker, refreshOnly: Boolean): CivWorldWork? {
         val claim = currentClaim(city)?.takeIf { it.workerId == worker.id }
         val waitingWork = selected[worker.id]?.work?.takeIf { waitingInputsReady(city, worker) }
         if ((!eligible(city) && waitingWork == null) || worker.assignment?.let(city::building)?.let {
@@ -597,7 +606,10 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                 work.cycle == worker.completedCycles && work.buildingId == worker.assignment && work.inputs == inputs(city, work) &&
                 (!selection.carriedOnly || city.constructionQueue.isNullOrEmpty() && CivsEquipment.inputsReady(worker, work.inputs, emptyMap()))
             if (current && selection.retryAt?.let { currentTick() < it } == true) return null
-            if (current && !budget(worker.id)) return work.takeIf { it.standing !in selection.rejectedStandings }
+            if (current && !budget(worker.id)) {
+                if (!selection.deferredProbe) selected[worker.id] = selection.copy(deferredProbe = true)
+                return work.takeIf { it.standing !in selection.rejectedStandings }
+            }
             if (current) {
                 val pass = network.waitingPass
                 val refreshed = (if (work === waitingWork && pass != null)
@@ -619,13 +631,13 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                     val retained = if (sameChanges && work.standing !in selection.rejectedStandings) work else refreshed
                     selected[worker.id] = selection.copy(work = retained,
                         rejectedStandings = if (sameChanges) selection.rejectedStandings else emptySet(),
-                        temporaryUntil = if (sameChanges) selection.temporaryUntil else emptyMap(), retryAt = null)
+                        temporaryUntil = if (sameChanges) selection.temporaryUntil else emptyMap(), retryAt = null, deferredProbe = false)
                     return retained
                 }
                 if (selection.temporaryUntil.isNotEmpty()) {
                     // Keep the same native job and bill while a person occupies its last
                     // usable stance; no new capture is due before the earliest exclusion expires.
-                    selected[worker.id] = selection.copy(retryAt = selection.temporaryUntil.values.minOrNull())
+                    selected[worker.id] = selection.copy(retryAt = selection.temporaryUntil.values.minOrNull(), deferredProbe = false)
                     return null
                 }
                 gradeChecks[city.id]?.removeAll { it.floor == work.upkeep?.floor }
@@ -636,7 +648,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             }
             selected.remove(worker.id)
         }
-        if (!eligible(city)) return null
+        if (refreshOnly || !eligible(city)) return null
         if (claim != null) {
             if (!budget(worker.id)) return null
             val work = world.captureRoadUpkeep(city, worker, claim.target, registerSurface)
@@ -698,6 +710,15 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                 }
             }
         }
+        // A builder visiting less often than once per 40 ticks can otherwise lose every queue
+        // turn. Complete only a denied check, for its actual owner, even when a plot is due.
+        // Preserve the shared probe limit and never choose a new job on the builder's behalf.
+        if (selected.isNotEmpty()) for (worker in city.workers) {
+            val choice = selected[worker.id] ?: continue
+            if (!choice.deferredProbe || choice.work.upkeep?.waitingBatch != null) continue
+            plan(city, worker, refreshOnly = true)
+            if (selected[worker.id]?.deferredProbe != true) waiting.remove(worker.id)
+        }
         if (plotDue(city)) return
         val assigned = city.workers.firstOrNull { worker ->
             !CivsResidents.isChild(worker) && worker.cargo == null && worker.assignment?.let(city::building)?.let {
@@ -712,6 +733,17 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                 city.building(hut)?.let { it.type == BuildingType.BUILDER_HUT && it.phase == BuildingPhase.ACTIVE } == true
             } ?: return
         } else null
+        val pending = gradeChecks[city.id]?.firstOrNull()
+        if (assigned != null && pending != null) {
+            val selection = selected[assigned.id]
+            val work = selection?.work
+            if (work != null && work.cycle == assigned.completedCycles && work.buildingId == assigned.assignment) {
+                if (!selection.deferredProbe) waiting.remove(assigned.id)
+                return
+            }
+            val seen = network.observedGrade
+            if (seen?.first === pending && !probeDue(seen.second)) return
+        }
         val finishBuilder = assigned?.takeIf {
             retainedClaim == null && it.id !in selected && city.id !in developmentWaiting &&
                 city.inventory?.mode == CivStorageMode.PHYSICAL && eligible(city) && city.constructionQueue.orEmpty().isEmpty() &&
@@ -729,9 +761,18 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             if (prospective != null) staffingProbeAt[city.id] = currentTick()
             val grade = gradeChecks[city.id]?.removeFirstOrNull()
             val target = nextTarget(city.id, network.targets, grade, report, surfaceCursors)
-            // A damaged candidate stays unselected while its grade remains in the finite observation pass.
+            // A proposed cut already had its grade probe. It cannot be a spare job or a prepared
+            // finish. Once paid, its actual stairs are ordinary surfaces on the new network.
+            if (grade == null && prospective == null && target.routeOverride != null) return@repeat
             val captured = world.captureRoadUpkeep(city, worker, target, registerSurface)
-            if (grade != null && captured != null) gradeChecks.getValue(city.id).addLast(grade)
+            if (grade != null && captured != null) {
+                // Leave the first live candidate at the front for plan(), without selecting or billing it.
+                gradeChecks.getValue(city.id).addFirst(grade)
+                if (assigned != null) {
+                    network.observedGrade = grade to currentTick()
+                    waiting.remove(worker.id) // Do not hold the next town behind an idle observer.
+                }
+            }
             if (spare != null && grade == null && captured != null && target.routeOverride == null &&
                 target.junction == null && target.wallCleanup == null) {
                 val work = captured.copy(inputs = inputs(city, captured))
@@ -754,6 +795,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                     hut, hut, target.detached(), currentTick())
                 return
             }
+            if (grade != null && captured != null) return
         }
     }
 
@@ -769,7 +811,9 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         return age in 0 until PREPARED_FINISH_TICKS
     }
 
-    private fun staffingProbeDue(cityId: UUID): Boolean = staffingProbeAt[cityId]?.let { before ->
+    private fun staffingProbeDue(cityId: UUID): Boolean = probeDue(staffingProbeAt[cityId])
+
+    private fun probeDue(previous: Int?): Boolean = previous?.let { before ->
         val tick = currentTick()
         tick < before || tick.toLong() - before >= 100L
     } ?: true
@@ -1069,7 +1113,10 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         private val stair = Regex("minecraft:(cobblestone|oak|spruce|dark_oak)_stairs\\[facing=(north|south|east|west),half=bottom," +
             "shape=(straight|inner_left|inner_right|outer_left|outer_right),waterlogged=false]")
 
-        internal fun landing(data: String): Boolean = data in setOf("minecraft:oak_planks", "minecraft:spruce_planks", "minecraft:dark_oak_planks")
+        internal fun landing(data: String): Boolean = when (data) {
+            "minecraft:oak_planks", "minecraft:spruce_planks", "minecraft:dark_oak_planks" -> true
+            else -> false
+        }
 
         internal fun surface(data: String): Boolean = data == "minecraft:cobblestone" || data == "minecraft:dirt_path" ||
             landing(data) || stair.matches(data)
@@ -1207,6 +1254,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             val old = CivsAutonomousTerraform.roadProfile(repair.originalRoute)
             val final = CivsAutonomousTerraform.roadProfile(repair.route)
             val profile = old.mapValues { it.value.y }
+            val turns = CivsSettlementLayout.turnFloors(repair.originalRoute)
             val repairs = if (upkeep.routeOverride != null) upkeep.overrides() else city.roadRouteOverrides.orEmpty()
             val shared = repairs.filter { (id, other) ->
                 id == upkeep.source.id.toString() || repair.runs().any { run ->
@@ -1228,20 +1276,22 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                 setOf(CivsSettlementLayout.pavement(floor, profile),
                     CivsSettlementLayout.pathPavement(floor, profile, city.style, legacyStairAtTurn = true),
                     CivsSettlementLayout.pathPavement(floor, profile, city.style,
-                        atTurn = floor in CivsSettlementLayout.turnFloors(repair.originalRoute),
+                        atTurn = floor in turns,
                         downhill = CivsSettlementLayout.routeDownhill(floor, repair.originalRoute))) +
                     listOfNotNull(priorProfile[civsTerrainKey(floor.x, floor.z)]?.takeIf { it == floor.y }?.let {
                         CivsSettlementLayout.pathPavement(floor, priorProfile, city.style,
-                            atTurn = floor in CivsSettlementLayout.turnFloors(repair.originalRoute))
+                            atTurn = floor in turns)
                     })
             }
         }
 
         /** Natural banks; paid pavement is admitted separately by exact original profile and finish. */
-        internal fun clearanceGround(data: String): Boolean = data.substringBefore('[') in setOf(
+        private val naturalGround = setOf(
             "minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt", "minecraft:rooted_dirt",
             "minecraft:podzol", "minecraft:mycelium", "minecraft:moss_block", "minecraft:clay", "minecraft:stone",
             "minecraft:deepslate", "minecraft:granite", "minecraft:diorite", "minecraft:andesite", "minecraft:tuff")
+
+        internal fun clearanceGround(data: String): Boolean = data.substringBefore('[') in naturalGround
 
         internal fun covers(floor: CivPosition, lower: String, upper: String): List<CivPlanBlock>? =
             covers(floor, listOf(lower, upper))
@@ -1255,14 +1305,18 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             while (index < cells.size) {
                 val data = cells[index]
                 if (air(data)) { index++; continue }
-                val plant = listOf("tall_grass", "large_fern").firstOrNull { data == "minecraft:$it[half=lower]" }
-                if (plant != null) {
-                    if (cells.getOrNull(index + 1) != "minecraft:$plant[half=upper]") return null
+                val upper = when (data) {
+                    "minecraft:tall_grass[half=lower]" -> "minecraft:tall_grass[half=upper]"
+                    "minecraft:large_fern[half=lower]" -> "minecraft:large_fern[half=upper]"
+                    else -> null
+                }
+                if (upper != null) {
+                    if (cells.getOrNull(index + 1) != upper) return null
                     changes += clear(index + 1, data)
                     changes += clear(index + 2, cells[index + 1])
                     index += 2
                 } else {
-                    if (!clearanceGround(data) && data !in setOf("minecraft:short_grass", "minecraft:fern") &&
+                    if (!clearanceGround(data) && data != "minecraft:short_grass" && data != "minecraft:fern" &&
                         data !in pavement[floor.copy(y = floor.y + index + 1)].orEmpty()) return null
                     changes += clear(index + 1, data)
                     index++
@@ -1368,7 +1422,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             require(expected != null && column == listOfNotNull(floor) + expected)
         }
 
-        private fun air(data: String): Boolean = data in setOf("minecraft:air", "minecraft:cave_air", "minecraft:void_air")
+        private fun air(data: String): Boolean = CivsTownHallApproach.air(data)
 
         internal fun forecourtSoil(data: String): Boolean = data == "minecraft:dirt" ||
             data.substringBefore('[') == "minecraft:grass_block"

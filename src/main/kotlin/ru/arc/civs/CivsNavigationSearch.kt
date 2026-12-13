@@ -904,7 +904,7 @@ private class CitizenSearchGeometry(
         // An endpoint can stand on a stair's high half while its flat approach crosses the low half.
         // Reject that edge in the graph instead of repeatedly handing it to stricter packet movement.
         if (action == CitizenRouteAction.WALK && from.y == to.y &&
-            !citizenFlatSupportClear(from, to) { citizenWalkingSupported(it, ::supported) }) return false
+            !citizenFlatWalkClear(from, to, supported = ::supported)) return false
         // Enter/settle onto the ladder centre before changing height, including fractional starts.
         if (action.alignsToLadder) {
             val centre = CitizenPoint(to.x, from.y, to.z)

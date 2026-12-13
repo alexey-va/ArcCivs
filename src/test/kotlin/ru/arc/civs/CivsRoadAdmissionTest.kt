@@ -8,6 +8,50 @@ import io.mockk.verify
 import java.util.UUID
 
 class CivsRoadAdmissionTest : FunSpec({
+    for (otherPlansFirst in listOf(true, false)) for (otherObservesFirst in listOf(true, false))
+    for (due in listOf(true, false)) for (second in listOf(true, false))
+    test("rare builder rechecks an obstructed grade under full load, other first $otherPlansFirst/$otherObservesFirst, plot due=$due, second=$second") {
+        val (base, plans) = reservedRoadHill()
+        val city = if (second) roadPlanningCity(base) else base
+        val builder = base.workers.single()
+        val plot = requireNotNull(city.autonomy?.plan).plots.first().building.id
+        val (busy, saved) = groundStreet(-1)
+        val flat = saved.copy(terrain = requireNotNull(saved.terrain).copy(blocks = emptyList()))
+        val wide = CivsRoadMaintenance.prepare(busy, listOf(flat))
+        check(wide.targets.size >= 8 && wide.targets.none { it.routeOverride != null })
+        val native = mockk<CivsWorld>()
+        var tick = 0
+        val probes = mutableListOf<Int>()
+        var rechecked = false
+        every { native.captureRoadUpkeep(any(), any(), any(), any()) } answers {
+            probes += tick
+            if (firstArg<Settlement>().id == busy.id || secondArg<CivWorker>().id != builder.id) null
+            else if (tick == 0) roadAdmissionWork(base, thirdArg())
+            else { rechecked = true; null }
+        }
+        val roads = CivsRoadMaintenance(native, registerSurface = { _, _ -> },
+            clock = { if (due && tick >= 100) 30_000L else 0L }) { tick }
+        roads.publish(city, CivsRoadMaintenance.prepare(city, plans))
+        roads.publish(busy, wide)
+        check(roads.plan(city, builder)?.upkeep?.routeOverride != null)
+        roads.admitPlanning(city, true, plot) { true } shouldBe false
+        // The builder's next turn comes after the 40-tick queue expiry. The other
+        // town has enough ordinary surfaces to use all eight inspections every turn.
+        for (now in 0..180 step 10) {
+            tick = now
+            if (otherPlansFirst) roads.plan(busy, busy.workers.single())
+            if (tick == 100) roads.plan(city, builder)
+            if (!otherPlansFirst) roads.plan(busy, busy.workers.single())
+            if (otherObservesFirst) roads.backfillSurfaces(busy)
+            roads.backfillSurfaces(city)
+            if (!otherObservesFirst) roads.backfillSurfaces(busy)
+        }
+        probes.groupingBy { it }.eachCount().values.all { it <= 8 } shouldBe true
+        rechecked shouldBe true
+        roads.requirements(city) shouldBe emptyMap()
+        roads.admitPlanning(city, true, plot) { true } shouldBe true
+    }
+
     test("a stale road pass can refresh the reservation but cannot authorize a build") {
         val (city, plans) = reservedRoadHill()
         val plot = requireNotNull(city.autonomy?.plan).plots.first().building.id
@@ -549,8 +593,7 @@ class CivsRoadAdmissionTest : FunSpec({
     }
 })
 
-private fun roadPlanningCity(): Settlement {
-    val base = roadAdmissionCity()
+private fun roadPlanningCity(base: Settlement = roadAdmissionCity()): Settlement {
     val builder = base.workers.single()
     val other = builder.copy(id = UUID(0, 40), name = "Other", items = null)
     return CivsRules.validate(base.copy(buildings = base.buildings.map {

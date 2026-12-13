@@ -71,21 +71,39 @@ internal class CitizenSnapshotSection(val key: CitizenSnapshotSectionKey, val re
         palette[cells[((point.y and 15) * 16 + (point.z and 15)) * 16 + (point.x and 15)].toInt()]
 
     companion object {
+        // Only materials with one BlockData value. Grass blocks, podzol and deepslate have state.
+        private val singleState = arrayOf(Material.AIR, Material.CAVE_AIR, Material.VOID_AIR, Material.STONE,
+            Material.DIRT, Material.COARSE_DIRT, Material.ROOTED_DIRT, Material.COBBLESTONE,
+            Material.STONE_BRICKS, Material.DIRT_PATH, Material.SAND, Material.GRAVEL,
+            Material.OAK_PLANKS, Material.SPRUCE_PLANKS, Material.ANDESITE, Material.GRANITE)
+        private val slotByMaterial = IntArray(Material.entries.size) { -1 }.also { slots ->
+            singleState.forEachIndexed { index, type -> slots[type.ordinal] = index }
+        }
+
         fun decode(snapshot: ChunkSnapshot, minimumY: Int, maximumY: Int, y: Int, revision: Long,
             tick: Long): CitizenSnapshotSection {
             val ids = hashMapOf<BlockData, Int>()
             val palette = arrayListOf<CitizenSnapshotChunk.Passability>()
             val cells = ShortArray(16 * 16 * 16)
+            // Paper clones BlockData on each read. Keep the first sample in this section's palette.
+            val simple = ShortArray(singleState.size) { -1 }
             val samples = buildMap {
                 for (by in maxOf(minimumY, y * 16) until minOf(maximumY, y * 16 + 16)) {
                     for (z in 0..15) for (x in 0..15) {
+                        val index = ((by and 15) * 16 + z) * 16 + x
+                        val slot = slotByMaterial[snapshot.getBlockType(x, by, z).ordinal]
+                        if (slot >= 0 && simple[slot] >= 0) {
+                            cells[index] = simple[slot]
+                            continue
+                        }
                         val data = snapshot.getBlockData(x, by, z)
                         val id = ids.getOrPut(data) {
                             put(data, CivPosition(snapshot.x * 16 + x, by, snapshot.z * 16 + z))
                             palette += CitizenSnapshotChunk.Passability(data)
                             palette.lastIndex
                         }
-                        cells[((by and 15) * 16 + z) * 16 + x] = id.toShort()
+                        if (slot >= 0) simple[slot] = id.toShort()
+                        cells[index] = id.toShort()
                     }
                 }
             }
