@@ -121,14 +121,15 @@ internal class CivsChunkLoading(
     private val cities = linkedMapOf<UUID, City>()
     private var wanted = linkedMapOf<PaperChunkKey, Int>()
     private var wantedNeedsRebuild = false
-    private var recoveryKeys = emptySet<PaperChunkKey>()
+    private var recovery = emptyList<Set<PaperChunkKey>>()
     private val temporary = linkedSetOf<CivsChunkDemand>()
     private val leases = linkedMapOf<PaperChunkKey, PaperChunkTicketLease>()
     private var retainedOrder: List<PaperChunkKey>? = null
     // True only after exact key equality, until either demand or lease membership changes.
     private var wantedMatchesLeases = false
     private val ready = hashSetOf<PaperChunkKey>()
-    private val observedLevels = mutableMapOf<PaperChunkKey, Pair<Long, Chunk.LoadLevel?>>()
+    private class Observation(var at: Long = 0, var level: Chunk.LoadLevel? = null)
+    private val observedLevels = mutableMapOf<PaperChunkKey, Observation>()
     private val pending = mutableMapOf<PaperChunkKey, Long>()
     private val replies = ConcurrentLinkedQueue<Load>()
     private val retryAt = mutableMapOf<PaperChunkKey, Long>()
@@ -184,7 +185,7 @@ internal class CivsChunkLoading(
         return demand.keys.all(ready::contains)
     }
 
-    private fun stillRequested(key: PaperChunkKey): Boolean = key in recoveryKeys ||
+    private fun stillRequested(key: PaperChunkKey): Boolean = recovery.any { key in it } ||
         cities.values.any { key in it.chunks } || temporary.any { !it.closed && it.failure == null && key in it.keys }
     fun active(cityId: UUID): Boolean = !closed && !failed && cities[cityId]?.let {
         it.ready && permissions.allowed(it.owner, it.worldName)
@@ -253,7 +254,7 @@ internal class CivsChunkLoading(
             "releaseFailures" to keys.count(releaseFailures::contains),
             "chunks" to sample(keys) { key -> mapOf("world" to key.worldId.toString(), "x" to key.x, "z" to key.z,
                 "wantedBy" to wanted[key], "leased" to (key in leases), "readyLastPulse" to (key in ready),
-                "loadLevelLastPulse" to observedLevels[key]?.second, "loadLevelObservedAtMillis" to observedLevels[key]?.first,
+                "loadLevelLastPulse" to observedLevels[key]?.level, "loadLevelObservedAtMillis" to observedLevels[key]?.at,
                 "pendingGeneration" to pending[key], "retryInMillis" to retryAt[key]?.let { (it - now).coerceAtLeast(0) },
                 "releaseFailed" to (key in releaseFailures)) },
             "permissions" to permissions.debug(owners))
@@ -273,9 +274,10 @@ internal class CivsChunkLoading(
         }
         statuses.keys.retainAll(byId.keys)
         val closedDemands = temporary.removeIf { it.closed }
-        if (wantedNeedsRebuild || closedDemands || recoveryChunks.isNotEmpty() || recoveryKeys.isNotEmpty()) {
-            rebuildWanted(recoveryChunks)
+        val availableRecovery = if (recoveryChunks.isEmpty()) recoveryChunks else recoveryChunks.filter { receipt ->
+            receipt.none { it.worldId in unloading || plugin.server.getWorld(it.worldId) == null }
         }
+        if (wantedNeedsRebuild || closedDemands || !reuseWanted(availableRecovery)) rebuildWanted(availableRecovery)
         if (!wantedMatchesLeases) {
             ready.retainAll(wanted.keys)
             observedLevels.keys.retainAll(wanted.keys)
@@ -376,7 +378,9 @@ internal class CivsChunkLoading(
             val key = retained[Math.floorMod(readinessCursor++, retained.size)]
             val world = plugin.server.getWorld(key.worldId)
             val level = world?.let { citizenChunkLoadLevel(it, key.x, key.z) }
-            observedLevels[key] = clock() to level
+            val observed = observedLevels.getOrPut(key) { Observation() }
+            observed.at = clock()
+            observed.level = level
             if (key in wanted && level == Chunk.LoadLevel.ENTITY_TICKING) ready += key
             else if (ready.remove(key)) lostReadiness = true
         }
@@ -389,18 +393,42 @@ internal class CivsChunkLoading(
         }
     }
 
+    /** A receipt covered by admitted cities can change its count, never capacity or ticket order. */
+    private fun reuseWanted(receipts: Collection<Set<PaperChunkKey>>): Boolean {
+        if (sameRecovery(receipts)) return true
+        fun covered(keys: Set<PaperChunkKey>) = keys.all { key -> cities.values.any { key in it.chunks } }
+        if (!recovery.all(::covered) || !receipts.all(::covered)) return false
+        for (old in recovery) for (key in old) wanted[key] = wanted.getValue(key) - 1
+        recovery = receipts.map { it.toSet() }
+        for (next in recovery) for (key in next) wanted[key] = wanted.getValue(key) + 1
+        return true
+    }
+
+    /** Bundle boundaries affect capacity and key order determines which chunks can load this pulse. */
+    private fun sameRecovery(receipts: Collection<Set<PaperChunkKey>>): Boolean {
+        if (receipts.size != recovery.size) return false
+        var index = 0
+        for (receipt in receipts) {
+            val previous = recovery[index++]
+            if (previous.size != receipt.size) return false
+            val order = previous.iterator()
+            for (key in receipt) if (key != order.next()) return false
+        }
+        return true
+    }
+
     private fun rebuildWanted(recoveryChunks: Collection<Set<PaperChunkKey>>) {
         // Reconcile demand, not native leases: the common intersection keeps the same registry lease.
         val nextWanted = linkedMapOf<PaperChunkKey, Int>()
         fun retain(keys: Set<PaperChunkKey>) { keys.forEach { key -> nextWanted[key] = (nextWanted[key] ?: 0) + 1 } }
         cities.values.forEach { retain(it.chunks) }
-        val nextRecovery = linkedSetOf<PaperChunkKey>()
+        val nextRecovery = mutableListOf<Set<PaperChunkKey>>()
         for (receipt in recoveryChunks) {
-            if (receipt.any { it.worldId in unloading || plugin.server.getWorld(it.worldId) == null } ||
-                nextWanted.size + receipt.count { it !in nextWanted } > maximumChunks) continue
-            retain(receipt); nextRecovery += receipt
+            if (nextWanted.size + receipt.count { it !in nextWanted } > maximumChunks) continue
+            retain(receipt)
+            nextRecovery.add(receipt.toSet())
         }
-        recoveryKeys = nextRecovery
+        recovery = nextRecovery
         for (demand in temporary) {
             if (demand.failure != null) continue
             if (nextWanted.size + demand.keys.count { it !in nextWanted } > maximumChunks)
@@ -500,7 +528,7 @@ internal class CivsChunkLoading(
         cities.clear(); wanted.clear(); ready.clear(); observedLevels.clear(); retryAt.clear(); statuses.clear()
         wantedNeedsRebuild = false
         leaseKeysChanged()
-        recoveryKeys = emptySet()
+        recovery = emptyList()
         temporary.forEach(CivsChunkDemand::close); temporary.clear()
         failed = runCatching { registry.close() }.onFailure {
             plugin.logger.log(Level.SEVERE, "ArcCivs settlement chunk cleanup failed; background activity remains stopped", it)
@@ -545,7 +573,7 @@ internal class CivsChunkLoading(
         HandlerList.unregisterAll(this)
         permissions.close()
         cities.clear(); wanted.clear(); ready.clear(); observedLevels.clear(); replies.clear()
-        recoveryKeys = emptySet()
+        recovery = emptyList()
         temporary.forEach(CivsChunkDemand::close); temporary.clear()
         registry.close()
         leases.clear()

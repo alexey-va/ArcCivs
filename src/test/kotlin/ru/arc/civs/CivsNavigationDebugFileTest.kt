@@ -366,7 +366,8 @@ private class NavigationFileFixture(private val paper: MockBukkitTestRuntime, fu
     val identity = CitizenNavigationDebugIdentity(city.id, UUID(0, 2), UUID(0, 3), world.uid,
         CitizenToken(UUID(0, 4), 1692, 1_000, null, UUID(0, 5)),
         CivPosition(floor(target.x).toInt(), floor(target.y).toInt(), floor(target.z).toInt()))
-    val settings = if (fullCapture) CivsNavigationSettings() else CivsNavigationSettings(searchNodesPerBatch = 8, maximumCapturedBlocks = 512)
+    // At six nodes per batch the small fixture publishes the full 512-block window before the next miss.
+    val settings = if (fullCapture) CivsNavigationSettings() else CivsNavigationSettings(searchNodesPerBatch = 6, maximumCapturedBlocks = 512)
     val paths = CivsPaths()
     private val plugin = paper.createSimplePlugin("NavigationFile")
     private val tasks = LifecycleTaskScope(BukkitTaskScheduler(plugin))
@@ -386,6 +387,9 @@ private class NavigationFileFixture(private val paper: MockBukkitTestRuntime, fu
         for (z in anchor.z - wallRadius..anchor.z + wallRadius) for (y in 64..68)
             world.getBlockAt(anchor.x + 1, y, z).type = Material.STONE
         if (fullCapture) {
+            // Alternating elevations exhaust the block budget before the node budget, even with buried probes skipped.
+            for (dx in 1..70 step 3) for (dz in 0..70)
+                world.getBlockAt(anchor.x - dx, 64, anchor.z + dz).type = Material.STONE
             for (x in anchor.x - wallRadius..anchor.x + wallRadius) for (y in 64..68)
                 world.getBlockAt(x, y, anchor.z - 2).type = Material.STONE
         } else {

@@ -17,6 +17,8 @@ import ru.arc.civs.CivsStorageItems.isEmpty
 import ru.arc.civs.CivsStorageItems.plain
 import java.util.UUID
 
+private val EMPTY_SUPPLY_SLOT = CivSupplyCapturedSlot(null, 0, false, 0)
+
 internal data class CivStorageKey(val worldId: UUID, val position: CivPosition)
 
 /** Loaded-container membership and capture epochs; no receipt locks or native item writes. */
@@ -175,7 +177,7 @@ internal class CivsStorageContainers(
         val contents = source.inventory.storageContents
         require(contents.size == STORAGE_SLOTS)
         return CivSupplyCapturedContainer(source.type, contents.map { item ->
-            if (isEmpty(item)) CivSupplyCapturedSlot(null, 0, false, 0) else {
+            if (isEmpty(item)) EMPTY_SUPPLY_SLOT else {
                 val native = requireNotNull(item)
                 CivSupplyCapturedSlot(native.type.name, native.amount, plain(native) != null, native.maxStackSize)
             }

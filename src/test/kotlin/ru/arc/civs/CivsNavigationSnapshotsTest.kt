@@ -30,6 +30,32 @@ import java.util.concurrent.TimeUnit
 import java.util.UUID
 
 class CivsNavigationSnapshotsTest : FunSpec({
+    test("a buried support keeps its directed edge but cannot schedule another underground neighbourhood") {
+        MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use {
+            val stone = org.bukkit.Bukkit.createBlockData(Material.STONE)
+            val lower = buildMap {
+                for (x in 4..12) for (z in 4..12) put(CivPosition(x, 62, z), stone)
+            }
+            val terrain = flatSnapshotTerrain(0, 0, lower)
+            val node = CitizenSearchNode(8, 64.0, 8)
+            val probe = CitizenSearchProbe(node, node.point())
+            var checked = 0
+            val policy = CitizenSnapshotPolicy({ _, _ -> true }, { _, _ -> checked++; true })
+            val capture = CitizenSnapshotCapture(listOf(probe), terrain, policy, -64, 320, 32768, 17, true)
+            val pending = capture.advance(CitizenSnapshotInput())
+            val result = requireNotNull(capture.advance(CitizenSnapshotInput(
+                costs = pending.costs.associateWith { 2.25 })).captures)
+            result.size shouldBe 9
+            result.all { it.probe.node.y == 64.0 } shouldBe true
+            result.first().edges.count { it.node.y == 63.0 } shouldBe 8
+            checked shouldBe result.sumOf { it.edges.size }
+            pending.costs.map { it.y }.toSet() shouldBe setOf(63)
+            result.flatMap { it.edges }.filter { it.node.y == 64.0 }.all {
+                CivPosition(it.node.x, 63, it.node.z) in pending.costs
+            } shouldBe true
+        }
+    }
+
     test("detached support costs keep the weighted route and defer arbitrary or enabled Trails costs to the owner") {
         sharedRouteRuntime { h ->
             h.allowedZ = 0..2
@@ -819,7 +845,9 @@ class CivsNavigationSnapshotsTest : FunSpec({
 
     test("warm connected lookahead avoids early dead ends and settles tied branches within the node budget") {
         MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use {
-            fun route(length: Int, limit: Int, early: Boolean, allowed: (Int, Int) -> Boolean): Pair<CitizenSearchResult, List<CitizenEarlyWalk>> {
+            fun route(length: Int, limit: Int, early: Boolean, batch: Int = 256,
+                cost: (Int, Int) -> Double = { _, _ -> 1.0 }, allowed: (Int, Int) -> Boolean
+            ): Pair<CitizenSearchResult, List<CitizenEarlyWalk>> {
                 val terrain = CitizenSnapshotTerrain()
                 for (cx in 0..4) {
                     val part = flatSnapshotTerrain(cx, 0)
@@ -827,13 +855,13 @@ class CivsNavigationSnapshotsTest : FunSpec({
                     terrain.states.putAll(part.states)
                 }
                 val policy = CitizenSnapshotPolicy({ point, _ -> point.y == 64 && allowed(point.x - 1, point.z - 7) },
-                    { _, _ -> true }, supportCost = { _, _ -> 1.0 }, earlyMovement = early)
+                    { _, _ -> true }, supportCost = { point, _ -> cost(point.x - 1, point.z - 7) }, earlyMovement = early)
                 val search = CitizenNavigationSearch(CitizenPoint(1.5, 64.0, 7.5), CitizenPoint(length + 1.5, 64.0, 7.5),
-                    -64, 320, emptyList(), CivsNavigationSettings(maximumNodes = limit), earlyMovement = early)
+                    -64, 320, emptyList(), CivsNavigationSettings(maximumNodes = limit, searchNodesPerBatch = batch), earlyMovement = early)
                 val offers = mutableListOf<CitizenEarlyWalk>()
                 var result = search.advance(emptyList())
                 while (result.probes.isNotEmpty()) {
-                    val cursor = CitizenSnapshotCapture(result.probes, terrain, policy, -64, 320, 32768, 256, true)
+                    val cursor = CitizenSnapshotCapture(result.probes, terrain, policy, -64, 320, 32768, batch, true)
                     val request = cursor.advance(CitizenSnapshotInput(), search::captured)
                     result = search.advance(requireNotNull(request.captures))
                     result.earlyWalk?.let(offers::add)
@@ -847,6 +875,18 @@ class CivsNavigationSnapshotsTest : FunSpec({
             val (fork, _) = route(63, 64, false) { x, z ->
                 z == 0 && (x in 0..20 || x == 63) || z == -1 && x in 21..62 || x == 21 && z == 1
             }
+            // The upper street only becomes more expensive towards the far end of the block.
+            val (parallel, offers) = route(36, 4096, true, batch = 32, cost = { x, z ->
+                if (z < 0 && x in 26..30) CivsPaths.ORDINARY_COST else 1.0
+            }) { x, z ->
+                (x == 0 || x == 36) && z == 0 ||
+                    x in 1..35 && (z == -1 || z == 1 || x >= 33 && z == 0)
+            }
+            requireNotNull(parallel.path).first().point.z shouldBe 8.5
+            offers.firstOrNull()?.let { it.steps.first().point.z shouldBe 8.5 }
+            val (narrow, straight) = route(64, 4096, true, batch = 8) { x, z -> x in 0..64 && z == 0 }
+            requireNotNull(narrow.path).last().point shouldBe CitizenPoint(65.5, 64.0, 7.5)
+            straight.first().steps.first().point shouldBe CitizenPoint(2.5, 64.0, 7.5)
             starts.size shouldBe 0
             requireNotNull(street.path).last().point shouldBe CitizenPoint(65.5, 64.0, 7.5)
             wrongTurns.size shouldBe 0

@@ -91,7 +91,8 @@ internal class CivsCitizenWork(
         } else actor.cycle.deferWork(now)
     }
 
-    fun update(actor: CitizenActor, city: Settlement, world: World, now: Long) {
+    fun update(actor: CitizenActor, city: Settlement, world: World, now: Long,
+        night: Boolean = world.time in 12_000L..23_000L) {
         val streetScene = actor.releaseStreetScene()
         val foresterWait = actor.releaseForesterWait()
         val worker = city.workers.firstOrNull { it.id == actor.workerId } ?: return
@@ -104,7 +105,7 @@ internal class CivsCitizenWork(
             if (visit.arrivedAt != null && (!life.lifeActorReady(actor) || visit.seat == null &&
                 !visit.atTarget(actor.npc.location))) life.stopMeal(actor)
         }
-        if (world.time in 12_000L..23_000L) {
+        if (night) {
             life.stopMeal(actor)
             if (!actor.npc.isValid) return
         }
@@ -137,20 +138,20 @@ internal class CivsCitizenWork(
         }
         if (actor.idleNap != null && (leisure.nap.continueRest(actor, city, worker, world) || !actor.npc.isValid)) return
         if (logistics.collectedPending(actor)) { runtime.statuses[actor.workerId] = "loading-cargo"; return }
-        if (world.time !in 12_000L..23_000L && actor.sheltering) {
+        if (!night && actor.sheltering) {
             val slept = actor.sleeping
             leaveShelter(actor, now)
             if (actor.sheltering) return
             if (slept) actor.wander.ready(now, returning = true)
         }
         if (life.serveTavernGuest(actor, city, worker, world, now)) return
-        if (world.time !in 12_000L..23_000L && life.eatMeal(actor, city, worker, world, now)) return
+        if (!night && life.eatMeal(actor, city, worker, world, now)) return
         if (logistics.supplyFood(actor, city, worker, world, now)) {
             actor.mineRouteEpisode.retain(null)
             couriers.releaseCourierSource(actor, now)
             return
         }
-        if (world.time in 12_000L..23_000L && actor.plan.type != BuildingType.GUARD_TOWER &&
+        if (night && actor.plan.type != BuildingType.GUARD_TOWER &&
             actor.cycle.phase !in setOf(CitizenPhase.DELIVERING, CitizenPhase.PICKING_UP)) {
             rememberWorkDetour(actor)
             life.stopMeal(actor)

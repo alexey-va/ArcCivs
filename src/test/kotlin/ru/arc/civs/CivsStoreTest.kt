@@ -72,6 +72,46 @@ class CivsStoreTest : FreeSpec({
         reopened.deletePlan(plan.id).join() shouldBe false
     }
 
+    "city checkpoints retain Gson bytes when supplementary text spans a writer boundary" {
+        val base = settlement().copy(name = "Лес & <дом>")
+        val first = CivWorker(UUID.randomUUID(), "Первый", null)
+        val second = CivWorker(UUID.randomUUID(), "🌲 Посёлок", null)
+        fun snapshot(padding: Int) = base.copy(workers = listOf(
+            first.copy(items = List(CivsEquipment.SLOTS) { slot ->
+                if (slot == CivsEquipment.BAG) CivResidentItem("IRON_AXE", 1, "A".repeat(padding / 4 * 4)) else null
+            }),
+            second.copy(name = "x".repeat(padding % 4) + second.name),
+        ))
+        fun json(city: Settlement) = Gson().toJson(TestCityDocument(CivsStore.SCHEMA_VERSION, city))
+        val city = snapshot(8_191 - json(snapshot(0)).indexOf("🌲"))
+        val expected = json(city)
+        expected.indexOf("🌲") shouldBe 8_191
+        CivsStore(root, directExecutor).use { it.save(city).join() shouldBe city }
+        Files.readAllBytes(root.resolve("cities/${city.id}.json")).contentEquals(expected.toByteArray()) shouldBe true
+        CivsStore(root, directExecutor).use { it.load().join() shouldBe listOf(city) }
+    }
+
+    "resident and construction item validation preserves the material grammar and distinct payload limits" {
+        val grammar = Regex("[A-Z][A-Z0-9_]{0,63}")
+        val names = listOf("", "A", "A".repeat(64), "A".repeat(65), "Å", "AЖ", "A🌲", "A\n") +
+            (0..127).flatMap { listOf("${it.toChar()}A", "A${it.toChar()}") }
+        for (name in names) {
+            val item = CivResidentItem(name, 1)
+            runCatching { item.validated() }.isSuccess shouldBe grammar.matches(name)
+            runCatching { item.validatedConstruction() }.isSuccess shouldBe grammar.matches(name)
+        }
+        val stack = CivResidentItem("STONE_1", 64, "A".repeat(32_768))
+        stack.validated() shouldBe stack
+        shouldThrow<IllegalArgumentException> { stack.copy(amount = 65).validated() }
+        shouldThrow<IllegalArgumentException> { stack.copy(data = stack.data + "AAAA").validated() }
+        stack.copy(amount = 99, data = stack.data + "AAAA").validatedConstruction()
+        shouldThrow<IllegalArgumentException> { stack.copy(amount = 100).validatedConstruction() }
+        stack.copy(data = "").validated()
+        shouldThrow<IllegalArgumentException> { stack.copy(data = "").validatedConstruction() }
+        shouldThrow<IllegalArgumentException> { stack.copy(data = "AA?!").validated() }
+        shouldThrow<IllegalArgumentException> { stack.copy(data = "AA?!").validatedConstruction() }
+    }
+
     "large UTF-8 city, plan and receipt documents roundtrip and refuse corrupt receipt bytes" {
         val metadata = Base64.getEncoder().encodeToString(ByteArray(6_000) { 7 })
         val worker = CivWorker(UUID.randomUUID(), "Василий", null, items = List(CivsEquipment.SLOTS) { slot ->

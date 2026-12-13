@@ -8,26 +8,32 @@ internal class CivsAuthoredInterior(val building: CivBuilding, val snapshot: Arc
     private val excludedSupport: Set<String>, private val retainedGround: Boolean = false) {
     val cells = snapshot.blocks()
     val entrance = CivsBlueprintGeometry.entrance(snapshot).position
-    private val supportStates = cells.map { it.blockData }.distinct().associateWith { data ->
-        val name = data.substringBefore('[').removePrefix("minecraft:")
-        name !in excludedSupport && name !in UNSAFE_SUPPORT &&
-            listOf("shulker_box", "_bed", "_fence", "_fence_gate", "_wall", "_pane", "_leaves", "_door", "_trapdoor",
-                "_torch", "_sign", "_sapling", "_carpet", "_rail", "_button", "_pressure_plate").none(name::endsWith)
+    // ArcCore exposes a lazy block list. Inspect each floor once, and parse each block state once per source.
+    private val names = hashMapOf<String, String>()
+    fun material(state: String) = names.getOrPut(state) { state.substringBefore('[').removePrefix("minecraft:") }
+    fun allowsFloorShape(name: String) = BAD_SUFFIXES.none(name::endsWith)
+    private val standing = hashMapOf<ArcSchematicPoint, ArcSchematicPoint>().apply {
+        val supports = hashMapOf<String, Boolean>()
+        for (cell in cells) {
+            if (cell.isAir || cell.isBarrier && !retainedGround) continue
+            val floor = cell.position
+            if (!inside(floor)) continue
+            val name = material(cell.blockData)
+            val solid = supports.getOrPut(name) {
+                name !in excludedSupport && name !in UNSAFE_SUPPORT && allowsFloorShape(name)
+            }
+            if (!solid && !(retainedGround && floor.y == snapshot.origin.y && name == "barrier")) continue
+            val p = floor.copy(y = floor.y + 1)
+            if (clear(p) && clear(p.copy(y = p.y + 1))) put(p, p)
+        }
     }
-    private val standing = cells.asSequence().filter { !it.isAir && (!it.isBarrier || retainedGround) }
-        .map { it.position.let { p -> p.copy(y = p.y + 1) } }.filter { p ->
-            val floor = p.copy(y = p.y - 1)
-            inside(floor) && (supportStates[snapshot.blockAt(floor.x, floor.y, floor.z).blockData] == true ||
-                retainedGround && floor.y == snapshot.origin.y && name(floor) == "barrier") &&
-                clear(p) && clear(p.copy(y = p.y + 1))
-        }.toHashSet()
-    private val seeds = DIRECTIONS.flatMap { (dx, dz) -> listOf(0, 1, -1).map { dy ->
-        entrance.copy(x = entrance.x + dx, y = entrance.y + dy, z = entrance.z + dz)
-    } }.filter { it in standing }
-    val reachable: Set<ArcSchematicPoint> = flood(null)
-    private val routeParents by lazy { hashMapOf<ArcSchematicPoint, ArcSchematicPoint?>().also { flood(null, it) } }
+    private val seeds = neighbors(entrance).mapNotNull { standing[it] }
+    // Only barrel alternatives retrace the same edges. Share their ordered, canonical destinations.
+    private val edges = hashMapOf<ArcSchematicPoint, List<ArcSchematicPoint>>()
+    private val routeParents = flood(null)
+    val reachable: Set<ArcSchematicPoint> get() = routeParents.keys
 
-    fun name(p: ArcSchematicPoint): String = snapshot.blockAt(p.x, p.y, p.z).blockData.substringBefore('[').removePrefix("minecraft:")
+    fun name(p: ArcSchematicPoint): String = material(snapshot.blockAt(p.x, p.y, p.z).blockData)
     fun world(p: ArcSchematicPoint): CivPosition = CivsWorksiteLayouts.point(building,
         CivPosition(p.x - snapshot.origin.x, p.y - snapshot.origin.y, p.z - snapshot.origin.z))
 
@@ -39,22 +45,23 @@ internal class CivsAuthoredInterior(val building: CivBuilding, val snapshot: Arc
 
     fun sheltered(p: ArcSchematicPoint): Boolean =
         (p.y + 2..minOf(p.y + 12, snapshot.maximum.y)).any { y -> name(p.copy(y = y)).let {
-            it !in AIR && it !in excludedSupport && it !in setOf("structure_void", "barrier", "water", "lava") &&
+            it !in AIR && it !in excludedSupport && it !in OPEN &&
                 !it.endsWith("_leaves") && !it.endsWith("_bed")
         } }
 
-    fun neighbors(p: ArcSchematicPoint): List<ArcSchematicPoint> = DIRECTIONS.flatMap { (dx, dz) -> listOf(0, 1, -1).map { dy ->
-        p.copy(x = p.x + dx, y = p.y + dy, z = p.z + dz)
-    } }
+    fun neighbors(p: ArcSchematicPoint): List<ArcSchematicPoint> = buildList(12) { eachNeighbor(p) { add(it) } }
+    private inline fun eachNeighbor(p: ArcSchematicPoint, visit: (ArcSchematicPoint) -> Unit) {
+        for ((dx, dz) in DIRECTIONS) for (dy in HEIGHTS)
+            visit(p.copy(x = p.x + dx, y = p.y + dy, z = p.z + dz))
+    }
 
     /** A new barrel may consume a spare floor tile, never sever an authored entrance or work route. */
     fun connectedWithout(block: ArcSchematicPoint): Boolean = flood(block).size == reachable.count { !blocked(it, block) }
 
     /** Bounded detached proposal. Retained native terrain still needs a loaded-world collision proof. */
     fun routeTo(target: ArcSchematicPoint, avoid: ArcSchematicPoint? = null): List<CivPosition>? {
-        val parents = if (avoid == null) routeParents else hashMapOf()
-        val visited = if (avoid == null) reachable else flood(avoid, parents)
-        if (target !in visited || avoid != null && visited.size != reachable.count { !blocked(it, avoid) }) return null
+        val parents = if (avoid == null) routeParents else flood(avoid)
+        if (target !in parents || avoid != null && parents.size != reachable.count { !blocked(it, avoid) }) return null
         val route = mutableListOf<ArcSchematicPoint>()
         var point: ArcSchematicPoint? = target
         while (point != null) {
@@ -66,7 +73,7 @@ internal class CivsAuthoredInterior(val building: CivBuilding, val snapshot: Arc
     }
     fun wallScore(p: ArcSchematicPoint): Int = DIRECTIONS.count { (dx, dz) ->
         val side = p.copy(x = p.x + dx, z = p.z + dz)
-        inside(side) && !clear(side) && name(side) !in setOf("water", "lava", "structure_void", "barrier")
+        inside(side) && !clear(side) && name(side) !in OPEN
     }
 
     private fun inside(p: ArcSchematicPoint) = p.x in snapshot.minimum.x..snapshot.maximum.x &&
@@ -77,22 +84,37 @@ internal class CivsAuthoredInterior(val building: CivBuilding, val snapshot: Arc
     }
     private fun blocked(p: ArcSchematicPoint, block: ArcSchematicPoint?) = block != null && p.x == block.x && p.z == block.z &&
         p.y.toLong() in block.y.toLong() - 1..block.y.toLong()
-    private fun flood(block: ArcSchematicPoint?, parents: MutableMap<ArcSchematicPoint, ArcSchematicPoint?>? = null): Set<ArcSchematicPoint> {
-        val visited = hashSetOf<ArcSchematicPoint>()
+    /** The keys are the visited set. Each first visit also records the shortest route back to a seed. */
+    private fun flood(block: ArcSchematicPoint?): Map<ArcSchematicPoint, ArcSchematicPoint?> {
+        val parents = hashMapOf<ArcSchematicPoint, ArcSchematicPoint?>()
         val frontier = ArrayDeque<ArcSchematicPoint>()
-        seeds.filterNot { blocked(it, block) }.forEach { if (visited.add(it)) { frontier.addLast(it); parents?.put(it, null) } }
-        while (frontier.isNotEmpty()) {
-            val current = frontier.removeFirst()
-            for (next in neighbors(current)) if (next in standing && !blocked(next, block) && visited.add(next)) {
+        fun enqueue(next: ArcSchematicPoint, from: ArcSchematicPoint?) {
+            if (!blocked(next, block) && next !in parents) {
+                parents[next] = from
                 frontier.addLast(next)
-                parents?.put(next, current)
             }
         }
-        return visited
+        for (seed in seeds) enqueue(seed, null)
+        while (frontier.isNotEmpty()) {
+            val current = frontier.removeFirst()
+            if (block == null) {
+                eachNeighbor(current) { standing[it]?.let { next -> enqueue(next, current) } }
+            } else {
+                val adjacent = edges.getOrPut(current) {
+                    buildList(4) { eachNeighbor(current) { standing[it]?.let { next -> add(next) } } }
+                }
+                for (next in adjacent) enqueue(next, current)
+            }
+        }
+        return parents
     }
 
     private companion object {
         val DIRECTIONS = listOf(1 to 0, 0 to 1, -1 to 0, 0 to -1)
+        val HEIGHTS = intArrayOf(0, 1, -1)
+        val OPEN = setOf("structure_void", "barrier", "water", "lava")
+        val BAD_SUFFIXES = listOf("shulker_box", "_bed", "_fence", "_fence_gate", "_wall", "_pane", "_leaves",
+            "_door", "_trapdoor", "_torch", "_sign", "_sapling", "_carpet", "_rail", "_button", "_pressure_plate")
         val AIR = setOf("air", "cave_air", "void_air")
         val UNSAFE_SUPPORT = AIR + setOf("structure_void", "barrier", "water", "lava", "fire", "soul_fire",
             "campfire", "soul_campfire", "magma_block", "cactus", "torch", "ladder", "chain", "lantern", "soul_lantern",

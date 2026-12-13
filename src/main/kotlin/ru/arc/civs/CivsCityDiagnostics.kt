@@ -221,7 +221,8 @@ internal class CivsCityDiagnostics(
             order?.phase in setOf(ConstructionPhase.PLACING, ConstructionPhase.READY_TO_PLACE) -> "placing"
             buildingId in city.constructionQueue.orEmpty() -> {
                 val held = city.constructionOrder(buildingId)
-                val failure = construction.queueFailure(city.id, buildingId) ?: held?.failure
+                // A busy city defers the queue check. Keep any recorded reason on the order itself.
+                val failure = construction.queueFailure(city.id, buildingId)?.takeUnless { it == "city-busy" } ?: held?.failure
                 when (failure) {
                     null -> if (held?.phase == ConstructionPhase.WAITING_MATERIALS) "waiting-materials" else "queued"
                     "materials-required" -> "waiting-materials"

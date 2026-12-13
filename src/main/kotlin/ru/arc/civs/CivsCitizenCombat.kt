@@ -108,11 +108,12 @@ internal class CivsCitizenCombat(
         actor.cycle.deferWork(now)
         val home = worker.assignment?.let(city::building) ?: return false
         val radius = CivsResearch.patrolRadius(city).toDouble()
-        val posts = city.buildings.filter { it.phase == BuildingPhase.ACTIVE && it.type in setOf(BuildingType.ROAD, BuildingType.GATE) }
+        val center = home.entrance.point()
+        val posts = city.buildings.filter { it.phase == BuildingPhase.ACTIVE && (it.type == BuildingType.ROAD || it.type == BuildingType.GATE) }
             .flatMap { building -> building.transit.orEmpty().let { cells ->
                 if (cells.isEmpty()) listOf(building.entrance) else listOf(cells.first(), cells[cells.size / 2], cells.last())
             } }
-            .filter { it.point().distanceSquared(home.entrance.point()) <= radius * radius }
+            .filter { it.point().distanceSquared(center) <= radius * radius }
             .distinct().sortedWith(compareBy<CivPosition> { it.x }.thenBy { it.z }).let { points ->
                 if (points.size <= 4) points else listOf(0, points.size / 3, points.size * 2 / 3, points.lastIndex).map(points::get)
             }
@@ -128,6 +129,7 @@ internal class CivsCitizenCombat(
         if (target != null) {
             if (citizenArrived(actor.npc.location, target.location(world))) {
                 routes.cancelRoute(actor)
+                if (actor.arrivalWait?.target == target) actor.arrivalWait = null
                 actor.patrolTarget = null
                 actor.patrolAfter = now + 3_000
                 actor.patrolIndex++
@@ -140,7 +142,7 @@ internal class CivsCitizenCombat(
             runtime.wanderBudget--
             val next = available[Math.floorMod(actor.patrolIndex + worker.id.hashCode(), available.size)]
             val destination = next.location(world)
-            if ((!towerPatrol || !citizenArrived(actor.npc.location, destination)) && citizenStandable(world, next) &&
+            if (!citizenArrived(actor.npc.location, destination) && citizenStandable(world, next) &&
                 citizenControlClear(city, next) && collisions.idleDestinationFree(actor, destination) &&
                 routes.startRoute(actor, world, next, now, idleAnchor = next)) actor.patrolTarget = next
             else { actor.patrolAfter = now + 5_000; actor.patrolIndex++ }

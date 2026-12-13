@@ -105,11 +105,16 @@ internal class CivsSupplyPlanning(
             }
             requests = CivsLogistics.requests(city, workReserves) { stores?.get(it)?.stock.orEmpty() }
             // The universe also includes arbitrary plain excess such as gravel and dirt.
-            val names = requests.map(CivSupplyRequest::material).toMutableSet()
+            val names = requests.mapTo(linkedSetOf(), CivSupplyRequest::material)
             stores.orEmpty().values.forEach { names += it.stock.keys }
-            city.workers.forEach { names += CivsEquipment.materials(it).keys }
+            for (worker in city.workers) for (item in CivsEquipment.slots(worker)) if (item != null) names += item.material
             if (city.buildings.any { it.type in CivsCarpentry.workshops }) names += CivsCarpentry.materials
-            materials = names.mapNotNull { name -> Material.getMaterial(name)?.takeIf { it.isItem && !it.isAir }?.let { name to it } }.toMap()
+            materials = buildMap(names.size) {
+                for (name in names) {
+                    val type = Material.getMaterial(name) ?: continue
+                    if (type.isItem && !type.isAir) put(name, type)
+                }
+            }
             return null
         }
         if (workerIndex < city.workers.size) {
@@ -125,9 +130,10 @@ internal class CivsSupplyPlanning(
             }
             if (worker.cargo == null && !unavailable(worker.id) && !CivsResidents.isChild(worker) && building?.type == BuildingType.WAREHOUSE &&
                 building.phase == BuildingPhase.ACTIVE && building.control != null) {
+                val items = CivsEquipment.slots(worker)
                 couriers += CivSupplyCourier(worker.id, building.id, worker.completedCycles,
                     position(worker.id) ?: building.entrance,
-                    materials.mapValues { (_, type) -> CivsEquipment.supplyRoom(worker, type).toLong() })
+                    materials.mapValues { (_, type) -> CivsEquipment.supplyRoom(items, type).toLong() })
             }
             return null
         }

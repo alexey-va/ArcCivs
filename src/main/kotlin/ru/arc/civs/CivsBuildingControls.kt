@@ -12,6 +12,9 @@ internal object CivsBuildingControls {
     private val furniture = setOf("barrel", "chest", "trapped_chest", "hopper", "furnace", "blast_furnace",
         "smoker", "crafting_table", "smithing_table", "fletching_table", "stonecutter", "grindstone",
         "anvil", "chipped_anvil", "damaged_anvil", "lectern", "bookshelf", "chiseled_bookshelf")
+    private val controlSpaces = setOf("air", "barrier")
+    private val emptySpace = setOf("air", "cave_air", "void_air", "barrier", "structure_void")
+    private val openSuffixes = listOf("_leaves", "_torch", "_sign", "_sapling", "_carpet", "_rail", "_button", "_pressure_plate")
     private val directions = listOf(1 to 0, 0 to 1, -1 to 0, 0 to -1)
 
     /** Detached source geometry only. It never edits captured plans, walls, furniture or native contents. */
@@ -25,7 +28,7 @@ internal object CivsBuildingControls {
         val space = ControlSpace(interior) { true }
         return interior.reachable.asSequence().filter { point ->
             interior.operatingFloor(point) && space.room(point) && interior.name(point).let {
-                it in setOf("air", "cave_air", "void_air", "barrier", "structure_void") || it.endsWith("_carpet")
+                it in emptySpace || it.endsWith("_carpet")
             }
         }.map(interior::world).sortedWith(compareBy({ kotlin.math.abs(it.y - building.entrance.y) },
             { kotlin.math.abs(it.x - building.entrance.x) + kotlin.math.abs(it.z - building.entrance.z) },
@@ -46,7 +49,7 @@ internal object CivsBuildingControls {
         // A previously selected authored barrel is furniture. A later correction must retain it and its contents.
         val retire = old == null || old.x !in snapshot.minimum.x..snapshot.maximum.x ||
             old.y !in snapshot.minimum.y..snapshot.maximum.y || old.z !in snapshot.minimum.z..snapshot.maximum.z ||
-            interior.name(old) in setOf("air", "cave_air", "void_air", "structure_void", "barrier")
+            interior.name(old) in emptySpace
         fun awayFromFront(p: ArcSchematicPoint): Boolean = p.x > snapshot.minimum.x && p.x < snapshot.maximum.x &&
             p.z > snapshot.minimum.z && p.z < snapshot.maximum.z &&
             abs(p.x - interior.entrance.x) + abs(p.z - interior.entrance.z) >= 4
@@ -58,8 +61,8 @@ internal object CivsBuildingControls {
             { abs(it.x - (snapshot.minimum.x + snapshot.maximum.x) / 2) +
                 abs(it.z - (snapshot.minimum.z + snapshot.maximum.z) / 2) }, { it.x }, { it.z })
         val existing = interior.cells.asSequence().filter { cell ->
-            interior.name(cell.position) == "barrel" || interior.name(cell.position) == "structure_void" &&
-                interior.world(cell.position) == building.control
+            val name = interior.material(cell.blockData)
+            name == "barrel" || name == "structure_void" && interior.world(cell.position) == building.control
         }
             .map { it.position }.filter { awayFromFront(it) && space.accepts(it) }
             .sortedWith(order).flatMap { point ->
@@ -72,7 +75,7 @@ internal object CivsBuildingControls {
                 }
             }.distinctBy(CivControlCandidate::position).take(16).toList()
         val work = CivsWorkstations.authored(building, snapshot).mapNotNull(CivWorkstation::focus).distinct()
-        val possible = interior.reachable.asSequence().filter { p -> standing(p) && interior.name(p) in setOf("air", "barrier") &&
+        val possible = interior.reachable.asSequence().filter { p -> standing(p) && interior.name(p) in controlSpaces &&
             interior.name(p.copy(y = p.y - 1)) != "farmland" &&
             work.none { focus -> interior.world(p).let {
                 abs(it.y.toLong() - focus.y) <= 1 && abs(it.x.toLong() - focus.x) + abs(it.z.toLong() - focus.z) < 2
@@ -147,17 +150,17 @@ internal object CivsBuildingControls {
         private fun point(index: Int, y: Int) = ArcSchematicPoint(source.minimum.x + index % width, y,
             source.minimum.z + index / width)
         private fun edge(i: Int) = i % width == 0 || i % width == width - 1 || i / width == 0 || i / width == length - 1
-        private fun neighbors(i: Int): List<Int> = buildList(4) {
-            if (i % width > 0) add(i - 1)
-            if (i % width < width - 1) add(i + 1)
-            if (i >= width) add(i - width)
-            if (i + width < area) add(i + width)
+        private inline fun eachNeighbor(i: Int, visit: (Int) -> Unit) {
+            if (i % width > 0) visit(i - 1)
+            if (i % width < width - 1) visit(i + 1)
+            if (i >= width) visit(i - width)
+            if (i + width < area) visit(i + width)
         }
         private fun inside(p: ArcSchematicPoint) = p.x in source.minimum.x..source.maximum.x &&
             p.y in source.minimum.y..source.maximum.y && p.z in source.minimum.z..source.maximum.z
         private fun open(p: ArcSchematicPoint): Boolean = inside(p) && interior.name(p).let { name ->
             name in nonStructural || name in furniture ||
-                listOf("_leaves", "_torch", "_sign", "_sapling", "_carpet", "_rail", "_button", "_pressure_plate").any(name::endsWith)
+                openSuffixes.any(name::endsWith)
         }
         private fun authoredFloor(p: ArcSchematicPoint): Boolean {
             val below = p.copy(y = p.y - 1)
@@ -165,20 +168,30 @@ internal object CivsBuildingControls {
             val name = interior.name(below)
             if (name == "barrier") return below.y == source.origin.y
             return name !in nonStructural && name !in furniture &&
-                listOf("shulker_box", "_bed", "_fence", "_fence_gate", "_wall", "_pane", "_leaves", "_door", "_trapdoor",
-                    "_torch", "_sign", "_sapling", "_carpet", "_rail", "_button", "_pressure_plate").none(name::endsWith)
+                interior.allowsFloorShape(name)
         }
 
         /** Each horizontal layer is visited a bounded number of times, entirely on the source executor. */
         private fun plane(y: Int): Plane = planes.getOrPut(y) {
             val passable = BooleanArray(area) { open(point(it, y + 1)) }
+            val sheltered = BooleanArray(area) { passable[it] && interior.sheltered(point(it, y)) }
+            // Each pass enqueues each tile at most once. Reuse its flat storage for all scans of this plane.
+            val queue = IntArray(area)
             fun distances(domain: BooleanArray, seeds: (Int) -> Boolean): IntArray {
-                val distance = IntArray(area) { -1 }; val queue = ArrayDeque<Int>()
-                for (i in 0 until area) if (domain[i] && seeds(i)) { distance[i] = 0; queue.addLast(i) }
-                while (queue.isNotEmpty()) {
-                    val i = queue.removeFirst()
-                    for (next in neighbors(i)) if (domain[next] && distance[next] < 0) {
-                        distance[next] = distance[i] + 1; queue.addLast(next)
+                val distance = IntArray(area) { -1 }
+                var head = 0
+                var tail = 0
+                for (i in 0 until area) if (domain[i] && seeds(i)) {
+                    distance[i] = 0
+                    queue[tail++] = i
+                }
+                while (head < tail) {
+                    val i = queue[head++]
+                    eachNeighbor(i) { next ->
+                        if (domain[next] && distance[next] < 0) {
+                            distance[next] = distance[i] + 1
+                            queue[tail++] = next
+                        }
                     }
                 }
                 return distance
@@ -195,25 +208,32 @@ internal object CivsBuildingControls {
                 return left + right <= 3
             }
             val roomSpace = BooleanArray(area) { passable[it] &&
-                !(interior.sheltered(point(it, y)) && (framed(it, 1, 0) || framed(it, 0, 1))) }
+                !(sheltered[it] && (framed(it, 1, 0) || framed(it, 0, 1))) }
             // An open courtyard is outside even when a perimeter wall encloses its head layer.
             // Its uncovered columns also expose adjacent eaves; a lone beam cannot make a room.
-            val exterior = distances(roomSpace) { edge(it) || !interior.sheltered(point(it, y)) }
+            val exterior = distances(roomSpace) { edge(it) || !sheltered[it] }
             val rooms = BooleanArray(area); val seen = BooleanArray(area)
             for (i in 0 until area) if (roomSpace[i] && exterior[i] < 0 && !seen[i]) {
-                val component = mutableListOf<Int>(); val queue = ArrayDeque<Int>(); queue.add(i); seen[i] = true
-                while (queue.isNotEmpty()) {
-                    val at = queue.removeFirst(); component.add(at)
-                    for (next in neighbors(at)) if (roomSpace[next] && exterior[next] < 0 && !seen[next]) {
-                        seen[next] = true; queue.addLast(next)
+                var head = 0
+                var size = 1
+                queue[0] = i
+                seen[i] = true
+                while (head < size) {
+                    eachNeighbor(queue[head++]) { next ->
+                        if (roomSpace[next] && exterior[next] < 0 && !seen[next]) {
+                            seen[next] = true
+                            queue[size++] = next
+                        }
                     }
                 }
-                if (component.size >= 4) component.forEach { rooms[it] = true }
+                if (size >= 4) for (j in 0 until size) rooms[queue[j]] = true
             }
-            val cover = distances(passable) { edge(it) || !interior.sheltered(point(it, y)) }
+            val cover = distances(passable) { edge(it) || !sheltered[it] }
             // Fully enclosed components have no exterior distance; room admission above owns them.
             val floor = BooleanArray(area) { passable[it] && authoredFloor(point(it, y)) && open(point(it, y)) }
-            val depth = distances(floor) { edge(it) || neighbors(it).any { next -> !floor[next] } }
+            val depth = distances(floor) { i ->
+                edge(i) || !floor[i - 1] || !floor[i + 1] || !floor[i - width] || !floor[i + width]
+            }
             Plane(rooms, cover, IntArray(area) { if (floor[it]) depth[it] + 1 else 0 })
         }
     }

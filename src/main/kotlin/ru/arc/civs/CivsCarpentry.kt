@@ -137,6 +137,8 @@ internal object CivsCarpentry {
     /** Resolve native tagged slots once, then pin exact plain materials in the job. */
     private fun resolve(recipe: CivCraftRecipe, actual: Map<String, Long>, promised: Map<String, Long>, local: Map<String, Long>,
         cost: (String, Long) -> Long): CivCraftRecipe {
+        // Fixed ingredients already have their exact counts and order. Only tagged recipes need resolution.
+        if (recipe.material !in generic && recipe.material != "CHARCOAL") return recipe
         val inputs = linkedMapOf<String, Long>()
         for ((canonical, count) in recipe.inputs) {
             val options = group(recipe, canonical).sortedWith(compareBy<String> { it != canonical }.thenBy { it })
@@ -283,7 +285,8 @@ internal object CivsCarpentry {
             val costCache = hashMapOf<Pair<String, Long>, Long>()
             fun alternatives(material: String) = if (only?.material == material)
                 listOfNotNull(recipe(only)).filter { canMake(worker, it, selected = false) }
-            else available[material].orEmpty().distinctBy { if (material in generic) material else it.id }
+            // Recipe IDs are unique. Generic outputs use just the first available recipe.
+            else available[material].orEmpty().let { if (material in generic) it.take(1) else it }
             fun cost(material: String, amount: Long, depth: Int = 0): Long {
                 budget(); check(depth <= 8)
                 val missing = (amount - (actual[material] ?: 0) - (promised[material] ?: 0)).coerceAtLeast(0)
@@ -349,7 +352,7 @@ internal object CivsCarpentry {
                     // Do not make optional intermediates when the final buffer cannot be stored.
                     if (room.fits(root.material) <= 0) continue
                 }
-                val bufferInputs = actual.toMap().takeIf { root.buildingId in snapshot.stockTargets }
+                val bufferInputs = if (root.buildingId in snapshot.stockTargets) actual.toMap() else null
                 val missingTool = snapshot.missingWorkTool(root)
                 // One equipped worker can restart raw production before the whole crew is supplied.
                 val next = need(root.material, root.needed - root.inTransit, oneBatch = bufferInputs != null || missingTool).first
@@ -382,7 +385,7 @@ internal object CivsCarpentry {
             val (root, recipe) = find(worker, jobs.values) ?: continue
             val id = UUID.nameUUIDFromBytes("${snapshot.craftEpoch}/${worker.workerId}/${worker.cycle}/${recipe.id}".toByteArray(StandardCharsets.UTF_8))
             val job = CivCraftJob(id, worker.workerId, worker.buildingId, worker.cycle, recipe.id, VERSION,
-                recipe.material, recipe.amount, recipe.inputs, root.material, root.buildingId,
+                recipe.material, recipe.amount, recipe.inputs.toMap(), root.material, root.buildingId,
                 snapshot.constructionId.takeIf { root.construction })
             if (outputsFit(jobs.values + job)) jobs[worker.workerId] = job
         }

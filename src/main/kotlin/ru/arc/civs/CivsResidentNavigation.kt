@@ -1009,10 +1009,10 @@ internal class CitizenNavigationCapture(
         }
         completed += CitizenSearchCapture(probe, blocks, admitted.toList(), deferredGrapple)
         if (prefetch && !probe.refiningGrapple && (probeIndex < requestedCount || route.prefetchConnectedFrontier())) for (edge in admitted) {
-            if (probes.size >= maximumProbes) break
+            if (probes.size >= maximumProbes || seen.size >= maximumProbes) break
             // Clip only speculative centres; complete edges remain reusable when the worker widens its search.
             if (edge.permitted && probe.corridor?.contains(edge.node.point()) != false &&
-                probe.bounds?.contains(edge.node.point()) != false && seen.add(edge.node))
+                probe.bounds?.contains(edge.node.point()) != false && seen.add(edge.node) && !edge.node.buriedIn(blocks))
                 probes += CitizenSearchProbe(edge.node, edge.node.point(), corridor = probe.corridor, bounds = probe.bounds,
                     specialTraversal = probe.specialTraversal)
         }

@@ -7,6 +7,74 @@ import org.bukkit.Material
 import java.util.UUID
 
 class CivsCitizenGuardPatrolTest : FunSpec({
+    test("Auto2 guard on its only gate post waits past the recovery deadline without moving") {
+        residentRuntime(workerId = UUID(0, 251366284)) { h ->
+            h.admitGateGuard(gatePost)
+            repeat(20) { h.navigate() }
+            h.owner.pulse(2_500)
+            h.navigate(59_000)
+            h.owner.pulse(61_500)
+            repeat(4) { h.navigate() }
+            h.actor().npc.location.point() shouldBe gatePost.point()
+            h.teleports shouldBe 0
+            h.routeTarget() shouldBe null
+            h.actor().patrolTarget shouldBe null
+            h.actor().nextRecoveryAt shouldBe null
+            h.owner.status(h.workerId) shouldBe "workers.status.guarding"
+            h.phase() shouldBe CitizenPhase.IDLE
+            h.deliveries shouldBe 0
+        }
+    }
+
+    test("Auto2 guard walks back to its post after a long watch without inheriting the last trip's deadline") {
+        residentRuntime(workerId = UUID(0, 251366284)) { h ->
+            val start = gatePost.copy(x = 12309, z = 8371)
+            h.admitGateGuard(start)
+            val actor = h.actor()
+            fun walkToPost() {
+                actor.patrolTarget shouldBe gatePost
+                repeat(60) {
+                    val previous = actor.npc.location
+                    h.navigate()
+                    (actor.npc.location.distance(previous) <= .172001) shouldBe true
+                }
+                h.owner.pulse(h.navigationNow!!)
+                actor.npc.location.point() shouldBe gatePost.point()
+                actor.nextRecoveryAt shouldBe null
+                h.routeTarget() shouldBe null
+                h.owner.status(h.workerId) shouldBe "workers.status.guarding"
+                actor.patrolAfter shouldBe h.navigationNow!! + 3_000
+            }
+            walkToPost()
+            h.navigate(70_000)
+            h.owner.pulse(h.navigationNow!!)
+            h.routeTarget() shouldBe null
+            actor.npc.teleport(start.location(h.world))
+            h.navigate(5_000)
+            h.owner.pulse(h.navigationNow!!)
+            walkToPost()
+            h.deliveries shouldBe 0
+        }
+    }
+
+    test("Auto2 guard starts for a new gate post when the watch interval expires") {
+        residentRuntime(workerId = UUID(0, 251366284)) { h ->
+            h.admitGateGuard(gatePost)
+            val next = gatePost.copy(x = 12316)
+            h.city = h.city.copy(buildings = h.city.buildings.map {
+                if (it.type == BuildingType.GATE) it.copy(transit = listOf(next)) else it
+            })
+            h.navigate(4_999)
+            h.owner.pulse(6_499)
+            h.routeTarget() shouldBe null
+            h.navigate(1)
+            h.owner.pulse(6_500)
+            h.actor().patrolTarget shouldBe next
+            h.routeTarget()?.point() shouldBe next.point()
+            h.actor().nextRecoveryAt shouldBe null
+        }
+    }
+
     for (paid in listOf(false, true)) test("Auto4 guard uses its retained tower approach only when paid=$paid") {
         val guardId = UUID.fromString("5cd4db03-2451-4fa7-9920-55e737dced8e")
         residentRuntime(workerId = guardId) { h ->
@@ -86,3 +154,42 @@ class CivsCitizenGuardPatrolTest : FunSpec({
         }
     }
 })
+
+private val gatePost = CivPosition(12312, 92, 8370)
+
+private fun ResidentRuntime.admitGateGuard(start: CivPosition) {
+    val entrance = CivPosition(12317, 88, 8339)
+    // Only the first of the three sampled transit cells is within 32 blocks of the tower.
+    val transit = buildList {
+        for (z in 8370..8374) for (x in 12312..12316) {
+            if (z in 8371..8373 || x == 12312 || x == 12316) add(CivPosition(x, 92, z))
+        }
+    }
+    val gate = CivBuilding(UUID(100, 2), BuildingType.GATE, 1, gatePost.copy(y = 91), 0, "gate",
+        CivBox(gatePost.copy(y = 91), CivPosition(12316, 96, 8374)), CivPosition(12311, 91, 8370),
+        BuildingPhase.ACTIVE, transit = transit)
+    val tower = CivBuilding(UUID(100, 3), BuildingType.GUARD_TOWER, 2, entrance.copy(y = 87), 0, "guardtower2",
+        CivBox(CivPosition(12311, 82, 8325), CivPosition(12323, 111, 8338)), entrance, BuildingPhase.ACTIVE,
+        control = CivPosition(12318, 88, 8338))
+    val center = CivPosition(12259, 93, 8365)
+    val hall = city.buildings.first().copy(level = 2, anchor = center, entrance = center,
+        bounds = CivBox(center.copy(z = 8352), center.copy(x = 12265, y = 98, z = 8364)), control = center.copy(z = 8363))
+    city = city.copy(center = center, radius = 128, buildings = listOf(hall, tower, gate),
+        workers = listOf(city.workers.single().copy(assignment = tower.id)), inventory = CivInventory(CivStorageMode.PHYSICAL))
+    val chunks = CitizenChunks.between(12250, 8321, 12331, 8380)
+    for (x in chunks.minX..chunks.maxX) for (z in chunks.minZ..chunks.maxZ) world.loadChunk(x, z)
+    for (feet in listOf(entrance, center)) world.getBlockAt(feet.x, feet.y - 1, feet.z).type = Material.STONE
+    for (x in 12308..12319) for (z in 8370..8374) {
+        if (z in 8371..8373 || x in 12312..12316)
+            world.getBlockAt(x, 91, z).type = if (x in 12312..12316 && z != 8372) Material.COBBLESTONE else Material.COARSE_DIRT
+        if (z !in 8371..8373 && x in 12313..12315) for (y in 92..94) world.getBlockAt(x, y, z).type = Material.STONE_BRICKS
+    }
+    world.time = 6000
+    paper.server.getPlayer("ResidentViewer")!!.teleport(gatePost.location(world).add(-4.0, 0.0, 0.0))
+    background = true
+    recreateResidents()
+    owner.requestAdmissionAt(city.id, workerId, start.location(world))
+    navigationNow = 1_500
+    owner.pulse(1_500)
+    owner.activeCount() shouldBe 1
+}

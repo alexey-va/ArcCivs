@@ -41,10 +41,13 @@ internal fun CivsUi.showBuildingInspection(player: Player, cityId: UUID, buildin
             val name = buildingName(player, building.type, building.level)
             if (!quarry) add(body(name))
             val state = host.buildingStatus(city.id, building.id)
+            val queuedUpgrade = quarry && building.phase == BuildingPhase.ACTIVE && state == "building-status.queued" &&
+                building.id in city.constructionQueue.orEmpty() && city.constructionOrder(building.id) == null
             val details = presentation.facts(buildList {
                 if (quarry) add(tr(player, "label.building") to name)
                 add(presentation.field(DialogDecoration.FieldIcon.LANDS, tr(player, "autonomy.village-label")) to tint(text.literal(city.name), LAND))
-                add(tr(player, "label.state") to DialogDecoration.stateBadge(buildingStatus(player, city, building, state), DialogDecoration.StateTone.INFO))
+                add(tr(player, if (queuedUpgrade) "autonomy.quarry-upgrade" else "label.state") to
+                    DialogDecoration.stateBadge(buildingStatus(player, city, building, state), DialogDecoration.StateTone.INFO))
                 if (building.type.isResidence) {
                     add(presentation.field(DialogDecoration.FieldIcon.HOMES, tr(player, "label.population")) to
                         tint(text.literal(residents.size), PEOPLE))
@@ -56,13 +59,15 @@ internal fun CivsUi.showBuildingInspection(player: Player, cityId: UUID, buildin
                 if (building.type == BuildingType.FORESTER) add(tr(player, "forestry.species-label") to
                     treeSpecies(player, requireNotNull(CivsProduction.material(building))))
                 if (quarry) {
+                    if (workers.isEmpty() && city.autonomy.paused && city.pendingDeletion == null)
+                        add(tr(player, "autonomy.development") to tint(tr(player, "autonomy.on-hold"), STOCK))
                     val activities = workers.map { host.workerActivity(city.id, it.id) }
                     workers.forEachIndexed { index, worker ->
                         add(tint(text.literal(worker.name), PEOPLE) to workerStatus(player, worker, activities[index]))
                     }
                     if (building.phase == BuildingPhase.ACTIVE && city.inventory?.mode == CivStorageMode.PHYSICAL &&
                         !city.autonomy.paused && workers.isNotEmpty() &&
-                        (state == "building-status.waiting-orders" || state == "building-status.mine-between-orders") &&
+                        (queuedUpgrade || state == "building-status.waiting-orders" || state == "building-status.mine-between-orders") &&
                         activities.all { it.status == "workers.status.waiting-orders" || it.status == "workers.status.mine-between-orders" } &&
                         workers.all { !CivsResidents.isChild(it) && it.cargo == null && it.pendingStock == null &&
                             CivsResidents.hunger(it) > 14 && CivsEquipment.requestedTool(city, it) == null }) {

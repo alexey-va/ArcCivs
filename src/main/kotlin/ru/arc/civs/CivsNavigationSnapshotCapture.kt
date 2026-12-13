@@ -15,6 +15,11 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.floor
 
+private const val PROBE_ROWS = 7
+private const val PROBE_MASK = (1 shl PROBE_ROWS) - 1
+// Allow overlapping neighbourhoods four step heights in either direction. Distant heights stay sparse.
+private const val COLUMN_PADDING = 4
+private const val COLUMN_ROWS = PROBE_ROWS + 2 * COLUMN_PADDING
 private val unavailableSnapshotBlock = CitizenTerrainBlock.UNAVAILABLE.copy(cost = 1.0)
 /** This cell belongs to one search job; global section/palette values never retain candidate nodes. */
 internal class CitizenSnapshotCell(point: CivPosition, block: CitizenTerrainBlock) :
@@ -24,9 +29,10 @@ internal class CitizenSnapshotCell(point: CivPosition, block: CitizenTerrainBloc
         private set
 
     // Both entries stay immutable. Future captures can pick a new cost without changing a published one.
-    fun resolveCost(cost: Double) {
-        if (cost.toBits() == (costed ?: this).value.cost.toBits()) return
+    fun resolveCost(cost: Double): Boolean {
+        if (cost.toBits() == (costed ?: this).value.cost.toBits()) return false
         costed = if (cost.toBits() == value.cost.toBits()) null else CitizenSnapshotCell(key, value.copy(cost = cost))
+        return true
     }
 
     // Keep the first exact standing height only; a different height still gets its own node.
@@ -37,9 +43,63 @@ internal class CitizenSnapshotCell(point: CivPosition, block: CitizenTerrainBloc
     }
 }
 
+/** A raw route column can grow, a published range cannot. Overlapping probes share the same frozen rows. */
+internal class CitizenSnapshotBand(val firstY: Int, private val cells: Array<CitizenSnapshotCell?>) {
+    private var published: CitizenSnapshotBand? = null
+
+    operator fun get(y: Int) = cells[y - firstY]
+    fun invalidate() { published = null }
+    fun priced(): CitizenSnapshotBand = published ?: freeze()
+
+    private fun freeze() = CitizenSnapshotBand(firstY, Array(cells.size) { i ->
+        val cell = cells[i]
+        cell?.costed ?: cell
+    }).also { published = it }
+}
+
+internal class CitizenSnapshotColumn(firstY: Int) {
+    private val cells = arrayOfNulls<CitizenSnapshotCell>(COLUMN_ROWS)
+    val ordinary = CitizenSnapshotBand(maxOf(Int.MIN_VALUE + COLUMN_PADDING, firstY) - COLUMN_PADDING, cells)
+    private var extra: Int2ObjectOpenHashMap<CitizenSnapshotCell>? = null
+    private var present = 0
+
+    fun completeProbe(y: Int): Boolean {
+        val offset = y - ordinary.firstY
+        return y >= ordinary.firstY && offset in 0..COLUMN_ROWS - PROBE_ROWS &&
+            (present ushr offset) and PROBE_MASK == PROBE_MASK
+    }
+
+    operator fun get(y: Int): CitizenSnapshotCell? {
+        val i = y - ordinary.firstY
+        return if (y >= ordinary.firstY && i in cells.indices) cells[i] else extra?.get(y)
+    }
+
+    fun resolveCost(y: Int, value: Double): Boolean {
+        val cell = get(y) ?: return false
+        if (cell.resolveCost(value)) ordinary.invalidate()
+        return true
+    }
+
+    fun add(cell: CitizenSnapshotCell) {
+        val y = cell.key.y
+        check(get(y) == null) { "Captured navigation cells are immutable" }
+        val i = y - ordinary.firstY
+        if (y >= ordinary.firstY && i in cells.indices) {
+            cells[i] = cell
+            present = present or (1 shl i)
+            ordinary.invalidate()
+        } else (extra ?: Int2ObjectOpenHashMap<CitizenSnapshotCell>(2).also { extra = it }).put(y, cell)
+    }
+
+    fun covers(y: Int, rows: Int): Boolean =
+        y >= ordinary.firstY && y - ordinary.firstY in 0..cells.size - rows
+
+    fun values() = cells.asSequence().filterNotNull() + (extra?.values?.asSequence() ?: emptySequence())
+}
+
 /** Replaces this route's cell map; exact X/Z and Y keys do not truncate world coordinates. */
 internal class CitizenSnapshotCells : AbstractMap<CivPosition, CitizenTerrainBlock>() {
-    private val columns = Long2ObjectOpenHashMap<Int2ObjectOpenHashMap<CitizenSnapshotCell>>()
+    private val columns = Long2ObjectOpenHashMap<CitizenSnapshotColumn>()
     override var size: Int = 0
         private set
 
@@ -50,9 +110,9 @@ internal class CitizenSnapshotCells : AbstractMap<CivPosition, CitizenTerrainBlo
 
     fun add(point: CivPosition, block: CitizenTerrainBlock): CitizenSnapshotCell {
         val key = civsTerrainKey(point.x, point.z)
-        val column = columns[key] ?: Int2ObjectOpenHashMap<CitizenSnapshotCell>(8).also { columns.put(key, it) }
+        val column = columns[key] ?: CitizenSnapshotColumn(point.y).also { columns.put(key, it) }
         val cell = CitizenSnapshotCell(point, block)
-        check(column.putIfAbsent(point.y, cell) == null) { "Captured navigation cells are immutable" }
+        column.add(cell)
         size++
         return cell
     }
@@ -60,7 +120,7 @@ internal class CitizenSnapshotCells : AbstractMap<CivPosition, CitizenTerrainBlo
     override val entries: Set<Map.Entry<CivPosition, CitizenTerrainBlock>> = object : AbstractSet<Map.Entry<CivPosition, CitizenTerrainBlock>>() {
         override val size: Int get() = this@CitizenSnapshotCells.size
         override fun iterator(): Iterator<Map.Entry<CivPosition, CitizenTerrainBlock>> =
-            columns.values.asSequence().flatMap { it.values.asSequence() }.iterator()
+            columns.values.asSequence().flatMap { it.values() }.iterator()
     }
 }
 
@@ -82,8 +142,7 @@ internal class CitizenSnapshotTerrain(private val sharedStates: Map<BlockData, C
 
     fun recordCost(point: CivPosition, cost: Double) {
         costs[point] = cost
-        val cell = blocks.cell(point.x, point.y, point.z)
-        if (cell == null) hasEarlyCosts = true else cell.resolveCost(cost)
+        if (blocks.column(point.x, point.z)?.resolveCost(point.y, cost) != true) hasEarlyCosts = true
     }
 
     fun recordBlock(point: CivPosition, block: CitizenTerrainBlock): CitizenSnapshotCell {
@@ -180,60 +239,76 @@ internal fun Map<CivPosition, CitizenTerrainBlock>.searchCandidateNode(x: Int, y
     climbing: Boolean): CitizenSearchNode =
     if (!climbing && this is CitizenSnapshotBlocks) standingNode(x, y, z) else CitizenSearchNode(x, y, z, climbing)
 
-/** Fixed x/z/y order; overlapping probes share immutable cells from this route only. */
+/** Fixed x/z/y order. Each published view pins only its own nine complete vertical ranges. */
 private class CitizenSnapshotBlocks(
-    private val cells: Array<CitizenSnapshotCell>,
+    terrain: CitizenSnapshotCells, columns: Array<CitizenSnapshotColumn?>,
+    firstX: Int, firstY: Int, firstZ: Int, override val size: Int,
 ) : AbstractMap<CivPosition, CitizenTerrainBlock>() {
-    private val origin = cells.firstOrNull()?.key
-    private val rows = cells.size / 9
+    private val rows = size / 9
+    private val bands: Array<CitizenSnapshotBand>?
+    private val dense: Array<CitizenSnapshotCell>?
+    private val origin: CivPosition?
     private var published = false
-    override val size: Int get() = cells.size
+
+    init {
+        var compact = size != 0
+        if (compact) for (i in columns.indices) {
+            val column = columns[i] ?: checkNotNull(terrain.column(firstX + i / 3, firstZ + i % 3))
+            columns[i] = column
+            if (!column.covers(firstY, rows)) compact = false
+        }
+        // Tall shafts and far-apart heights keep a single exact array instead of nine separate copies.
+        if (compact) {
+            bands = Array(9) { checkNotNull(columns[it]).ordinary }
+            dense = null
+            origin = checkNotNull(bands[0][firstY]).key
+        } else {
+            bands = null
+            dense = Array(size) { i -> checkNotNull(checkNotNull(columns[i / rows])[firstY + i % rows]) }
+            origin = dense.firstOrNull()?.key
+        }
+    }
 
     override fun get(key: CivPosition): CitizenTerrainBlock? = get(key.x, key.y, key.z)
 
-    fun get(worldX: Int, worldY: Int, worldZ: Int): CitizenTerrainBlock? {
-        val index = indexOf(worldX, worldY, worldZ)
-        return if (index < 0) null else cells[index].value
-    }
+    fun get(worldX: Int, worldY: Int, worldZ: Int): CitizenTerrainBlock? = cell(worldX, worldY, worldZ)?.value
 
-    fun standingNode(worldX: Int, worldY: Double, worldZ: Int): CitizenSearchNode {
-        val index = indexOf(worldX, floor(worldY + .001).toInt(), worldZ)
-        return if (index < 0) CitizenSearchNode(worldX, worldY, worldZ) else cells[index].standingNode(worldY)
-    }
+    fun standingNode(worldX: Int, worldY: Double, worldZ: Int): CitizenSearchNode =
+        cell(worldX, floor(worldY + .001).toInt(), worldZ)?.standingNode(worldY) ?: CitizenSearchNode(worldX, worldY, worldZ)
 
-    fun key(worldX: Int, worldY: Int, worldZ: Int): CivPosition {
-        val index = indexOf(worldX, worldY, worldZ)
-        return if (index < 0) CivPosition(worldX, worldY, worldZ) else cells[index].key
-    }
+    fun key(worldX: Int, worldY: Int, worldZ: Int): CivPosition =
+        cell(worldX, worldY, worldZ)?.key ?: CivPosition(worldX, worldY, worldZ)
 
-    private fun indexOf(worldX: Int, worldY: Int, worldZ: Int): Int {
-        val first = origin ?: return -1
+    private fun cell(worldX: Int, worldY: Int, worldZ: Int): CitizenSnapshotCell? {
+        val first = origin ?: return null
         val x = worldX.toLong() - first.x
         val y = worldY.toLong() - first.y
         val z = worldZ.toLong() - first.z
-        if (x !in 0L..2L || y < 0 || y >= rows || z !in 0L..2L) return -1
-        return (x.toInt() * 3 + z.toInt()) * rows + y.toInt()
+        if (x !in 0L..2L || y < 0 || y >= rows || z !in 0L..2L) return null
+        val column = x.toInt() * 3 + z.toInt()
+        return if (bands != null) bands[column][worldY] else checkNotNull(dense)[column * rows + y.toInt()]
     }
 
     override fun containsKey(key: CivPosition): Boolean = get(key) != null
 
-    override val entries: Set<Map.Entry<CivPosition, CitizenTerrainBlock>> = object : AbstractSet<Map.Entry<CivPosition, CitizenTerrainBlock>>() {
-        override val size: Int get() = cells.size
+    override val entries: Set<Map.Entry<CivPosition, CitizenTerrainBlock>> get() = object : AbstractSet<Map.Entry<CivPosition, CitizenTerrainBlock>>() {
+        override val size: Int get() = this@CitizenSnapshotBlocks.size
         override fun iterator(): Iterator<Map.Entry<CivPosition, CitizenTerrainBlock>> = object : Iterator<Map.Entry<CivPosition, CitizenTerrainBlock>> {
-            private var next = 0
-            override fun hasNext(): Boolean = next < cells.size
+            private var index = 0
+            override fun hasNext(): Boolean = index < size
             override fun next(): Map.Entry<CivPosition, CitizenTerrainBlock> {
                 if (!hasNext()) throw NoSuchElementException()
-                val index = next++
-                return cells[index]
+                val i = index++
+                return dense?.get(i) ?: checkNotNull(checkNotNull(bands)[i / rows][checkNotNull(origin).y + i % rows])
             }
         }
     }
 
-    /** A probe owns its array until the first handoff. Replayed probes keep that exact view. */
+    // Only the first handoff may select prices. A replay must keep its original view.
     fun publish() {
         if (published) return
-        for (index in cells.indices) cells[index].costed?.let { cells[index] = it }
+        if (bands != null) for (i in bands.indices) bands[i] = bands[i].priced()
+        if (dense != null) for (i in dense.indices) dense[i] = dense[i].costed ?: dense[i]
         published = true
     }
 }
@@ -258,10 +333,13 @@ internal class CitizenSnapshotCapture @JvmOverloads constructor(
     private val completed = mutableListOf<CitizenSearchCapture>()
     private val requiredCosts = hashSetOf<CivPosition>()
     private val newSections = linkedMapOf<CitizenSnapshotSectionKey, Long>()
-    private var probeStates = arrayOfNulls<CitizenSnapshotState>(3 * 3 * 7)
-    private var probePositions = arrayOfNulls<CivPosition>(3 * 3 * 7)
+    private var probeStates = arrayOfNulls<CitizenSnapshotState>(9 * PROBE_ROWS)
+    private var probePositions = arrayOfNulls<CivPosition>(9 * PROBE_ROWS)
     // A 3×3 footprint touches at most 2×2 chunks. Refill in x/z order before each probe.
     private val probeChunks = arrayOfNulls<CitizenSnapshotChunk>(4)
+    // A normal range spans at most two section heights per chunk. Only immutable keys are reused.
+    private val probeSections = arrayOfNulls<CitizenSnapshotSectionKey>(8)
+    private val probeColumns = arrayOfNulls<CitizenSnapshotColumn>(9)
     private var grappleRows: IntRange? = null
     private val materialAt: (CivPosition) -> Material? = ::material
     private var next = 0
@@ -318,7 +396,7 @@ internal class CitizenSnapshotCapture @JvmOverloads constructor(
             if (previous != null && previousBlocks is CitizenSnapshotBlocks) {
                 // Keep this queue slot and its current bounds: skipping it would change connected prefetch.
                 completed += previous.copy(probe = probe)
-                prefetch(probe, previous.edges)
+                prefetch(probe, previous.edges, previous.blocks)
                 next++
                 continue
             }
@@ -338,13 +416,16 @@ internal class CitizenSnapshotCapture @JvmOverloads constructor(
             var firstUse: MutableList<CitizenSnapshotSectionKey>? = null
             if (count != 0 && minimumY < maximumY && firstY < maximumY && lastY >= minimumY) {
                 for (cx in firstChunkX..(lastX shr 4)) for (cz in firstChunkZ..(lastZ shr 4)) {
-                    val key = CitizenSnapshotKey(cx, cz)
+                    val key = probeChunks[chunkCount]?.key?.takeIf { it.x == cx && it.z == cz }
+                        ?: CitizenSnapshotKey(cx, cz)
                     if (key in terrain.unavailable) {
                         probeChunks[chunkCount++] = null
                         continue
                     }
                     for (sy in (maxOf(firstY, minimumY) shr 4)..(minOf(lastY, maximumY - 1) shr 4)) {
-                        val section = CitizenSnapshotSectionKey(key.x, sy, key.z)
+                        val slot = chunkCount * 2 + (sy and 1)
+                        val section = probeSections[slot]?.takeIf { it.x == cx && it.y == sy && it.z == cz }
+                            ?: CitizenSnapshotSectionKey(cx, sy, cz).also { probeSections[slot] = it }
                         if (section in terrain.sections) continue
                         terrain.activate(key, section, minimumY, maximumY)
                         if (terrain.chunks[key]?.available(sy) != true) {
@@ -373,17 +454,19 @@ internal class CitizenSnapshotCapture @JvmOverloads constructor(
                 probeStates = arrayOfNulls(count)
                 probePositions = arrayOfNulls(count)
             }
-            val cells = arrayOfNulls<CitizenSnapshotCell>(count)
             var dynamic: MutableMap<CivPosition, BlockData>? = null
-            var positionIndex = 0
+            // Keep only missing positions in x/z/y order so partial replies and the exact cell budget stay unchanged.
+            var pending = 0
+            var columnIndex = 0
             for (x in firstX..lastX) for (z in firstZ..lastZ) {
                 val column = terrain.blocks.column(x, z)
+                probeColumns[columnIndex++] = column
+                if (count == 9 * PROBE_ROWS && column?.completeProbe(firstY) == true) continue
                 val chunk = if (chunkCount == 0) null
                     else probeChunks[((x shr 4) - firstChunkX) * chunkDepth + ((z shr 4) - firstChunkZ)]
                 for (by in firstY..lastY) {
-                    val index = positionIndex++
-                    val cached = column?.get(by)
-                    if (cached != null) { cells[index] = cached; continue }
+                    if (column?.get(by) != null) continue
+                    val index = pending++
                     val point = CivPosition(x, by, z)
                     probePositions[index] = point
                     val cell = if (by in minimumY until maximumY) chunk?.passability(point) else null
@@ -396,9 +479,8 @@ internal class CitizenSnapshotCapture @JvmOverloads constructor(
                 }
             }
             dynamic?.let { return request(dynamics = it) }
-            for (index in cells.indices) {
-                if (cells[index] != null) continue
-                val point = requireNotNull(probePositions[index])
+            for (index in 0 until pending) {
+                val point = checkNotNull(probePositions[index])
                 if (terrain.blocks.size >= maximumBlocks) {
                     if (next < requestedCount) throw CitizenNavigationCaptureLimit()
                     next = probes.size
@@ -409,9 +491,9 @@ internal class CitizenSnapshotCapture @JvmOverloads constructor(
                     state.block(policy.allowed(point, materialAt),
                         if (state.dynamic) terrain.dynamics.getValue(point) else state.shape.boxes)
                 }
-                cells[index] = terrain.recordBlock(point, block)
+                terrain.recordBlock(point, block)
             }
-            val blocks = CitizenSnapshotBlocks(cells.requireNoNulls())
+            val blocks = CitizenSnapshotBlocks(terrain.blocks, probeColumns, firstX, firstY, firstZ, count)
             var deferredGrapple = false
             if (probe.specialTraversal) {
                 val rows = citizenGrappleRows(probe, blocks) { point ->
@@ -426,20 +508,27 @@ internal class CitizenSnapshotCapture @JvmOverloads constructor(
             }
             grappleRows = null
             val edges = citizenSearchCandidates(probe, blocks, minimumY, maximumY, policy.stepAllowed)
-            edges.forEach { edge -> requiredCosts += blocks.key(edge.node.x, citizenSupportY(edge.node.y), edge.node.z) }
+            for (index in edges.indices) {
+                val node = edges[index].node
+                // A buried arrival fails the body check before its price is used. Retain the
+                // departure column for the previous support of a special traversal.
+                if (node.x == probe.node.x && node.z == probe.node.z || !node.buriedIn(blocks))
+                    requiredCosts += blocks.key(node.x, citizenSupportY(node.y), node.z)
+            }
             completed += CitizenSearchCapture(probe, blocks, edges, deferredGrapple)
-            prefetch(probe, edges)
+            prefetch(probe, edges, blocks)
             next++
         }
         return finish()
     }
 
-    private fun prefetch(probe: CitizenSearchProbe, edges: List<CitizenSearchEdge>) {
+    private fun prefetch(probe: CitizenSearchProbe, edges: List<CitizenSearchEdge>, blocks: Map<CivPosition, CitizenTerrainBlock>) {
         if (seen != null && !probe.refiningGrapple && (next < requestedCount || connectedPrefetch)) for (edge in edges) {
-            if (probes.size >= maximumProbes) break
+            if (probes.size >= maximumProbes || seen.size >= maximumProbes) break
             if (!edge.permitted) continue
             val point = edge.node.point()
-            if (probe.corridor?.contains(point) != false && probe.bounds?.contains(point) != false && seen.add(edge.node))
+            if (probe.corridor?.contains(point) != false && probe.bounds?.contains(point) != false &&
+                seen.add(edge.node) && !edge.node.buriedIn(blocks))
                 probes += CitizenSearchProbe(edge.node, point, corridor = probe.corridor, bounds = probe.bounds,
                     specialTraversal = probe.specialTraversal)
         }

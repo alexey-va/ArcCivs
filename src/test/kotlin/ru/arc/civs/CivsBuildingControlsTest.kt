@@ -15,6 +15,31 @@ import java.util.UUID
 import java.util.zip.GZIPInputStream
 
 class CivsBuildingControlsTest : FunSpec({
+    test("measuring a lazy schematic floor visits every cell once and keeps blocked routes separate") {
+        val room = controlRoom()
+        val building = controlBuilding(room, BuildingType.WAREHOUSE, 0)
+        val cells = room.blocks()
+        val reads = IntArray(cells.size)
+        val source = object : ArcSchematicSnapshot by room {
+            override fun blocks(): List<ArcSchematicBlock> = object : AbstractList<ArcSchematicBlock>() {
+                override val size = cells.size
+                override fun get(index: Int) = cells[index].also { reads[index]++ }
+            }
+        }
+        val floor = CivsAuthoredInterior(building, source, setOf("barrel"))
+        val target = ArcSchematicPoint(4, 1, 4)
+        val door = ArcSchematicPoint(4, 1, 9)
+        val route = (11 downTo 4).map { floor.world(ArcSchematicPoint(4, 1, it)) }
+        floor.routeTo(target) shouldBe route
+        floor.routeTo(target, door) shouldBe null
+        floor.routeTo(target, door.copy(y = 2)) shouldBe null
+        floor.routeTo(target, ArcSchematicPoint(3, 1, 3)) shouldBe route
+        floor.routeTo(target) shouldBe route
+        reads.all { it == 1 } shouldBe true
+        CivsWorkstations.authored(building, source) shouldBe emptyList()
+        reads.all { it == 1 } shouldBe true
+    }
+
     test("sleep floor masks use strict rooms and exclude the roofed porch in every rotation") {
         val snapshot = controlRoom()
         for (turn in 0..3) {

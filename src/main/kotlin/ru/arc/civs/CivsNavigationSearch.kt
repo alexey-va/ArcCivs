@@ -370,6 +370,29 @@ internal class CitizenNavigationSearch(
             node = parents[node]?.node ?: return null
         }
         if (node != earlyTip || next.size < 4) return null
+        // Compare first turns only for branches within one ordinary step of the witness.
+        // A second node at the starting point offers no competing movement.
+        if (earlyTip == start) {
+            var other = open.peek()
+            while (other != null && costs[other.node] != other.cost) {
+                open.poll()
+                other = open.peek()
+            }
+            if (other != null && other.score <= frontier.getValue(witness).score + CivsPaths.ORDINARY_COST &&
+                other.node.point() != origin) {
+                var branch = other.node
+                var depth = 0
+                while (branch != next.first() && depth++ < 32) {
+                    branch = parents[branch]?.node ?: return null
+                    if (branch == start) {
+                        // A later search slice can favour the other turn. Wait for the complete route.
+                        earlyThreshold = -1.0
+                        return null
+                    }
+                }
+                if (branch != next.first()) return null
+            }
+        }
         val from = if (earlyTip == start) origin else earlyTip.point()
         var closest = sqrt(from.distanceSquared(target))
         var last = earlyTip
@@ -668,11 +691,22 @@ private inline fun CitizenTerrainBlock.anyBox(test: (CitizenTerrainBox) -> Boole
     return false
 }
 
+/** Keep every directed edge for search and obstacle refresh. Never expand a speculative
+ * neighbourhood from a stance that is inside a full block, even for crawling. */
+internal fun CitizenSearchNode.buriedIn(blocks: Map<CivPosition, CitizenTerrainBlock>): Boolean {
+    val feet = blocks[x, floor(y + .001).toInt(), z] ?: return false
+    if (feet.climbable || feet.door || feet.boxes.size != 1) return false
+    val box = feet.boxes[0]
+    return box.minX <= 0.0 && box.maxX >= 1.0 && box.minZ <= 0.0 && box.maxZ >= 1.0 &&
+        box.minY <= 0.0 && box.maxY >= 1.0
+}
+
 /** Enumerate each candidate once, capturing its optional directed policy in the same order. */
 internal fun citizenSearchCandidates(probe: CitizenSearchProbe, blocks: Map<CivPosition, CitizenTerrainBlock>,
     minimumY: Int, maximumY: Int, stepAllowed: ((CitizenPoint, CitizenPoint) -> Boolean)? = null): List<CitizenSearchEdge> {
     val node = probe.node
-    val result = ArrayList<CitizenSearchEdge>(if (node.initial || node.climbing) 12 else 8)
+    // Up to two ordinary supports in each of the eight adjacent columns, plus the initial column.
+    val result = ArrayList<CitizenSearchEdge>(if (node.initial || node.climbing) 18 else 16)
     val base = floor(node.y).toInt()
     val onLadder = blocks[node.x, base, node.z]?.climbable == true
     fun add(x: Int, y: Double, z: Int, climbing: Boolean, first: Int) {
@@ -867,7 +901,7 @@ private class CitizenSearchGeometry(
     private val minimumY: Int,
     private val maximumY: Int,
     avoiding: List<CitizenTerrainBox>,
-) {
+) : CitizenWalkingSurface {
     var blocks: Map<CivPosition, CitizenTerrainBlock> = emptyMap()
     private val bodies = avoiding.map { it.at(0, 0, 0) }
     // One worker owns this scratch for the job. A synchronous sweep only sees the active prefix.
@@ -904,16 +938,18 @@ private class CitizenSearchGeometry(
         // An endpoint can stand on a stair's high half while its flat approach crosses the low half.
         // Reject that edge in the graph instead of repeatedly handing it to stricter packet movement.
         if (action == CitizenRouteAction.WALK && from.y == to.y &&
-            !citizenFlatWalkClear(from, to, supported = ::supported)) return false
+            !citizenFlatWalkClear(from, to, surface = this)) return false
         // Enter/settle onto the ladder centre before changing height, including fractional starts.
         if (action.alignsToLadder) {
             val centre = CitizenPoint(to.x, from.y, to.z)
             return segmentClear(from, centre, from) && segmentClear(centre, to, from)
         }
         if (from.y != to.y) {
+            val probe = citizenDropProbe(from, to, ::bodyClear)
+            if (probe != null && !segmentClear(probe, to.copy(y = probe.y), from)) return false
             val high = max(from.y, to.y)
-            val aboveFrom = CitizenPoint(from.x, high, from.z)
-            val aboveTo = CitizenPoint(to.x, high, to.z)
+            val aboveFrom = if (from.y == high) from else from.copy(y = high)
+            val aboveTo = if (to.y == high) to else to.copy(y = high)
             return segmentClear(from, aboveFrom, from) && segmentClear(aboveFrom, aboveTo, from) && segmentClear(aboveTo, to, from)
         }
         return segmentClear(from, to, from)
@@ -924,7 +960,7 @@ private class CitizenSearchGeometry(
         val dx = abs(floor(from.x).toInt() - floor(to.x).toInt())
         val dz = abs(floor(from.z).toInt() - floor(to.z).toInt())
         if (dx + dz > 1 || !supported(from, false) || !supported(to, false) ||
-            !citizenFlatSupportClear(from, to) { citizenWalkingSupported(it, ::supported) }) return false
+            !citizenFlatSupportClear(from, to) { walkingSupported(it.x, it.y, it.z) }) return false
         return specialSegmentClear(from, to, CITIZEN_CRAWL_HEIGHT, allowed)
     }
 
@@ -960,17 +996,20 @@ private class CitizenSearchGeometry(
         return bodyClear(from.x, from.y, from.z, height) && segmentClear(from, to, from, height)
     }
 
-    fun supported(point: CitizenPoint, allowClimbable: Boolean): Boolean {
-        val x = floor(point.x).toInt()
-        val z = floor(point.z).toInt()
-        val y = floor(point.y + .001).toInt()
+    fun supported(point: CitizenPoint, allowClimbable: Boolean): Boolean =
+        supported(point.x, point.y, point.z, allowClimbable)
+
+    override fun supported(px: Double, py: Double, pz: Double, allowClimbable: Boolean): Boolean {
+        val x = floor(px).toInt()
+        val z = floor(pz).toInt()
+        val y = floor(py + .001).toInt()
         if (y <= minimumY || y >= maximumY) return false
         val feet = blocks[x, y, z]?.takeIf { it.loaded } ?: return false
         if (allowClimbable && feet.climbable) return true
-        val by = citizenSupportY(point.y)
+        val by = citizenSupportY(py)
         val block = blocks[x, by, z]?.takeIf { it.loaded && !it.liquid && !it.door } ?: return false
         return block.anyBox {
-            abs(by + it.maxY - point.y) <= .13 && point.x - x in it.minX..it.maxX && point.z - z in it.minZ..it.maxZ
+            abs(by + it.maxY - py) <= .13 && px - x in it.minX..it.maxX && pz - z in it.minZ..it.maxZ
         }
     }
 
@@ -984,7 +1023,7 @@ private class CitizenSearchGeometry(
                 for (y in max(minimumY, feetRow - 1)..floor(max(from.y, to.y) + height - .001).toInt()) {
                     val block = blocks[x, y, z] ?: return false
                     if (y !in minimumY until maximumY || !block.loaded) return false
-                    // At foot level only the waypoint's gate can be opened. Keep the below-foot gate policy.
+                    // At foot level only the waypoint's passage opens. Keep the below-foot gate policy.
                     val gate = block.closedGate
                     if (gate != null && y == feetRow && citizenSidePassage(from, to, x, z))
                         setSegmentObstacle(obstacleCount++, gate.minX + x, gate.minY + y, gate.minZ + z,

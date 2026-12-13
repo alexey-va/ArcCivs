@@ -4,6 +4,7 @@ import com.google.gson.Gson
 import ru.arc.core.BoundedAsyncExecutor
 import ru.arc.persistence.AtomicFileStore
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
@@ -348,7 +349,7 @@ class CivsStore(
                 } else writeCity(root, prepared)
                 CompletableFuture.completedFuture(saved)
             } else {
-                require(gson.toJson(CityDocument(SCHEMA_VERSION, prepared)).toByteArray(StandardCharsets.UTF_8).size <= MAX_CITY_DOCUMENT_BYTES) {
+                require(encodeCity(CityDocument(SCHEMA_VERSION, prepared)).size() <= MAX_CITY_DOCUMENT_BYTES) {
                     "City snapshot exceeds 256 KiB"
                 }
                 val before = currentCity(root, prepared.id)
@@ -1124,13 +1125,18 @@ class CivsStore(
         } },
     )
 
+    // Stream UTF-8 so a Unicode resident name does not widen a whole checkpoint and its temporary copies.
+    private fun encodeCity(record: CityDocument) = ByteArrayOutputStream().also { output ->
+        output.writer(StandardCharsets.UTF_8).buffered(1_024).use { gson.toJson(record, it) }
+    }
+
     private fun decodeCity(bytes: ByteArray) = decodeJson(bytes, CityDocument::class.java)
 
     private fun cityStore(trustedRoot: Path, id: UUID, decode: (ByteArray) -> CityDocument = ::decodeCity) = AtomicFileStore(
         root = trustedRoot,
         relativePath = Path.of("cities", "$id.json"),
         maxBytes = MAX_CITY_DOCUMENT_BYTES,
-        encode = { gson.toJson(it).toByteArray(StandardCharsets.UTF_8) },
+        encode = { encodeCity(it).toByteArray() },
         decode = decode,
         validate = { record ->
             require(record.schemaVersion == SCHEMA_VERSION) { "Unsupported city schema version: ${record.schemaVersion}" }

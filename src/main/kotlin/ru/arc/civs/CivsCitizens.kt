@@ -156,7 +156,7 @@ class CivsCitizens(
     private val audience: CivsCitizenAudience
     private val skins: List<CitizenSkin>
     private val actors = runtime.actors
-    private class ResidentUpdate(val actor: CitizenActor, val group: Int, var workerIndex: Int)
+    private class ResidentUpdate(val actor: CitizenActor, val group: Int, var workerIndex: Int, var lastRoadPlanAt: Long)
     private val residentGroups = List(16) { linkedSetOf<ResidentUpdate>() }
     // Fill the original ticks 4/9/14/19 first, so a small roster still spans the whole second.
     private val residentAdmissionOrder = residentGroups.indices.sortedBy { (it + 1) % 4 }
@@ -676,7 +676,7 @@ class CivsCitizens(
 
     private fun registerUpdate(actor: CitizenActor, workerIndex: Int): ResidentUpdate {
         val group = residentAdmissionOrder.minBy { residentGroups[it].size }
-        val slot = ResidentUpdate(actor, group, workerIndex)
+        val slot = ResidentUpdate(actor, group, workerIndex, runtime.residentObservedAt)
         residentGroups[group] += slot
         residentUpdates[actor.workerId] = slot
         return slot
@@ -715,6 +715,18 @@ class CivsCitizens(
         combat.drainHarm()
     }
 
+    /** Defer road searches only for the same sleeping builder, never a batch or transfer. */
+    private fun restingRoadPlan(actor: CitizenActor, city: Settlement, worker: CivWorker): CitizenPlan? {
+        val saved = actor.plan
+        if (!actor.sleeping || !actor.sheltering || actor.alarmSheltering || actor.attacker != null || actor.route != null ||
+            saved.type != BuildingType.BUILDER_HUT || !CivsRoadMaintenance.eligible(city) ||
+            saved.worldWork?.upkeep?.waitingBatch != null || worker.assignment?.let(city::building)?.phase != BuildingPhase.ACTIVE) return null
+        val base = citizenPlan(city, worker) ?: return null
+        return saved.takeIf { base.type == saved.type && base.token == saved.token && base.storage == saved.storage &&
+            (base.idleReason == "no-construction" || base.idleReason == "queued-construction") &&
+            (saved.idleReason == base.idleReason || saved.worldWork?.upkeep != null) }
+    }
+
     private fun updateResident(slot: ResidentUpdate, nowMillis: Long, viewers: List<CitizenViewer>) {
         val actor = slot.actor
         val city = runtime.cityById(actor.cityId)
@@ -737,9 +749,23 @@ class CivsCitizens(
             return
         }
         val world = plugin.server.getWorld(city.worldId)
-        // Native inventory slots can change before the canonical cargo revision is published.
-        // Keep this exact transfer stationary until its receipt resolves instead of choosing a new request.
-        val plan = plans.currentPlan(actor, city, worker)
+        val night = world != null && world.time in 12_000L..23_000L
+        val resting = if (night) restingRoadPlan(actor, city, worker) else null
+        val plan = when {
+            resting == null -> {
+                slot.lastRoadPlanAt = nowMillis
+                plans.currentPlan(actor, city, worker)
+            }
+            resting.worldWork == null || nowMillis - slot.lastRoadPlanAt in 0L until 30_000L ||
+                routes.transferPending(actor) -> resting
+            else -> {
+                // A frozen night must not hold an obsolete repair and its materials forever.
+                // Recheck even a shelter detour, keeping the exact cycle for unchanged work.
+                slot.lastRoadPlanAt = nowMillis
+                val fresh = plans.plan(city, worker)
+                if (fresh?.worldWork == resting.worldWork) resting else fresh
+            }
+        }
         val reason = when {
             world == null -> "world-unloaded"
             actor.npc.world.uid != city.worldId -> "unavailable"
@@ -767,7 +793,7 @@ class CivsCitizens(
         if (!plans.reconcilePlan(actor, requireNotNull(plan), city)) return
         try {
             equipment.syncResident(actor.npc, worker, requireNotNull(plan))
-            workRuntime.update(actor, city, requireNotNull(world), nowMillis)
+            workRuntime.update(actor, city, requireNotNull(world), nowMillis, night)
             // Reassignment can leave a resident with no next trip. Walk out to the known tunnel mouth before idling.
             if (actor.traversal == CitizenRouteAction.CRAWL && actor.route == null && !routes.navigationHeld(actor) &&
                 routes.startRoute(actor, world, actor.crawlEntrance ?: actor.plan.storage, nowMillis)) actor.route?.crawlExitOnly = true

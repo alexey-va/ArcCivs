@@ -740,6 +740,62 @@ class CivsChunkLoadingTest : FunSpec({
         }
     }
 
+    test("changing receipt owners inside a city keeps the lease and still observes lost ticking") {
+        chunkRuntime(limit = 16) { h ->
+            val city = chunkCity(h.world.uid, radius = 1)
+            val key = CivsChunkArea.of(city).keys().first()
+            fun observed() = ((h.runtime.debug(city.id)["chunks"] as Map<*, *>)["entries"] as List<*>)
+                .filterIsInstance<Map<*, *>>().single { it["x"] == key.x && it["z"] == key.z }
+
+            h.loaded = true
+            h.level = Chunk.LoadLevel.ENTITY_TICKING
+            h.cities = listOf(city)
+            repeat(25) { h.pulse() }
+            h.recoveryChunks = listOf(setOf(key), setOf(key))
+            h.pulse()
+            val active = observed()
+            active["wantedBy"] shouldBe 3
+            h.runtime.active(city.id) shouldBe true
+
+            h.level = Chunk.LoadLevel.TICKING
+            h.now += 50
+            h.pulse()
+            h.runtime.active(city.id) shouldBe false
+            observed()["loadLevelObservedAtMillis"] shouldBe h.now
+            observed()["loadLevelLastPulse"] shouldBe Chunk.LoadLevel.TICKING
+            active["loadLevelLastPulse"] shouldBe Chunk.LoadLevel.ENTITY_TICKING
+
+            h.level = Chunk.LoadLevel.ENTITY_TICKING
+            h.recoveryChunks = listOf(setOf(key))
+            h.pulse()
+            observed()["wantedBy"] shouldBe 2
+            h.runtime.active(city.id) shouldBe true
+            h.recoveryChunks = emptyList()
+            h.pulse()
+            observed()["wantedBy"] shouldBe 1
+            h.added.count { it == key } shouldBe 1
+            h.removed shouldBe emptyList()
+        }
+    }
+
+    test("a reordered receipt resumes acquisition in the new order even when the input set is reused") {
+        chunkRuntime(limit = 6) { h ->
+            val keys = (0..5).map { PaperChunkKey(h.world.uid, it, 20) }
+            val receipt = keys.toCollection(linkedSetOf())
+            h.loaded = true
+            h.recoveryChunks = listOf(receipt)
+            h.pulse()
+            h.added shouldBe keys.take(2)
+            receipt.clear()
+            receipt.addAll(keys.reversed())
+            h.pulse()
+            h.added shouldBe listOf(keys[0], keys[1], keys[5], keys[4])
+            h.pulse()
+            h.added shouldBe keys.take(2) + keys.drop(2).reversed()
+            h.removed shouldBe emptyList()
+        }
+    }
+
     test("ordinary and receipt demand share one lease until the last owner releases it") {
         chunkRuntime(limit = 16) { h ->
             val city = chunkCity(h.world.uid, radius = 1)

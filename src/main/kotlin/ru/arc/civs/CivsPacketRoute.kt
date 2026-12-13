@@ -929,7 +929,9 @@ internal class CitizenPacketRoute(
             // A supported lower node still constrains the route, but its centre is
             // not a stop in mid-air. Keep the last landing and every climb boundary.
             val nextEntry = path.elementAtOrNull(1)
-            if (point.distanceSquared(to) < .000001 || profile == null && descending &&
+            // The normal walk tolerance is larger than the wire quantum protecting a native riser.
+            val reached = if (profile != null) advance == distance else point.distanceSquared(to) < .000001
+            if (reached || profile == null && descending &&
                 abs(point.x - to.x) < .000001 && abs(point.z - to.z) < .000001 &&
                 nextEntry != null && nextEntry.action.isGroundStep &&
                 nextEntry.point.y <= to.y + .0001) path.removeFirst()
@@ -960,7 +962,7 @@ internal class CitizenPacketRoute(
     }
 
     private fun flatSupportClear(from: CitizenPoint, to: CitizenPoint, movingEnd: Boolean = false): Boolean {
-        return citizenFlatWalkClear(from, to, movingEnd) { sample, climb -> citizenPacketSupported(world, sample, climb) }
+        return citizenFlatWalkClear(world, from, to, movingEnd)
     }
 
     internal fun releaseGrapple() {

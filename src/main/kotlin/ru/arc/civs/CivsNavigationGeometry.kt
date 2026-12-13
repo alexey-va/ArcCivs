@@ -94,6 +94,11 @@ internal data class CitizenCollisionSnapshot(val liquid: Boolean, val door: Bool
     val localBoxes: List<BoundingBox>, val boxes: List<BoundingBox>, val bottomStair: Boolean = false,
     val campfire: Boolean = false)
 
+/** Keep native cell coordinates primitive for both cached sweeps and caller-provided geometry. */
+internal fun interface CitizenCollisionLookup {
+    operator fun invoke(x: Int, y: Int, z: Int): CitizenCollisionSnapshot
+}
+
 private val airCollision = CitizenCollisionSnapshot(false, false, emptyList(), emptyList())
 
 private fun fixedState(boxes: List<CitizenTerrainBox>) =
@@ -129,8 +134,24 @@ internal fun citizenRouteOpenable(data: BlockData): Openable? = when (data) {
 // Closed fence gates have a 4/16-wide panel extending 1.5 blocks above the base, including in-wall variants.
 private val northSouthGate = CitizenTerrainBox(0.0, 0.0, .375, 1.0, 1.5, .625)
 private val eastWestGate = CitizenTerrainBox(.375, 0.0, 0.0, .625, 1.5, 1.0)
-internal fun citizenClosedGate(passage: Openable?): CitizenTerrainBox? =
-    if (passage !is Gate || passage.isOpen) null else if (passage.facing.modX == 0) northSouthGate else eastWestGate
+// Side doors, like gates, stay closed when only the destination passage opens.
+private val northDoor = CitizenTerrainBox(0.0, 0.0, .8125, 1.0, 1.0, 1.0)
+private val southDoor = CitizenTerrainBox(0.0, 0.0, 0.0, 1.0, 1.0, .1875)
+private val westDoor = CitizenTerrainBox(.8125, 0.0, 0.0, 1.0, 1.0, 1.0)
+private val eastDoor = CitizenTerrainBox(0.0, 0.0, 0.0, .1875, 1.0, 1.0)
+internal fun citizenClosedGate(passage: Openable?): CitizenTerrainBox? {
+    if (passage == null || passage.isOpen) return null
+    return when (passage) {
+        is Gate -> if (passage.facing.modX == 0) northSouthGate else eastWestGate
+        is Door -> when {
+            passage.facing.modX < 0 -> westDoor
+            passage.facing.modX > 0 -> eastDoor
+            passage.facing.modZ < 0 -> northDoor
+            else -> southDoor
+        }
+        else -> null
+    }
+}
 
 internal fun citizenSidePassage(from: CitizenPoint, to: CitizenPoint, x: Int, z: Int): Boolean =
     (x != floor(from.x).toInt() || z != floor(from.z).toInt()) &&
@@ -159,12 +180,13 @@ private fun citizenCollisionSnapshot(world: World, x: Int, y: Int, z: Int, feet:
 
 /** Visit each chunk at its first column. An external callback may change the world between columns. */
 internal inline fun citizenColumnsClear(world: World, minX: Double, maxX: Double, minZ: Double, maxZ: Double,
-                                       dynamic: Boolean = false, check: (Int, Int) -> Unit): Boolean {
+                                       dynamic: Boolean = false, chunksChecked: Boolean = false,
+                                       check: (Int, Int) -> Unit): Boolean {
     val firstX = floor(minX).toInt()
     val firstZ = floor(minZ).toInt()
     for (x in firstX..floor(maxX).toInt()) for (z in firstZ..floor(maxZ).toInt()) {
         val firstInChunk = (x == firstX || x and 15 == 0) && (z == firstZ || z and 15 == 0)
-        if ((dynamic || firstInChunk) && !citizenChunkReady(world, x shr 4, z shr 4)) return false
+        if (!chunksChecked && (dynamic || firstInChunk) && !citizenChunkReady(world, x shr 4, z shr 4)) return false
         check(x, z)
     }
     return true
@@ -173,19 +195,26 @@ internal inline fun citizenColumnsClear(world: World, minX: Double, maxX: Double
 /** Collision shapes are local to their block; check both body width and headroom. */
 internal fun citizenPacketBodyClear(world: World, point: CitizenPoint, allowDoors: Boolean,
                                     allowLiquids: Boolean = false, allowBelowWorld: Boolean = false,
-                                    collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)? = null): Boolean =
+                                    collision: CitizenCollisionLookup? = null): Boolean =
     citizenPacketBodyClear(world, point, allowDoors, height = 1.8, allowLiquids = allowLiquids,
         allowBelowWorld = allowBelowWorld, collision = collision)
 
 internal fun citizenPacketBodyClear(world: World, point: CitizenPoint, allowDoors: Boolean, height: Double,
                                     allowLiquids: Boolean = false, allowBelowWorld: Boolean = false,
-                                    collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)? = null): Boolean {
-    val body = BoundingBox(point.x - .299, point.y + .001, point.z - .299, point.x + .299, point.y + height - .001, point.z + .299)
+                                    collision: CitizenCollisionLookup? = null): Boolean {
+    return citizenBodyClear(world, point, allowDoors, height, allowLiquids, allowBelowWorld, collision, BoundingBox(), false)
+}
+
+private fun citizenBodyClear(world: World, point: CitizenPoint, allowDoors: Boolean, height: Double,
+                             allowLiquids: Boolean, allowBelowWorld: Boolean,
+                             collision: CitizenCollisionLookup?, body: BoundingBox, chunksChecked: Boolean): Boolean {
+    body.resize(point.x - .299, point.y + .001, point.z - .299, point.x + .299, point.y + height - .001, point.z + .299)
     val feetRow = floor(body.minY).toInt()
     val minimumY = world.minHeight
     if (feetRow < minimumY && !allowBelowWorld) return false
     val maximumY = world.maxHeight
-    return citizenColumnsClear(world, body.minX, body.maxX, body.minZ, body.maxZ, dynamic = collision != null) { x, z ->
+    return citizenColumnsClear(world, body.minX, body.maxX, body.minZ, body.maxZ,
+        dynamic = collision != null, chunksChecked = chunksChecked) { x, z ->
         // Fence/gate shapes extend half a block above their own native cell.
         for (y in max(minimumY, feetRow - 1)..floor(body.maxY).toInt()) {
             if (y >= maximumY) return false
@@ -198,93 +227,135 @@ internal fun citizenPacketBodyClear(world: World, point: CitizenPoint, allowDoor
     }
 }
 
-internal fun citizenPacketSupported(world: World, point: CitizenPoint, allowClimbable: Boolean = true): Boolean {
-    val x = floor(point.x).toInt()
-    val z = floor(point.z).toInt()
-    val y = floor(point.y + .001).toInt()
-    if (!citizenChunkReady(world, x shr 4, z shr 4) || y <= world.minHeight || y >= world.maxHeight) return false
-    val by = citizenSupportY(point.y)
+internal fun citizenPacketSupported(world: World, point: CitizenPoint, allowClimbable: Boolean = true): Boolean =
+    citizenPacketSupported(world, point.x, point.y, point.z, allowClimbable)
+
+private fun citizenPacketSupported(world: World, px: Double, py: Double, pz: Double, allowClimbable: Boolean,
+                                   surface: CitizenNativeSurface? = null): Boolean {
+    val x = floor(px).toInt()
+    val z = floor(pz).toInt()
+    val y = floor(py + .001).toInt()
+    val ready = surface?.ready(x shr 4, z shr 4) ?: citizenChunkReady(world, x shr 4, z shr 4)
+    if (!ready || y <= world.minHeight || y >= world.maxHeight) return false
+    val by = citizenSupportY(py)
     if (allowClimbable && by != y && Tag.CLIMBABLE.isTagged(world.getBlockAt(x, y, z).type)) return true
     val block = world.getBlockAt(x, by, z)
     val type = block.type
     if (allowClimbable && by == y && Tag.CLIMBABLE.isTagged(type)) return true
     citizenFixedTerrain(type)?.let { fixed ->
-        return fixed.shape.boxes.any { abs(by + it.maxY - point.y) <= .13 }
+        return fixed.shape.boxes.any { abs(by + it.maxY - py) <= .13 }
     }
     if (block.isLiquid || citizenRouteOpenable(block.blockData) != null) return false
     return block.collisionShape.boundingBoxes.any {
-        abs(by + it.maxY - point.y) <= .13 && point.x - x in it.minX..it.maxX && point.z - z in it.minZ..it.maxZ
+        abs(by + it.maxY - py) <= .13 && px - x in it.minX..it.maxX && pz - z in it.minZ..it.maxZ
     }
 }
 
-/** Foot contacts carry a packet across inset seams and the low half of a stair beside full ground. */
-internal inline fun citizenWalkingSupported(point: CitizenPoint, supported: (CitizenPoint, Boolean) -> Boolean): Boolean {
-    return supported(point, true) || citizenWalkingContact(point, supported)
+internal fun interface CitizenFlatProbe {
+    fun walkingSupported(x: Double, y: Double, z: Double): Boolean
 }
 
-internal inline fun citizenWalkingContact(point: CitizenPoint, supported: (CitizenPoint, Boolean) -> Boolean): Boolean {
+/** Native and detached checks share the same ordered foot probes without boxing coordinates. */
+internal fun interface CitizenWalkingSurface : CitizenFlatProbe {
+    fun supported(px: Double, py: Double, pz: Double, allowClimbable: Boolean): Boolean
+
+    // Foot contacts carry a packet across inset seams and the low half of a stair beside full ground.
+    override fun walkingSupported(x: Double, y: Double, z: Double): Boolean =
+        supported(x, y, z, true) || walkingContact(x, y, z)
+}
+
+private fun CitizenWalkingSurface.walkingContact(px: Double, py: Double, pz: Double): Boolean {
     val offset = .15
-    if (floor(point.x - offset) != floor(point.x + offset) &&
-        supported(point.copy(x = point.x - offset), false) && supported(point.copy(x = point.x + offset), false) ||
-        floor(point.z - offset) != floor(point.z + offset) &&
-        supported(point.copy(z = point.z - offset), false) && supported(point.copy(z = point.z + offset), false)) return true
+    val acrossX = floor(px - offset) != floor(px + offset)
+    val acrossZ = floor(pz - offset) != floor(pz + offset)
+    if (acrossX && supported(px - offset, py, pz, false) && supported(px + offset, py, pz, false) ||
+        acrossZ && supported(px, py, pz - offset, false) && supported(px, py, pz + offset, false)) return true
+    // At a four-cell inset seam both centre lines can miss the floor. Require two opposite contacts.
+    if (acrossX && acrossZ &&
+        (supported(px - offset, py, pz - offset, false) &&
+            supported(px + offset, py, pz + offset, false) ||
+         supported(px - offset, py, pz + offset, false) &&
+            supported(px + offset, py, pz - offset, false))) return true
     // The 0.598-wide feet overlap a full-height contact throughout a half-block tread.
     // Require the lower tread too: an unsupported gap beside a ledge is not a stair.
-    if (!supported(point.copy(y = point.y - .5), false)) return false
+    if (!supported(px, py - .5, pz, false)) return false
     val foot = .298
-    if (supported(point.copy(x = point.x - foot), false) || supported(point.copy(x = point.x + foot), false) ||
-        supported(point.copy(z = point.z - foot), false) || supported(point.copy(z = point.z + foot), false)) return true
+    if (supported(px - foot, py, pz, false) || supported(px + foot, py, pz, false) ||
+        supported(px, py, pz - foot, false) || supported(px, py, pz + foot, false)) return true
     // At a stair corner the sole can reach the diagonal block while both side cells are air.
     // Only one corner can cross both cell boundaries, and the low tread is still required.
-    val x = floor(point.x)
-    val z = floor(point.z)
-    val cornerX = point.x + if (point.x - x < .5) -foot else foot
-    val cornerZ = point.z + if (point.z - z < .5) -foot else foot
-    return floor(cornerX) != x && floor(cornerZ) != z && supported(point.copy(x = cornerX, z = cornerZ), false)
+    val x = floor(px)
+    val z = floor(pz)
+    val cornerX = px + if (px - x < .5) -foot else foot
+    val cornerZ = pz + if (pz - z < .5) -foot else foot
+    return floor(cornerX) != x && floor(cornerZ) != z && supported(cornerX, py, cornerZ, false)
 }
 
 /** At a diagonal stair join the two quarter samples can rest on opposite high treads
  * without meeting over the low halves. Probe each side beyond the .298 foot reach. */
-internal inline fun citizenFlatWalkClear(from: CitizenPoint, to: CitizenPoint, movingEnd: Boolean = true,
-                                        crossinline supported: (CitizenPoint, Boolean) -> Boolean): Boolean {
+internal fun citizenFlatWalkClear(from: CitizenPoint, to: CitizenPoint, movingEnd: Boolean = true,
+                                  surface: CitizenWalkingSurface): Boolean {
     val dx = to.x - from.x
     val dz = to.z - from.z
+    if (!surface.supported(to.x, to.y, to.z, true) && (!movingEnd || !surface.walkingContact(to.x, to.y, to.z))) return false
     if (abs(dx) == 1.0 && abs(dz) == 1.0 && from.y == to.y &&
         from.x == floor(from.x) + .5 && from.z == floor(from.z) + .5) {
-        if (!supported(to, true) && (!movingEnd || !citizenWalkingContact(to, supported))) return false
-        val first = CitizenPoint(from.x + dx * .25, from.y, from.z + dz * .25)
-        val firstDirect = supported(first, true)
-        if (!firstDirect && !citizenWalkingContact(first, supported)) return false
-        val last = CitizenPoint(from.x + dx * .75, from.y, from.z + dz * .75)
-        val lastDirect = supported(last, true)
-        if (!lastDirect && !citizenWalkingContact(last, supported)) return false
+        val firstX = from.x + dx * .25
+        val firstZ = from.z + dz * .25
+        val firstDirect = surface.supported(firstX, from.y, firstZ, true)
+        if (!firstDirect && !surface.walkingContact(firstX, from.y, firstZ)) return false
+        val lastX = from.x + dx * .75
+        val lastZ = from.z + dz * .75
+        val lastDirect = surface.supported(lastX, from.y, lastZ, true)
+        if (!lastDirect && !surface.walkingContact(lastX, from.y, lastZ)) return false
         if (!firstDirect && !lastDirect &&
-            (!citizenWalkingSupported(CitizenPoint(from.x + dx / 3, from.y, from.z + dz / 3), supported) ||
-             !citizenWalkingSupported(CitizenPoint(to.x - dx / 3, to.y, to.z - dz / 3), supported))) return false
+            (!surface.walkingSupported(from.x + dx / 3, from.y, from.z + dz / 3) ||
+             !surface.walkingSupported(to.x - dx / 3, to.y, to.z - dz / 3))) return false
         // At an outer corner the other block can carry the quarter sample but not the approach to the centre.
-        return (firstDirect || citizenWalkingSupported(CitizenPoint(from.x + dx * .125, from.y, from.z + dz * .125), supported)) &&
-            (lastDirect || citizenWalkingSupported(CitizenPoint(to.x - dx * .125, to.y, to.z - dz * .125), supported))
+        return (firstDirect || surface.walkingSupported(from.x + dx * .125, from.y, from.z + dz * .125)) &&
+            (lastDirect || surface.walkingSupported(to.x - dx * .125, to.y, to.z - dz * .125))
     }
-    val endpoint = if (movingEnd) null else { point: CitizenPoint -> supported(point, true) }
-    return citizenFlatSupportClear(from, to, endpoint) { citizenWalkingSupported(it, supported) }
+    return citizenFlatIntervals(from, to, surface)
 }
 
+/** One synchronous flat sweep has no action callback. Never share readiness across moves. */
+private class CitizenNativeSurface(private val world: World) : CitizenWalkingSurface {
+    private var chunkX = Int.MIN_VALUE
+    private var chunkZ = 0
+
+    fun ready(x: Int, z: Int): Boolean {
+        if (x == chunkX && z == chunkZ) return true
+        if (!citizenChunkReady(world, x, z)) return false
+        chunkX = x
+        chunkZ = z
+        return true
+    }
+
+    override fun supported(px: Double, py: Double, pz: Double, allowClimbable: Boolean) =
+        citizenPacketSupported(world, px, py, pz, allowClimbable, this)
+}
+
+internal fun citizenFlatWalkClear(world: World, from: CitizenPoint, to: CitizenPoint, movingEnd: Boolean): Boolean =
+    citizenFlatWalkClear(from, to, movingEnd, CitizenNativeSurface(world))
+
 internal fun citizenWalkingSupported(world: World, point: CitizenPoint): Boolean =
-    citizenWalkingSupported(point) { sample, allowClimbable -> citizenPacketSupported(world, sample, allowClimbable) }
+    citizenPacketSupported(world, point) || CitizenNativeSurface(world).walkingContact(point.x, point.y, point.z)
 
 /** Offset starts can cross both halves of a stair before leaving its column.
  * Adjacent centre-to-centre grid edges still have only the block boundary between their ends. */
 internal fun citizenFlatSupportClear(from: CitizenPoint, to: CitizenPoint, endpointSupport: ((CitizenPoint) -> Boolean)? = null,
-                                    supported: (CitizenPoint) -> Boolean): Boolean {
+                                    supported: (CitizenPoint) -> Boolean): Boolean =
+    (endpointSupport ?: supported)(to) && citizenFlatIntervals(from, to) { x, y, z -> supported(CitizenPoint(x, y, z)) }
+
+private fun citizenFlatIntervals(from: CitizenPoint, to: CitizenPoint, probe: CitizenFlatProbe): Boolean {
     val dx = to.x - from.x
     val dz = to.z - from.z
     if (from.y == to.y && from.x == floor(from.x) + .5 && from.z == floor(from.z) + .5 &&
         to.x == floor(to.x) + .5 && to.z == floor(to.z) + .5 &&
         (dx == 0.0 || abs(dx) == 1.0) && (dz == 0.0 || abs(dz) == 1.0) && (dx != 0.0 || dz != 0.0)) {
         // Adjacent centres cross only t=.5 on either axis, including diagonal corners.
-        return (endpointSupport ?: supported)(to) &&
-            supported(CitizenPoint(from.x + dx * .25, from.y, from.z + dz * .25)) &&
-            supported(CitizenPoint(from.x + dx * .75, from.y, from.z + dz * .75))
+        return probe.walkingSupported(from.x + dx * .25, from.y, from.z + dz * .25) &&
+            probe.walkingSupported(from.x + dx * .75, from.y, from.z + dz * .75)
     }
     // A movement frame crosses at most one half-block boundary per axis.
     // Keep the same ordered midpoints, including nearly coincident corner hits.
@@ -297,13 +368,13 @@ internal fun citizenFlatSupportClear(from: CitizenPoint, to: CitizenPoint, endpo
         }
         fun interval(first: Double, second: Double): Boolean {
             val t = (first + second) / 2
-            return second - first <= .000000001 || supported(CitizenPoint(from.x + dx * t, from.y, from.z + dz * t))
+            return second - first <= .000000001 || probe.walkingSupported(from.x + dx * t, from.y, from.z + dz * t)
         }
         val x = crossing(from.x, to.x)
         val z = crossing(from.z, to.z)
         val first = min(x, z)
         val second = max(x, z)
-        return (endpointSupport ?: supported)(to) && interval(.0, first) && interval(first, second) && interval(second, 1.0)
+        return interval(.0, first) && interval(first, second) && interval(second, 1.0)
     }
     val boundaries = sortedSetOf(0.0, 1.0)
     for ((start, end) in listOf(from.x to to.x, from.z to to.z)) {
@@ -313,11 +384,10 @@ internal fun citizenFlatSupportClear(from: CitizenPoint, to: CitizenPoint, endpo
             if (fraction > 0.0 && fraction < 1.0) boundaries += fraction
         }
     }
-    return (endpointSupport ?: supported)(to) && boundaries.zipWithNext().all { (first, second) ->
+    return boundaries.zipWithNext().all { (first, second) ->
         val fraction = (first + second) / 2
         // The two axes can report the same grid corner a few floating-point units apart.
-        second - first <= .000000001 || supported(CitizenPoint(from.x + (to.x - from.x) * fraction, from.y,
-            from.z + (to.z - from.z) * fraction))
+        second - first <= .000000001 || probe.walkingSupported(from.x + dx * fraction, from.y, from.z + dz * fraction)
     }
 }
 
@@ -368,21 +438,42 @@ internal fun citizenStepHeightAllowed(fromY: Double, toY: Double): Boolean {
         abs(lowerOffset) <= .005 && abs(upperOffset - 1.0 / 16.0) <= .005
 }
 
+/** With .299 half-width the exposed interval across the middle cell is
+ * (1.201 - .799/r) * sqrt(1 + r*r), where r is the shorter/longer axis ratio.
+ * At r >= .994 it covers .56 blocks, two full strides even at 1.3 speed.
+ * Wider angles can keep contact, so leave those edges to the ordinary sweep. */
+internal inline fun citizenDropProbe(from: CitizenPoint, to: CitizenPoint, clear: (CitizenPoint) -> Boolean): CitizenPoint? {
+    if (from.y - to.y <= .13) return null
+    val dx = abs(to.x - from.x)
+    if (dx <= 1.0 || dx > 1.5) return null
+    val dz = abs(to.z - from.z)
+    val longest = max(dx, dz)
+    if (dz <= 1.0 || dz > 1.5 || min(dx, dz) < .994 * longest ||
+        to.x != floor(to.x) + .5 || to.z != floor(to.z) + .5) return null
+    // Use the first gravity frame if it fits. A path under the centre can instead
+    // catch the feet after 1/16, still low enough to strike a full-height side block.
+    val falling = CitizenPoint(to.x + (from.x - to.x) / longest, from.y - .08 * .98, to.z + (from.z - to.z) / longest)
+    if (clear(falling)) return falling
+    return falling.copy(y = from.y - .0625).takeIf(clear)
+}
+
 internal fun citizenPacketStepClear(world: World, from: CitizenPoint, to: CitizenPoint, allowDoors: Boolean,
-                                   collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)? = null): Boolean {
+                                   collision: CitizenCollisionLookup? = null): Boolean {
     return citizenPacketStepClear(world, from, to, allowDoors, collision, null)
 }
 
 internal fun citizenPacketStepClear(world: World, from: CitizenPoint, to: CitizenPoint, allowDoors: Boolean,
-                                   collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)?, heat: CitizenRoadHeat?): Boolean {
+                                   collision: CitizenCollisionLookup?, heat: CitizenRoadHeat?): Boolean {
     if (!citizenStepHeightAllowed(from.y, to.y)) return false
     if (from.y == to.y) return citizenSegmentClear(world, from, to, allowDoors, from, 1.8, collision, collision == null, heat)
     val captured = collision ?: citizenMovementCollision(world, from, to)
     val high = max(from.y, to.y)
-    val aboveFrom = CitizenPoint(from.x, high, from.z)
-    val aboveTo = CitizenPoint(to.x, high, to.z)
+    val aboveFrom = if (from.y == high) from else from.copy(y = high)
+    val aboveTo = if (to.y == high) to else to.copy(y = high)
     fun clear(a: CitizenPoint, b: CitizenPoint) =
         citizenSegmentClear(world, a, b, allowDoors, from, 1.8, captured, native = collision == null, heat = heat)
+    val probe = citizenDropProbe(from, to) { citizenPacketBodyClear(world, it, allowDoors, collision = captured) }
+    if (probe != null && !clear(probe, to.copy(y = probe.y))) return false
     return clear(from, aboveFrom) && clear(aboveFrom, aboveTo) && clear(aboveTo, to)
 }
 
@@ -394,8 +485,8 @@ internal fun citizenLevelSweepCoversSamples(from: CitizenPoint, to: CitizenPoint
     from.y == to.y && citizenSweepCoversColumns(from, to)
 
 /** One synchronous native check; never retained across a door/action callback or movement frame. */
-private fun citizenMovementCollision(world: World, from: CitizenPoint, to: CitizenPoint, bodyHeight: Double = 1.8):
-    ((Int, Int, Int) -> CitizenCollisionSnapshot)? {
+private fun citizenMovementCollision(world: World, from: CitizenPoint, to: CitizenPoint,
+                                     bodyHeight: Double = 1.8): CitizenCollisionLookup? {
     if (!from.x.isFinite() || !from.y.isFinite() || !from.z.isFinite() ||
         !to.x.isFinite() || !to.y.isFinite() || !to.z.isFinite()) return null
     val minX = floor(min(from.x, to.x) - .299).toInt()
@@ -413,7 +504,7 @@ private fun citizenMovementCollision(world: World, from: CitizenPoint, to: Citiz
     val cells = arrayOfNulls<CitizenCollisionSnapshot>((width * height * depth).toInt())
     val rows = height.toInt()
     val columns = depth.toInt()
-    return { x, y, z ->
+    return CitizenCollisionLookup { x, y, z ->
         if (x !in minX..maxX || y !in minY..maxY || z !in minZ..maxZ) {
             // Preserve native reads if interpolation rounding reaches a boundary outside the envelope.
             citizenCollisionSnapshot(world, x, y, z)
@@ -425,15 +516,15 @@ private fun citizenMovementCollision(world: World, from: CitizenPoint, to: Citiz
 }
 
 internal fun citizenPacketSegmentClear(world: World, from: CitizenPoint, to: CitizenPoint, allowDoors: Boolean,
-                                      occupied: CitizenPoint, collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)?): Boolean =
+                                      occupied: CitizenPoint, collision: CitizenCollisionLookup?): Boolean =
     citizenPacketSegmentClear(world, from, to, allowDoors, occupied, 1.8, collision)
 
 internal fun citizenPacketSegmentClear(world: World, from: CitizenPoint, to: CitizenPoint, allowDoors: Boolean,
-                                      occupied: CitizenPoint, height: Double, collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)?): Boolean =
+                                      occupied: CitizenPoint, height: Double, collision: CitizenCollisionLookup?): Boolean =
     citizenSegmentClear(world, from, to, allowDoors, occupied, height, collision, native = collision == null)
 
 private fun citizenSegmentClear(world: World, from: CitizenPoint, to: CitizenPoint, allowDoors: Boolean,
-                                occupied: CitizenPoint, height: Double, collision: ((Int, Int, Int) -> CitizenCollisionSnapshot)?,
+                                occupied: CitizenPoint, height: Double, collision: CitizenCollisionLookup?,
                                 native: Boolean, heat: CitizenRoadHeat? = null): Boolean {
     // Both ends of a short rounded corner can be clear while its middle clips a
     // thin door panel. Sweep the same body used below through native block boxes.
@@ -470,12 +561,15 @@ private fun citizenSegmentClear(world: World, from: CitizenPoint, to: CitizenPoi
             org.bukkit.util.Vector(to.x, to.y + .001, to.z), .299, height - .002, .299, obstacles) != null) return false
     val distance = sqrt(from.distanceSquared(to))
     val samples = kotlin.math.ceil(distance / .15).toInt().coerceIn(1, 16)
+    // Only the native sweep with proven columns covers the chunks of every interpolated sample.
+    // External collision callbacks retain the per-column check, including the final sample.
+    val body = BoundingBox()
     for (index in 1..samples) {
         val t = index.toDouble() / samples
-        val point = CitizenPoint(from.x + (to.x - from.x) * t,
+        val point = if (covered && index == samples) to else CitizenPoint(from.x + (to.x - from.x) * t,
             from.y + (to.y - from.y) * t,
             from.z + (to.z - from.z) * t)
-        if (!citizenPacketBodyClear(world, point, allowDoors, height = height, collision = captured)) return false
+        if (!citizenBodyClear(world, point, allowDoors, height, false, false, captured, body, covered)) return false
         if (checkHeat && !citizenPacketCampfireClear(world, point, occupied, .299, height, heat)) return false
     }
     return true

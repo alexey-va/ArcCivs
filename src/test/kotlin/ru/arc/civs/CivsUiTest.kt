@@ -192,8 +192,8 @@ class CivsBuildingStatusUiTest : FunSpec({
             val village = base.copy(workers = listOf(miner), inventory = CivInventory(CivStorageMode.PHYSICAL))
             val stock = plainText(h.ui.tr(h.player, "autonomy.quarry-stone"))
             val orders = plainText(h.ui.tr(h.player, "autonomy.quarry-orders"))
-            fun inspect(status: String, worker: CivWorker = miner, building: String = status): String {
-                every { h.host.inspectBuilding(h.player, village.id, quarry.id) } returns village.copy(workers = listOf(worker))
+            fun inspect(status: String, worker: CivWorker = miner, building: String = status, city: Settlement = village): String {
+                every { h.host.inspectBuilding(h.player, village.id, quarry.id) } returns city.copy(workers = listOf(worker))
                 every { h.host.buildingStatus(quarry.id) } returns "building-status.$building"
                 every { h.host.workerStatus(miner.id) } returns "workers.status.$status"
                 h.ui.openBuildingInspection(h.player, village.id, quarry.id)
@@ -211,7 +211,17 @@ class CivsBuildingStatusUiTest : FunSpec({
                 shown shouldContain "160"
                 System.getenv("CIVS_UI_PREVIEW_OUT")?.let { exportUiScreen(it, "quarry-$status-$language", h.screen, listOf(640, 360)) }
             }
+            val queued = village.copy(constructionQueue = listOf(quarry.id))
+            val upgrade = inspect("waiting-orders", building = "queued", city = queued)
+            upgrade shouldContain plainText(h.ui.tr(h.player, "autonomy.quarry-upgrade"))
+            upgrade shouldContain plainText(h.ui.tr(h.player, "building-status.queued", "position" to 1))
+            upgrade shouldContain plainText(h.ui.tr(h.player, "workers.status.waiting-orders"))
+            upgrade shouldContain stock
+            upgrade shouldContain "186"
+            upgrade shouldContain "160"
             every { h.host.quarryStock(any(), any()) } returns null
+            inspect("waiting-orders", building = "queued", city = queued) shouldContain orders
+            h.body().contains(stock) shouldBe false
             inspect("waiting-orders") shouldContain orders
             h.body().contains(stock) shouldBe false
             for (status in listOf("walking", "sleeping", "waiting-tool", "moving-to-work", "digging-mine", "storage-unavailable"))
@@ -219,7 +229,41 @@ class CivsBuildingStatusUiTest : FunSpec({
             inspect("waiting-orders", building = "storage-unavailable").contains(orders) shouldBe false
             inspect("waiting-orders", miner.copy(items = null)).contains(orders) shouldBe false
             inspect("waiting-orders", miner.copy(hunger = 14)).contains(orders) shouldBe false
-            verify(exactly = 3) { h.host.quarryStock(any(), any()) }
+            for (blocked in listOf("paused", "storage-full", "storage-unavailable", "waiting-materials"))
+                inspect("waiting-orders", building = blocked, city = queued).contains(orders) shouldBe false
+            for (worker in listOf(miner.copy(items = null), miner.copy(hunger = 14), miner.copy(childMinutes = 0)))
+                inspect("waiting-orders", worker, "queued", queued).contains(orders) shouldBe false
+            val site = queued.copy(buildings = queued.buildings.map { if (it.id == quarry.id) it.copy(phase = BuildingPhase.SITE) else it })
+            for (city in listOf(site, queued.copy(autonomy = CivAutonomy(paused = true))))
+                inspect("waiting-orders", building = "queued", city = city).contains(orders) shouldBe false
+            inspect("sleeping", building = "queued", city = queued).contains(orders) shouldBe false
+            // Moving the last miner must not hide a village-wide pause, or replace a real queue reason.
+            val paused = queued.copy(autonomy = CivAutonomy(paused = true), workers = emptyList())
+            every { h.host.inspectBuilding(h.player, village.id, quarry.id) } returns paused
+            for (status in listOf("queued", "storage-full")) {
+                every { h.host.buildingStatus(quarry.id) } returns "building-status.$status"
+                h.ui.openBuildingInspection(h.player, village.id, quarry.id)
+                h.body() shouldContain plainText(h.ui.tr(h.player, "building-status.queued", "position" to 1))
+                h.body() shouldContain plainText(h.ui.tr(h.player, "autonomy.development"))
+                h.body() shouldContain plainText(h.ui.tr(h.player, "autonomy.on-hold"))
+                if (status == "storage-full") h.body() shouldContain plainText(h.ui.tr(h.player, "building-status.storage-full"))
+                h.body().contains(orders) shouldBe false
+                h.body().contains(stock) shouldBe false
+                System.getenv("CIVS_UI_PREVIEW_OUT")?.let { exportUiScreen(it, "quarry-paused-$status-$language", h.screen, listOf(320, 240)) }
+            }
+            val placing = village.copy(workers = emptyList(), construction = CivConstruction(
+                UUID.randomUUID(), quarry.id, 2, 100, 100, ConstructionPhase.PLACING, Stock()))
+            every { h.host.inspectBuilding(h.player, village.id, quarry.id) } returns placing
+            every { h.host.buildingStatus(quarry.id) } returns "building-status.placing"
+            h.ui.openBuildingInspection(h.player, village.id, quarry.id)
+            h.body() shouldContain plainText(h.ui.tr(h.player, "building-status.placing"))
+            h.body().contains(plainText(h.ui.tr(h.player, "autonomy.on-hold"))) shouldBe false
+            every { h.host.inspectBuilding(h.player, village.id, quarry.id) } returns
+                placing.copy(autonomy = CivAutonomy(paused = true))
+            h.ui.openBuildingInspection(h.player, village.id, quarry.id)
+            h.body() shouldContain plainText(h.ui.tr(h.player, "building-status.paused"))
+            h.body().contains(plainText(h.ui.tr(h.player, "building-status.placing"))) shouldBe false
+            verify(exactly = 5) { h.host.quarryStock(any(), any()) }
             verify(exactly = 0) { h.host.inspectionMaterials(any(), any(), any()) }
         }
     }

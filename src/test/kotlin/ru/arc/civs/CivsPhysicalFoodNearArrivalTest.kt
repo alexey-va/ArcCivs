@@ -55,11 +55,13 @@ class CivsPhysicalFoodNearArrivalTest : FunSpec({
         }
     }
 
-    for ((startX, name) in listOf(
-        6 to "a distant resident walks around a wall to food even when all four adjacent stances are blocked",
-        24 to "a long food approach walks during search and transfers only after reaching the confirmed stance",
+    for ((startX, bounded, name) in listOf(
+        Triple(6, false, "a distant resident walks around a wall to food even when all four adjacent stances are blocked"),
+        Triple(24, false, "a long corridor with default lookahead confirms food reach within sixteen ticks"),
+        Triple(24, true, "a long food approach walks during search and transfers only after reaching the confirmed stance"),
     )) test(name) {
         residentRuntime(server = CivsWorksiteServerFixture()) { h ->
+            if (bounded) h.useNavigationBatches(4)
             for (x in -2..2) for (z in -2..1) h.world.loadChunk(x, z)
             val container = CivPosition(0, 64, 0)
             val hall = h.city.buildings.single().copy(control = container)
@@ -115,6 +117,7 @@ class CivsPhysicalFoodNearArrivalTest : FunSpec({
                     (feet.distance(before) <= .215001) shouldBe true
                     ((feet.blockX to feet.blockZ) in corridor) shouldBe true
                     citizenPacketBodyClear(h.world, feet.point(), false) shouldBe true
+                    if (!bounded && startX == 24 && tick == 16) (approach.motion.pickupEndpoint != null) shouldBe true
                     if (approach.motion.searching && approach.motion.pickupEndpoint == null && feet.distanceSquared(before) > 0) {
                         approach.motion.reservedDestination(approach.target) shouldBe null
                         food.getItem(0) shouldBe ItemStack(Material.BREAD, 8)
@@ -124,7 +127,7 @@ class CivsPhysicalFoodNearArrivalTest : FunSpec({
                     if (pickups != 0) break
                     (actor.route === approach) shouldBe true
                 }
-                if (startX == 24) walkedBeforePickupConfirmation shouldBe true
+                if (bounded) walkedBeforePickupConfirmation shouldBe true
                 withClue(h.navigationState()) { pickups shouldBe 1 }
                 food.getItem(0) shouldBe ItemStack(Material.BREAD, 4)
                 CivsEquipment.usableCount(h.city.workers.single(), "BREAD") shouldBe 4

@@ -349,6 +349,7 @@ class CivsResidentRecoveryRuntimeTest : FunSpec({
 
     test("a courier making real physical progress is not teleported after sixty monotonic seconds") {
         residentRuntime { h ->
+            h.useNavigationBatches(64)
             val cargo = carryingCourier(h)
             h.world.getBlockAt(10, 64, 0).type = Material.AIR
             val actor = h.actor()
@@ -389,6 +390,7 @@ class CivsResidentRecoveryRuntimeTest : FunSpec({
         BackgroundTrip("a slow unseen search uses the early walk before recovery", length = 76, interval = 1_000),
     )) test(scenario) {
         residentRuntime { h ->
+            if (interval == 50L) h.useNavigationBatches(64)
             h.background = true
             h.world.time = 3_000
             val cargo = carryingCourier(h, length)
@@ -434,6 +436,7 @@ class CivsResidentRecoveryRuntimeTest : FunSpec({
 
     test("a blocked early street step replans from the courier's actual feet with its cargo intact") {
         residentRuntime { h ->
+            h.useNavigationBatches(64)
             val cargo = carryingCourier(h)
             h.world.getBlockAt(10, 64, 0).type = Material.AIR
             val actor = h.actor()

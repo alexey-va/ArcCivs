@@ -3525,7 +3525,10 @@ class CivsResidentsRuntimeTest : FunSpec({
         }
     }
 
-    test("a working route resumes after resident yielding without spending its stall interval") {
+    for (finishDuringYield in listOf(false, true)) test(
+        if (finishDuringYield) "a worker keeps the same route when the final branch arrives while yielding"
+        else "a working route resumes after resident yielding without spending its stall interval"
+    ) {
         residentRuntime(workerId = UUID.fromString("06254fa5-4795-4a8e-a7c7-783f9fc90cfd")) { h ->
             h.autonomousTrafficTown(headOn = false)
             val requester = UUID(0, 98)
@@ -3547,6 +3550,20 @@ class CivsResidentsRuntimeTest : FunSpec({
             withClue(h.owner.debug(h.city.id, null)) { h.yielding(h.workerId) shouldBe true }
             var ticks = 0
             while (h.yielding(h.workerId) && ticks++ < 100) {
+                if (finishDuringYield && ticks == 20) {
+                    // Finish the search while the actor still holds its passing position.
+                    val navigation = CivsCitizens::class.java.getDeclaredField("navigation").run {
+                        isAccessible = true
+                        get(h.owner) as CivsResidentNavigation
+                    }
+                    for (n in 1..160) {
+                        if (!motion.searching) break
+                        h.paper.performTicks(1)
+                        navigation.pulse()
+                    }
+                    motion.searching shouldBe false
+                    motion.failure shouldBe null
+                }
                 val previous = actor.location
                 h.navigate()
                 (previous.distance(actor.location) <= .050001) shouldBe true
@@ -5668,6 +5685,13 @@ internal class ResidentRuntime(val paper: MockBukkitTestRuntime, private val use
         owner = createOwner()
         owner.pulse(1_000)
         owner.activeCount() shouldBe 1
+    }
+
+    /** Exercise a provisional route even when prefetch can resolve the whole fixture in one default batch. */
+    fun useNavigationBatches(nodes: Int) {
+        navigationSettings = navigationSettings.copy(searchNodesPerBatch = nodes)
+        recreateResidents()
+        owner.pulse(1_000)
     }
 
     /** Fresh component generation; admission chooses its normal origin, never saved runtime feet. */

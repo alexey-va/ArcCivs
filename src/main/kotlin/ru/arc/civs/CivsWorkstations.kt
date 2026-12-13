@@ -86,16 +86,17 @@ internal class CivsWorkstations(
         private val directions = listOf(1 to 0, 0 to 1, -1 to 0, 0 to -1)
         private val operatingOffsets = directions + listOf(1 to 1, 1 to -1, -1 to 1, -1 to -1) + directions.map { (x, z) -> x * 2 to z * 2 }
 
-        /** Pure immutable-snapshot work, always invoked on the blueprint executor. */
-        internal fun authored(building: CivBuilding, snapshot: ArcSchematicSnapshot): List<CivWorkstation> =
-            authored(CivsAuthoredInterior(building, snapshot, furniture))
-
         internal fun authoredControls(building: CivBuilding, snapshot: ArcSchematicSnapshot): List<CivControlCandidate> =
             CivsBuildingControls.authored(building, snapshot)
 
-        private fun authored(interior: CivsAuthoredInterior): List<CivWorkstation> {
-            val building = interior.building
-            val materials = stations[building.type] ?: return emptyList()
+        /** Pure immutable-snapshot work, always invoked on the blueprint executor. */
+        internal fun authored(building: CivBuilding, snapshot: ArcSchematicSnapshot): List<CivWorkstation> {
+            val materials = stations[building.type] ?: run {
+                // A source still needs a valid entrance, even when it cannot supply a workstation.
+                CivsBlueprintGeometry.entrance(snapshot)
+                return emptyList()
+            }
+            val interior = CivsAuthoredInterior(building, snapshot, furniture)
             val cells = interior.cells
             val entrance = interior.entrance
             val machines = cells.filter { cell -> cell.blockData.substringBefore('[').removePrefix("minecraft:") in materials }

@@ -290,6 +290,15 @@ and aggregate wood/stone/food production rates are unchanged. Source tests cover
 uneven terrain and replay safety, and are separate from native-client visual
 acceptance of a constructed village.
 
+Indoor planning runs on the blueprint executor. Floor discovery reads each
+cell in the lazy schematic list once and reuses material names for the life
+of that analysis. The initial flood records both reachable stances and their
+parents. Only alternate barrel positions need a second flood. They can share
+ordered local edges, but each retains its own blocked feet and head space.
+Each horizontal plane reuses its shelter mask and a single bounded queue.
+Buildings without machines skip the separate workstation graph. None of these
+structures survive a source analysis or replace the live access check.
+
 Console village search has eight finite, disjoint pages of 192 deterministic
 candidate positions. Continuation batches 0–31 select a page and one of its four
 48-position starting tiers. Pages zero through three retain their original
@@ -559,6 +568,16 @@ starts immediately. A viewer entering packet range or a slower search
 allows the early walk to begin. Leaving the area never stops a walk in
 progress. The same monotonic arrival timer still guards genuine stalls.
 
+A guard already at the selected post keeps watch there. Reaching a patrol
+target clears the arrival timer for that target, so the next trip back
+after a long watch has its own deadline. A failed walk keeps its old timer.
+
+Before offering a first turn, the search checks the next live alternative
+within one ordinary step of the proposed cost. If the two streets start
+in different directions, the resident waits for the full route. This
+avoids committing to a turn that the final route cannot join after yielding.
+The check uses the existing search queue and up to 32 parent links.
+
 For level steps the worker can finish after a clear sweep covering every
 sample column. The live mover can do the same for a bounded native check
 with only clear space above the feet. Fire, liquid, a clipped bottom row,
@@ -570,6 +589,26 @@ Search and packet movement share support checks on a level diagonal between
 block centres. When only the edge of a foot touches a stair at a quarter
 sample, the approach to that corner also needs support. Two such contacts
 require support across the join. Ordinary level floors keep the direct checks.
+
+On a downhill step starting near a corner, feet can lose contact before
+reaching the far side of the next cell. For an almost diagonal move to a
+block centre, search and path reuse both test the corridor after the first
+gravity step. A dirt path can catch the feet after only 1/16 of a block.
+The same corner check then runs at that height. A blocked corridor requires
+a different approach. The live movement check still applies to every step.
+
+Most searches read short vertical spans. A terrain column starts with a
+small array and exposes a fixed range to each published probe. Columns that
+outgrow the array retain the previous cells when widening. Each probe owns
+its cost decisions. Later captures cannot change a published answer.
+
+A neighbour whose feet lie inside a known full block still participates in
+the directed collision check. The search remembers that obstacle to detect
+an unannounced edit on retry. It skips preparing a second neighbourhood inside
+the block and requesting its entry price. The skipped neighbour still counts
+towards the lookahead limit. Unknown geometry, doors, ladders and partial
+shapes keep their normal checks. Collision sweeps pass coordinates directly
+to the lookup without boxing them at every sample.
 
 When the worker can build the next set of neighbours entirely from sections
 already supplied to the search, it can advance A* immediately. At the end
@@ -719,6 +758,10 @@ retains its intent and locks and reconciles the same before/after states; it can
 blindly repeated as a fresh operation. JSON byte-size limits apply when checkpointing;
 admission still enforces the existing domain bounds. Checkpoint failure retains the
 latest RAM state and is reported explicitly.
+
+The city writer streams Gson output through a UTF-8 encoder. The SQL catalogue
+size guard counts encoded bytes before admission. File checkpoints retain the
+same byte limit, atomic publication, decoding and verification.
 
 Historical disk receipts and `inventory-completed/<cityUUID>.json` heads remain readable.
 Startup consolidates an acknowledged completed head into the city file before admitting
@@ -1037,12 +1080,27 @@ Changed holders, external chest coverage, reserve maps, assignments, dispatch
 generation or demand inputs hide the figures. Reading the explanation checks
 only published data and never requests a survey or opens a native inventory.
 Without matching evidence the panel explains when the village places orders.
+An active mine can continue working while an upgrade waits in the queue.
+The inspection identifies that queue separately from the miner's activity.
+Temporary city contention during queue polling preserves any recorded reason
+on the order. The stock explanation still requires an eligible idle crew.
 Production rules, drops, costs, payouts and balances in every currency stay
 unchanged.
 
 Supply allocation can return after reserving crafts and recording unmet
 demand when no courier, trip, aging task, production survey or provisioning
 request remains. Stock validation and publication still use the same snapshot.
+Recipe matching copies its ingredient ledger only for a candidate that needs
+it. Bag accounting walks the eligible slots in order. Item quantities, craft
+outputs, rewards and payments in each currency remain identical.
+
+When an upgrade interrupts a food trip, the previous choice can name a moved
+barrel. Before starting another trip to a saved secondary holder, wait for
+its chunk or check that the container still exists. Keep a real side chest.
+If the same stale observation names a vanished holder, wait for the usual
+food retry. Never replace a pickup already awaiting its receipt. A meal still
+requires the same physical transfer and grants no money or premium currency.
+
 Ordinary hall workers are scribes: one observed 60-second work session at the
 workplace converts three plain PAPER and one LEATHER into one BOOK. Inputs,
 output, cycle token and internal profession point commit in the same receipt.
@@ -1279,6 +1337,10 @@ requested footprint in full within a configurable global budget of 2048 chunks,
 limits pending loads to four and acquisitions to two per tick, and releases leases
 on permission loss, city removal, reload, world unload and shutdown. Core owns
 reference-counted native ticket leases. Nearby viewers retain NPC admission priority.
+Unchanged demand reuses the ordered ticket plan. A recovery claim already
+covered by admitted cities can update just the reference counts. Changes
+that affect order, admission or capacity rebuild the plan. Native readiness
+checks and failed-release retries keep running on the same schedule.
 Each resident pulse builds at most eight admission plans and attempts at most
 two spawns across all settlements. Background candidates rotate by town and
 worker. At capacity, at most one background slot moves per pulse. A town
@@ -1871,6 +1933,15 @@ The retry uses the same budget and cannot select a new job. This keeps
 infrequent builders from losing every turn to the 40-tick queue expiry.
 Old pavement ownership is resolved within the current check only if a
 support or clearance actually needs that evidence.
+
+A sleeping builder with an unchanged idle assignment, order and store skips
+new road searches. An already selected column is reconsidered on the first
+eligible update after 30 real seconds, even if daylight is frozen. A pending
+transfer or the shared probe budget can postpone that check. Work on the same
+target retains progress. A changed assignment, queue, store or daylight phase
+uses ordinary planning immediately. Revalidate before payment as usual.
+Before and after, a physical repair costs one COBBLESTONE plus one per support
+and a legacy repair costs one STONE. Neither credits money or premium currency.
 
 After a builder pays for the first column of a restored grade, the existing
 proof orders the rest of that work. Finish the centre lane with its transition

@@ -12,12 +12,12 @@ internal const val CIVS_RESIDENT_CURSOR_SLOT = -1
 /** Plain stacks keep the small legacy representation; custom components retain native bytes. */
 data class CivResidentItem(val material: String, val amount: Int, val data: String? = null) {
     fun validated(): CivResidentItem = apply {
-        require(material.matches(MATERIAL) && amount in 1..MAX_AMOUNT)
+        require(validMaterial(material) && amount in 1..MAX_AMOUNT)
         data?.let { require(it.length <= 32_768 && Base64.getDecoder().decode(it).size <= 24_576) }
     }
 
     internal fun validatedConstruction(): CivResidentItem = apply {
-        require(material.matches(MATERIAL) && amount in 1..99)
+        require(validMaterial(material) && amount in 1..99)
         data?.let { require(it.length <= CivsStore.MAX_INVENTORY_TRANSACTION_BYTES && Base64.getDecoder().decode(it).isNotEmpty()) }
     }
 
@@ -35,7 +35,15 @@ data class CivResidentItem(val material: String, val amount: Int, val data: Stri
 
     companion object {
         internal const val MAX_AMOUNT = 64
-        private val MATERIAL = Regex("[A-Z][A-Z0-9_]{0,63}")
+
+        private fun validMaterial(value: String): Boolean {
+            if (value.length !in 1..64 || value[0] !in 'A'..'Z') return false
+            for (i in 1 until value.length) {
+                val c = value[i]
+                if (c !in 'A'..'Z' && c !in '0'..'9' && c != '_') return false
+            }
+            return true
+        }
 
         fun of(item: ItemStack?): CivResidentItem? = encode(item, false)
         internal fun ofConstruction(item: ItemStack?): CivResidentItem? = encode(item, true)
@@ -184,8 +192,17 @@ internal object CivsEquipment {
         return items
     }
 
-    fun supplyRoom(worker: CivWorker, material: Material): Int = slots(worker).take(SLOTS).drop(BAG).sumOf {
-        when { it == null -> material.maxStackSize; it.material == material.name && it.data == null -> material.maxStackSize - it.amount; else -> 0 }
+    fun supplyRoom(worker: CivWorker, material: Material): Int = supplyRoom(slots(worker), material)
+
+    fun supplyRoom(items: List<CivResidentItem?>, material: Material): Int {
+        val maximum = material.maxStackSize
+        var room = 0
+        for (index in BAG until minOf(SLOTS, items.size)) {
+            val item = items[index]
+            if (item == null) room += maximum
+            else if (item.material == material.name && item.data == null) room += maximum - item.amount
+        }
+        return room
     }
 
     /** Plan a complete storage pickup; a full bag leaves the original equipment untouched. */

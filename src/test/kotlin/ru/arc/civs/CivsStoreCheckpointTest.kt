@@ -157,7 +157,8 @@ class CivsStoreCheckpointTest : FreeSpec({
                 store.saveInventoryTransaction(second).join()
                 latest = store.completeInventoryTransaction(second).join()
                 store.deleteInventoryTransaction(second.id).join() shouldBe true
-                verify(exactly = 1) { anyConstructed<Gson>().toJson(any<Any>()) }
+                verify(exactly = 1) { anyConstructed<Gson>().toJson(any<Any>(), any<Appendable>()) }
+                verify(exactly = 0) { anyConstructed<Gson>().toJson(any<Any>()) }
                 store.checkpointStats().fullCityWrites[CivsCheckpointReason.BEFORE_NATIVE] shouldBe 0L
                 store.checkpointStats().dirtyCities shouldBe 1
             } finally {

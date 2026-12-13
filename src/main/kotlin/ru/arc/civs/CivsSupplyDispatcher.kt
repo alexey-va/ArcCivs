@@ -625,7 +625,7 @@ private class CivSupplyBudget : RuntimeException()
 internal class CivSupplyRoom(capacity: CivSupplyCapacity, private val stacks: Map<String, Int>, outputHeadroom: Boolean = false) {
     private var empty = (if (outputHeadroom) capacity.outputEmptySlots ?:
         (capacity.emptySlots - PRODUCTION_OUTPUT_HEADROOM) else capacity.emptySlots).coerceAtLeast(0)
-    private val partial = capacity.partialRoom.mapValues { it.value.coerceAtLeast(0) }.toMutableMap()
+    private val partial = capacity.partialRoom.mapValuesTo(hashMapOf()) { it.value.coerceAtLeast(0) }
     private var virtual = capacity.virtualRoom?.coerceAtLeast(0)
     /** Only a complete plain material removal proves which captured slots become empty.
      * Partial debits deliberately receive no optimistic slot credit. */
@@ -723,7 +723,7 @@ internal fun allocateCivSupplies(snapshot: CivSupplySnapshot, ages: Map<CivSuppl
             else -> false
         }
     }.keys
-    val demand = requests.mapValues { (_, value) -> (value.needed - value.inTransit).coerceAtLeast(0) }.toMutableMap()
+    val demand = requests.mapValuesTo(linkedMapOf()) { (_, value) -> (value.needed - value.inTransit).coerceAtLeast(0) }
     val served = hashSetOf<CivSupplyTask>()
     val assigned = linkedMapOf<UUID, CivCourierPlan>()
     val rejectedRetained = hashSetOf<UUID>()

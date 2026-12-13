@@ -478,6 +478,20 @@ class CivsLogisticsTest : FunSpec({
         CivsEquipment.plainCount(unloaded.workers.first(), "STONE") shouldBe 27 * 64
     }
 
+    test("courier room counts plain matching stacks only within the ordinary bag") {
+        val slots = MutableList<CivResidentItem?>(CivsEquipment.SLOTS + 1) { CivResidentItem("STONE", 64) }
+        slots[4] = CivResidentItem("EGG", 1)
+        slots[CivsEquipment.BAG] = CivResidentItem("EGG", 7)
+        slots[CivsEquipment.BAG + 1] = CivResidentItem("EGG", 1, "QQ==")
+        slots[CivsEquipment.SLOTS - 1] = null
+        slots[CivsEquipment.SLOTS] = CivResidentItem("EGG", 1)
+        val courier = logisticsCity().workers.first().copy(items = slots)
+        CivsEquipment.supplyRoom(courier, org.bukkit.Material.EGG) shouldBe 25
+        CivsEquipment.supplyRoom(courier, org.bukkit.Material.IRON_AXE) shouldBe 1
+        val legacy = courier.copy(items = null, inventory = mapOf("BREAD" to 7L))
+        CivsEquipment.supplyRoom(legacy, org.bukkit.Material.BREAD) shouldBe 27 * 64 - 7
+    }
+
     test("legacy unstackable cargo retains all sixty-four native items") {
         val base = logisticsCity()
         val courier = base.workers.first()

@@ -202,6 +202,7 @@ class CivsRoadAdmissionTest : FunSpec({
                 .get(h.service) as CivsConstructionRuntime
             runtime.pulseQueue()
             h.tickUntil("grade initially holds the queue") { runtime.queueFailure(city.id, site.id) == "city-busy" }
+            h.service.buildingStatus(city.id, site.id) shouldBe "building-status.queued"
             roads.admitDevelopment(city, worker.assignment) shouldBe false
             roads.awaitGradeNetwork(city)
             roads.admitDevelopment(city, site.id) shouldBe false

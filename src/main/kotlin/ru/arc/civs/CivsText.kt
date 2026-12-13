@@ -167,6 +167,11 @@ class CivsText private constructor(
                 if (constructing) CivsRules.isBuilder(city, assigned) && CivsRules.builderCanWork(city, assigned)
                 else assigned.id == building.id
             } == true }
+        // Pausing a village keeps its paid batch. It can resume after the builder was reassigned.
+        if (constructing && status == "building-status.placing") {
+            if (city.autonomy?.paused == true) return "paused"
+            if (!hasWork) return "placing"
+        }
         return publicStatusKey(status, hasWork)
     }
 

@@ -84,6 +84,7 @@ internal class CivsCitizenLogistics(
     }
 
     fun supplyFood(actor: CitizenActor, city: Settlement, worker: CivWorker, world: World, now: Long): Boolean {
+        if (actor.supplyPickup != null) return true
         if (actor.residentYield != null || actor.cycle.phase in setOf(CitizenPhase.PICKING_UP, CitizenPhase.DELIVERING)) return false
         if (now < actor.supplyRetryAt && (actor.foodSource == null || actor.foodRouteFailure == null)) return false
         val needsFood = world.time !in 12_000L..23_000L && worker.cargo == null && CivsResidents.hunger(worker) <= 14 &&
@@ -96,9 +97,31 @@ internal class CivsCitizenLogistics(
             return true
         }
         if (needsFood) {
+            // A changed layout cancels the trip but retains its food choice. Before retrying, distinguish
+            // a vanished former control from a real side container. Never read or discard unloaded storage.
+            val selected = actor.foodPickupSource
+            if (selected != null && actor.route == null && selected.container != city.building(selected.buildingId)?.control) {
+                val holder = selected.container
+                if (!citizenChunkReady(world, holder.x shr 4, holder.z shr 4)) {
+                    actor.pendingChunkTarget = holder
+                    actor.cycle.deferWork(now)
+                    runtime.statuses[worker.id] = "waiting"
+                    return true
+                }
+                if (world.getBlockAt(holder.x, holder.y, holder.z).type.name !in CIVS_STORAGE_TYPES) {
+                    actor.foodPickupSource = null
+                    actor.foodTurn = null
+                    actor.foodRouteFailure = null
+                }
+            }
             // A viable tavern order already joined its queue on this update. Don't replace it with a different barrel.
             if (actor.foodPickupSource == null && actor.foodTurn?.lastSeen == now) return false
             val candidate = actor.foodPickupSource ?: residentFoodSource(city, worker)?.takeIf {
+                // The planning snapshot may still name the holder just proven absent.
+                if (it.container == selected?.container) {
+                    retryFoodLater(actor, it, now)
+                    return true
+                }
                 foodTurn(actor, city, worker, it, now)
             }
             if (candidate != null) {
