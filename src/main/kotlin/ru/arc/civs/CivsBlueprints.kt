@@ -2,6 +2,7 @@ package ru.arc.civs
 
 import ru.arc.paper.api.*
 import ru.arc.persistence.AtomicFileStore
+import java.lang.ref.WeakReference
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.UUID
@@ -469,14 +470,33 @@ class CivsBlueprints(
     }
 
     /** A committed construction replays captured bytes, never a newer mutable library file. */
-    fun recover(plan: CivPlacementPlan): CompletableFuture<ArcSchematicSnapshot> =
-        captured.loadVerified(plan.id.toString(), requireNotNull(plan.capturedSha256) { "Construction capture digest is missing" }, ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES)
-            .thenCompose { captured.transform(it, ArcSchematicTransform(
-                if (CivsWarehouseRefit.captured(plan)) 0 else plan.building.rotation / 90, false)) }
-            .thenApplyAsync({ snapshot ->
-                verifyCapturedPlan(plan, snapshot)
-                snapshot
-            }, executor)
+    fun recover(plan: CivPlacementPlan): CompletableFuture<ArcSchematicSnapshot> = recoverConstruction(Capture(plan))
+
+    internal fun recoverConstruction(capture: Capture) = capture.recover(captured, executor)
+
+    /** One immutable store plan. Core may evict its source, and neither snapshot is pinned between rows. */
+    internal class Capture(val plan: CivPlacementPlan) {
+        private class Verified(source: ArcSchematicSnapshot, transformed: ArcSchematicSnapshot) {
+            val source = WeakReference(source)
+            val transformed = WeakReference(transformed)
+        }
+        @Volatile private var verified: Verified? = null
+
+        fun recover(library: ArcSchematicLibrary, executor: Executor): CompletableFuture<ArcSchematicSnapshot> {
+            val digest = requireNotNull(plan.capturedSha256) { "Construction capture digest is missing" }
+            return library.loadVerified(plan.id.toString(), digest, ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES)
+                .thenCompose { source ->
+                    val reuse = verified?.takeIf { it.source.refersTo(source) }?.transformed?.get()
+                    if (reuse != null) return@thenCompose CompletableFuture.completedFuture(reuse)
+                    val turns = if (CivsWarehouseRefit.captured(plan)) 0 else plan.building.rotation / 90
+                    library.transform(source, ArcSchematicTransform(turns, false)).thenApplyAsync({ snapshot ->
+                        verifyCapturedPlan(plan, snapshot)
+                        verified = Verified(source, snapshot)
+                        snapshot
+                    }, executor)
+                }
+        }
+    }
 
     fun paste(snapshot: ArcSchematicSnapshot, worldId: UUID, anchor: CivPosition,
         onPlaced: java.util.function.Consumer<ArcSchematicBlock>, ready: java.util.function.BooleanSupplier,

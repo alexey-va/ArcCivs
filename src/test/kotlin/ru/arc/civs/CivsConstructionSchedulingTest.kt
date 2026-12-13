@@ -4,16 +4,19 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import org.bukkit.Material
 import ru.arc.core.LifecycleTaskScope
 import ru.arc.core.TestTaskScheduler
 import ru.arc.paper.api.ArcSchematicBlock
+import ru.arc.paper.api.ArcSchematicContentPolicy
 import ru.arc.paper.api.ArcSchematicException
 import ru.arc.paper.api.ArcSchematicFailure
 import ru.arc.paper.api.ArcSchematicMutationResult
 import ru.arc.paper.api.ArcSchematicOperation
+import ru.arc.paper.api.ArcSchematicPasteTarget
 import ru.arc.paper.api.ArcSchematicPoint
-import ru.arc.paper.api.ArcSchematicSnapshot
+import ru.arc.paper.api.ArcSchematicTransform
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -21,7 +24,68 @@ import java.util.concurrent.Executor
 import java.util.function.BooleanSupplier
 import java.util.function.Consumer
 
+private enum class CaptureReload { NONE, PLAN, CORE_SOURCE }
+
 class CivsConstructionSchedulingTest : FunSpec({
+    for (reload in CaptureReload.entries) test("consecutive rows check the file and world and reuse only identical inputs, reload=$reload") {
+        MockBukkitTestRuntime.open().use { paper ->
+            ConstructionSchedulingFixture(paper).use { h ->
+                val city = h.addCity(1, workCredit = 2)
+                h.pulse()
+                val id = h.order(city).id
+                when (reload) {
+                    CaptureReload.NONE -> Unit
+                    CaptureReload.PLAN -> {
+                        val readback = requireNotNull(h.store.loadPlan(id).join()).copy()
+                        every { h.store.loadPlan(id) } returns CompletableFuture.completedFuture(readback)
+                    }
+                    CaptureReload.CORE_SOURCE -> h.installCapture(id)
+                }
+                h.pastes.getValue(city).single().completion.complete(ArcSchematicMutationResult(1, 0, false))
+                h.tick()
+                h.order(city).workDone shouldBe 1
+                h.order(city).payment?.reservedBatch shouldBe 1
+                h.validations shouldBe listOf(city, city)
+                h.payments shouldBe listOf(city)
+                h.pastes.getValue(city).size shouldBe 2
+                verify(exactly = 2) { h.captured.loadVerified(id.toString(), "a".repeat(64),
+                    ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES) }
+                verify(exactly = if (reload == CaptureReload.NONE) 1 else 2) { h.captured.transform(any(), any()) }
+            }
+        }
+    }
+
+    for (replaceFile in listOf(true, false)) test("a changed ${if (replaceFile) "file" else "plan"} stops the next row before payment") {
+        MockBukkitTestRuntime.open().use { paper ->
+            ConstructionSchedulingFixture(paper).use { h ->
+                val city = h.addCity(1, workCredit = 2)
+                h.pulse()
+                val id = h.order(city).id
+                if (replaceFile) {
+                    every { h.captured.loadVerified(id.toString(), "a".repeat(64),
+                        ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES) } returns CompletableFuture.failedFuture(
+                        ArcSchematicException(ArcSchematicFailure.HASH_MISMATCH, "Changed capture"))
+                } else {
+                    val plan = requireNotNull(h.store.loadPlan(id).join())
+                    val changed = plan.copy(blocks = listOf(plan.blocks.first(), plan.blocks.last().copy(after = "minecraft:dirt")))
+                    every { h.store.loadPlan(id) } returns CompletableFuture.completedFuture(changed)
+                }
+                h.pastes.getValue(city).single().completion.complete(ArcSchematicMutationResult(1, 0, false))
+                h.tick()
+                h.order(city).phase shouldBe ConstructionPhase.PAUSED
+                h.order(city).failure shouldBe if (replaceFile) "placement-failed" else "invalid-plan"
+                h.order(city).workDone shouldBe 1
+                h.order(city).payment?.reservedBatch shouldBe null
+                h.validations shouldBe listOf(city)
+                h.payments shouldBe emptyList()
+                h.pastes.getValue(city).size shouldBe 1
+                verify(exactly = 2) { h.captured.loadVerified(id.toString(), "a".repeat(64),
+                    ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES) }
+                verify(exactly = if (replaceFile) 1 else 2) { h.captured.transform(any(), any()) }
+            }
+        }
+    }
+
     test("builder waits yield both native slots only after acknowledgement and resume the same paid row") {
         MockBukkitTestRuntime.open().use { paper ->
             ConstructionSchedulingFixture(paper).use { h ->
@@ -246,6 +310,7 @@ class CivsConstructionSchedulingTest : FunSpec({
                 h.activatedSites shouldBe listOf(next.id)
                 h.order(cityId).buildingId shouldBe next.id
                 h.city(cityId).deferredConstruction shouldBe listOf(paid)
+                h.runtime.retain()
                 h.completeQueuedSite(cityId)
                 h.arrived += cityId
                 h.time += 29_999
@@ -260,6 +325,7 @@ class CivsConstructionSchedulingTest : FunSpec({
                 h.pulse()
                 val resumed = h.pastes.getValue(cityId).last()
                 (resumed !== paste) shouldBe true
+                verify(exactly = 2) { h.captured.transform(any(), any()) }
                 resumed.write()
                 resumed.completion.complete(ArcSchematicMutationResult(0, 1, false))
                 h.tick()
@@ -300,8 +366,9 @@ private class ConstructionSchedulingFixture(private val paper: MockBukkitTestRun
     private val tasks = LifecycleTaskScope(scheduler)
     private val native = paper.addSimpleWorld("construction-yield")
     private val adapter = mockk<CivsWorld>(relaxed = true)
-    private val blueprints = mockk<CivsBlueprints>()
-    private val store = mockk<CivsStore>().also { it.stubCheckpointAcknowledgements() }
+    private val libraries = BlueprintLibraries()
+    val captured = libraries.captured
+    val store = mockk<CivsStore>().also { it.stubCheckpointAcknowledgements() }
     private val citizens = mockk<CivsCitizens>(relaxed = true)
     private val cities = linkedMapOf<UUID, Settlement>()
     val arrived = mutableSetOf<UUID>()
@@ -312,7 +379,7 @@ private class ConstructionSchedulingFixture(private val paper: MockBukkitTestRun
     val pastes = mutableMapOf<UUID, MutableList<ConstructionNativePaste>>()
     val terrain = mutableMapOf<UUID, Pair<() -> Boolean, CompletableFuture<Unit>>>()
     var time = 10_000L
-    val runtime = CivsConstructionRuntime(paper.createSimplePlugin("ConstructionScheduling"), tasks, adapter, blueprints,
+    val runtime = CivsConstructionRuntime(paper.createSimplePlugin("ConstructionScheduling"), tasks, adapter, libraries.subject,
         store, Executor(Runnable::run), mockk(relaxed = true), mockk(relaxed = true), citizens, mockk(relaxed = true),
         { cities }, emptySet(), emptySet(), { true }, { false }, { true }, { _, action -> action() },
         { id, update -> save(update(cities.getValue(id))) }, { city, building ->
@@ -337,7 +404,7 @@ private class ConstructionSchedulingFixture(private val paper: MockBukkitTestRun
         }
     }
 
-    fun addCity(number: Int, terrain: Boolean = false, paid: Boolean = true,
+    fun addCity(number: Int, terrain: Boolean = false, paid: Boolean = true, workCredit: Int? = null,
         capturedBlocks: (List<CivPlanBlock>) -> List<CivPlanBlock> = { it }): UUID {
         val anchor = CivPosition(number * 32, 64, 0)
         val upper = anchor.copy(y = 65)
@@ -350,7 +417,7 @@ private class ConstructionSchedulingFixture(private val paper: MockBukkitTestRun
                     plannedBuilding = building, batches = CivConstructionBatches(if (terrain) 3 else 2, 16),
                     materials = mapOf("STONE" to 2L), payment = if (paid) CivConstructionPayment(reservedBatch = 0)
                         else CivConstructionPayment(awaiting = mapOf("STONE" to 1L)),
-                    blocksRequired = if (terrain) 3 else 2, blocksPlaced = 0))
+                    blocksRequired = if (terrain) 3 else 2, blocksPlaced = 0, workCredit = workCredit))
         }
         val order = requireNotNull(city.construction)
         val route = anchor.copy(x = anchor.x - 1)
@@ -359,11 +426,10 @@ private class ConstructionSchedulingFixture(private val paper: MockBukkitTestRun
             CivPlanBlock(anchor, "minecraft:air", "minecraft:stone"), CivPlanBlock(upper, "minecraft:air", "minecraft:stone"))),
             "a".repeat(64), if (terrain) CivTerraformPlan(CivBox(earth.position, earth.position),
                 listOf(earth), listOf(route), 63, 1, 0) else null)
-        val snapshot = mockk<ArcSchematicSnapshot>()
         every { store.loadPlan(order.id) } returns CompletableFuture.completedFuture(plan)
-        every { blueprints.recover(plan) } returns CompletableFuture.completedFuture(snapshot)
-        every { blueprints.pasteParts(snapshot, building, any(), any()) } returns CompletableFuture.completedFuture(listOf(snapshot))
-        every { blueprints.paste(snapshot, native.uid, anchor, any(), any(), any()) } answers {
+        installCapture(order.id)
+        val target = ArcSchematicPasteTarget(native.uid, ArcSchematicPoint(anchor.x, anchor.y, anchor.z))
+        every { captured.paste(any(), target, any(), any(), any(), any()) } answers {
             val observe = arg<Consumer<ArcSchematicBlock>>(3)
             ConstructionNativePaste(arg(4)) {
                 val block = native.getBlockAt(anchor.x, anchor.y, anchor.z)
@@ -378,6 +444,17 @@ private class ConstructionSchedulingFixture(private val paper: MockBukkitTestRun
         native.loadChunk(anchor.x shr 4, anchor.z shr 4)
         cities[city.id] = city
         return city.id
+    }
+
+    fun installCapture(id: UUID) {
+        val origin = ArcSchematicPoint(0, 0, 0)
+        val top = origin.copy(y = 1)
+        val cells = mapOf(origin to "minecraft:stone", top to "minecraft:stone")
+        val source = BlueprintCellsSnapshot(origin, top, origin, cells)
+        val transformed = BlueprintCellsSnapshot(origin, top, origin, cells)
+        every { captured.loadVerified(id.toString(), source.fileSha256,
+            ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES) } returns CompletableFuture.completedFuture(source)
+        every { captured.transform(source, ArcSchematicTransform(0, false)) } returns CompletableFuture.completedFuture(transformed)
     }
 
     private fun save(city: Settlement) = CompletableFuture.completedFuture(city.also { cities[it.id] = it })
@@ -404,7 +481,7 @@ private class ConstructionSchedulingFixture(private val paper: MockBukkitTestRun
             paper.performTicks(1)
         }
     }
-    override fun close() { runtime.close(); tasks.close() }
+    override fun close() { runtime.close(); libraries.subject.close(); tasks.close() }
 }
 
 private class ConstructionNativePaste(val ready: BooleanSupplier, private val writeBlock: () -> Unit) : ArcSchematicOperation {

@@ -73,6 +73,7 @@ internal class ServiceScenario(val paper: MockBukkitTestRuntime, empty: Boolean,
             worldAdapter.capture(firstArg(), arg(1), arg(2), arg(3), arg(4), arg(5), arg(6), arg(7))
         }
         every { blueprints.pasteParts(any(), any(), isNull()) } answers { CompletableFuture.completedFuture(listOf(firstArg())) }
+        every { blueprints.recoverConstruction(any()) } answers { blueprints.recover(firstArg<CivsBlueprints.Capture>().plan) }
         every { blueprints.availableStyles(any()) } answers {
             when (firstArg<BuildingType?>()) {
                 BuildingType.PLAN_BOARD -> listOf("plan-board")

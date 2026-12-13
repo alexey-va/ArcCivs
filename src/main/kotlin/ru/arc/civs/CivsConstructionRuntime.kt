@@ -52,7 +52,8 @@ internal class CivsConstructionRuntime(
 ) : AutoCloseable {
     private val cities get() = settlements()
     private val closed get() = isClosed()
-    private class PreparedPlan(val plan: CivPlacementPlan, order: CivConstruction) {
+    private class PreparedPlan(val capture: CivsBlueprints.Capture, order: CivConstruction) {
+        val plan = capture.plan
         private val batchConfig = order.batches
         private val usesMaterialPayment = order.payment != null
 
@@ -116,7 +117,7 @@ internal class CivsConstructionRuntime(
     private val placing = mutableSetOf<UUID>()
     private val placementRuns = mutableMapOf<UUID, UUID>()
     private val placementAccess = mutableMapOf<UUID, PlacementAccess>()
-    // Keep only recent active orders, with no decoded schematics. The store can replace a loaded plan.
+    // Keep only recent active orders. The store can replace a loaded plan, even under the same ID.
     private val preparedPlans = CivsPlanCache(PreparedPlan::cacheWeight)
     private val constructionFocus = mutableMapOf<UUID, ConstructionFocus>()
     private val constructionSupplyNeeds = mutableMapOf<UUID, ConstructionSupplyNeed>()
@@ -515,8 +516,10 @@ internal class CivsConstructionRuntime(
         store.loadPlan(order.id).thenCompose { plan ->
             requireNotNull(plan) { "Missing captured construction plan ${order.id}" }
             require(plan.cityId == city.id && plan.worldId == city.worldId && plan.building == order.plannedBuilding)
-            blueprints.recover(plan).thenApplyAsync({ snapshot ->
-                val prepared = previous?.takeIf { it.matches(plan, order) } ?: PreparedPlan(plan, order)
+            val matching = previous?.takeIf { it.matches(plan, order) }
+            val capture = matching?.capture ?: CivsBlueprints.Capture(plan)
+            blueprints.recoverConstruction(capture).thenApplyAsync({ snapshot ->
+                val prepared = matching ?: PreparedPlan(capture, order)
                 val palette = mutableMapOf<String, Material>()
                 val batches = prepared.batches
                 val batch = order.batches?.let { config ->

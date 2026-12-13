@@ -92,7 +92,7 @@ internal class CivsPaths(private val courierRoads: (Settlement) -> RetainedRoads
                     }
                 }
                 if (supports.isEmpty()) return EMPTY
-                return RetainedRoads(supports, guardApproaches, CivsCitizenStroll.places(city.buildings, supports))
+                return RetainedRoads(supports, guardApproaches, CivsCitizenStroll.places(city.buildings, supports, access.routes))
             }
         }
     }

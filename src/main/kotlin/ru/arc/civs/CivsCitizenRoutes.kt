@@ -383,7 +383,9 @@ internal class CivsCitizenRoutes(
         if (!short) walk.outingLimit = Int.MAX_VALUE
         if (touring && !short) {
             val places = frame.roads.strolls.ifEmpty { frame.territory.localStrolls }
-            if (places.size >= 2) walk.destination = actor.wander.destination(places, from.point())
+            walk.destination = actor.wander.destination(places, from.point())
+            // An undirected outing should notice a newly opened venue without polling every stride.
+            if (walk.destination == null) walk.reviewAfter = walk.legLimit
             walk.checkingStreet = reportMissingSurface != null && city.autonomy?.paused == false &&
                 actor.plan.idleReason == "unassigned" && walk.destination?.hasStreet == true
         }
@@ -424,7 +426,7 @@ internal class CivsCitizenRoutes(
         if (same && frame.roads === walk.streets) return true
         val destination = walk.destination?.let { old ->
             frame.roads.strolls.ifEmpty { frame.territory.localStrolls }
-                .firstOrNull { it.building.id == old.building.id && it.door == old.door } ?: return false
+                .firstOrNull { it.building.id == old.building.id && it.landmark == old.landmark } ?: return false
         }
         // The current packet stride and each queued edge read these permissions before moving.
         walk.territory = frame.territory
@@ -533,7 +535,7 @@ internal class CivsCitizenRoutes(
             !actor.wander.clearingPassage(runtime.navigationTick) && it.nearby(actual.point()) }
         actor.wander.finish(now, reason == null, resumeImmediately = !offersCargo && stop == null, atLandmark = stop != null)
         if (stop != null) {
-            actor.lookYaw = Math.toDegrees(atan2(actual.x - stop.door.x, stop.door.z - actual.z)).toFloat()
+            actor.lookYaw = Math.toDegrees(atan2(actual.x - stop.landmark.x, stop.landmark.z - actual.z)).toFloat()
             actor.lookPitch = 0f
         }
         CivsDiagnostics.event("citizen_wander", "city" to city.id, "worker" to actor.workerId,

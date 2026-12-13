@@ -16,12 +16,14 @@ internal class CitizenWander(workerId: UUID) {
     private val recentStarts = ArrayDeque<CitizenPoint>()
     private var nextPlace = workerId.hashCode()
     private var previousPlace: UUID? = null
+    private var lastStop: CitizenPoint? = null
     private var sightseeing = false
     fun destination(places: List<CitizenStrollPlace>, at: CitizenPoint): CitizenStrollPlace? =
-        CivsCitizenStroll.choose(places, at, previousPlace, nextPlace)
+        CivsCitizenStroll.choose(places, at, previousPlace, nextPlace, lastStop)
 
     fun departed(place: CitizenStrollPlace?) {
         previousPlace = place?.building?.id
+        lastStop = place?.landmark
         if (place != null) nextPlace = random.nextInt()
         sightseeing = false
     }
@@ -107,6 +109,7 @@ internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean
         }
     var endOfStroll = false
         private set
+    var reviewAfter = Int.MAX_VALUE
     private var closestRoad = Int.MAX_VALUE
     private var closestDirect = Int.MAX_VALUE
     private var improvedAt = 0
@@ -116,7 +119,15 @@ internal class CitizenWanderWalk(val home: CivBuilding, val outsideHome: Boolean
 
     /** A closed lane cannot turn an outing into an endless shuttle past the same doorstep. */
     fun observeTail(end: CitizenPoint) {
-        val place = destination ?: return
+        val place = destination
+        if (place == null) {
+            if (legLimit >= reviewAfter) {
+                val places = streets.strolls.ifEmpty { territory.localStrolls }
+                endOfStroll = CivsCitizenStroll.choose(places, end, null, 0) != null
+                reviewAfter = legLimit + 32
+            }
+            return
+        }
         val distance = place.roadSteps(end)
         if (distance >= 0 && distance < closestRoad) {
             closestRoad = distance

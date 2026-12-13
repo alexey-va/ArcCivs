@@ -794,8 +794,13 @@ off isolated doorway ledges and tree crowns while the first street is unfinished
 
 When watched, free adults can choose different destinations around town,
 including the plan board, park, tavern, bakery, library and residential streets.
+Before two public destinations open, the same distance tables can point to
+spaced stops along completed approaches to the builder's hut, forester,
+quarry and farm. These stops must be on the retained grade, away from both
+ends and outside building plots. An eligible public destination takes priority.
+The next walk prefers a different branch. These stops confer no work credit.
 An outing keeps its destination across short sections. On arrival the resident
-looks towards the entrance and pauses for 2–6.5 seconds before choosing again.
+looks towards the landmark and pauses for 2–6.5 seconds before choosing again.
 Contact can interrupt the pause to clear a passage. The worker preparing
 retained streets builds at most 12 shared distance tables of 4096 grades each.
 Smaller settlements and streets without a retained connection can use a
@@ -1339,8 +1344,13 @@ not change row indices or charge already paid rows again. Only that row's exact 
 inventory receipt together with the READY→PLACING transition and `reservedBatch`.
 Missing items persist WAITING_MATERIALS without any debit. A service pulse can check another waiting city while the previous city waits for its next material check. Open warehouse viewers do not defer it. Adding
 the required items resumes automatically. `materials` holds the unpaid remainder.
-The runtime indexes at most four active immutable plans. Each placement still
-checks the current order, reservation and world. If storage refuses a progress
+The store and placer each keep four recent plans and can fit up to 16 smaller
+plans in the same weighted budget. Every row still checks the capture file
+against the committed digest, the current order, reservation and world. Only
+the identical immutable plan and source snapshot may reuse a previously
+verified rotation. The placer holds weak references to both snapshots for
+the lifetime of that prepared order. Collection or eviction causes a fresh
+transform and full cell verification. If storage refuses a progress
 commit after a successful paste, the placer closes its write permission and
 retains the slot to retry only that commit.
 Paid rows retain their reservation across pause and in-process retry; restart resumes

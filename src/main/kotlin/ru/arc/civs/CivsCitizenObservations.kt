@@ -483,5 +483,5 @@ private val CITIZEN_TRAVEL_STATUSES = setOf(
     "returning-output", "moving-to-pickup", "carrying-cargo", "to-store", "mine-descending", "mine-returning",
     "collecting-items", "wandering", "meeting", "to-campfire", "to-meal", "to-shelter", "to-lesson", "patrolling",
     "walk-park", "walk-board", "walk-bakery", "walk-tavern", "walk-library", "walk-university", "walk-neighbourhood",
-    "checking-street",
+    "checking-street", "walk-street",
 )
