@@ -56,6 +56,31 @@ class TerrainAuditTest(unittest.TestCase):
         self.assertEqual(out["scans"][0]["clipped_columns"], 4)
         self.assertTrue(all(scan["notch_checks"] == 0 for scan in out["scans"]))
 
+    def test_auto1_partly_paved_shoulder_still_has_one_recessed_tread(self):
+        # A later pass lowered the south lane at 12256,9659. One high side alone
+        # is ambiguous unless both flanks of the old tread still carry the upper street.
+        for dx, dz, facing in ((-1, 0, "west"), (0, 1, "south")):
+            path = [block(0, 66, 0, "coarse_dirt"), block(-dx, 66, -dz, "coarse_dirt"),
+                    block(dx, 67, dz, "spruce_stairs", facing=facing), block(2*dx, 67, 2*dz),
+                    block(dz, 67, dx, "coarse_dirt"), block(-dz, 66, -dx)]
+            flanks = [block(dx + s*dz, 67, dz + s*dx, "coarse_dirt") for s in (-1, 1)]
+            def notches(blocks):
+                return [f for f in features(blocks) if f["kind"] == "stair_notch"]
+            hit, = notches(path + flanks)
+            self.assertEqual((hit["at"], hit["stair"]), ([0, 66, 0], [dx, 67, dz]))
+            self.assertEqual(notches(path + flanks[:1]), [])
+            self.assertEqual(notches(path[:-1] + flanks), [])
+            self.assertEqual(notches(path + flanks + [block(0, 67, 0, "spruce_stairs", facing=facing)]), [])
+
+    def test_repeated_views_of_one_nine_block_drop_do_not_count_as_two_road_defects(self):
+        low = [block(12972, 76, z, "coarse_dirt") for z in range(9344, 9353)]
+        high = [block(12973, 78, z) for z in range(9344, 9353)]
+        report = audit([dict(blocks=b) for b in (low, high, low + high, high + low, low + high[:-2])])
+        self.assertEqual(len(report["scans"]), 5)
+        edge, shorter = report["findings"]
+        self.assertEqual((edge["kind"], edge["length"], edge["scan"], edge["also_in"]), ("road_ledge", 9, 3, [4]))
+        self.assertEqual((shorter["length"], shorter["scan"]), (7, 5))
+
     def test_vertical_joins_are_grouped_without_spanning_unknown_columns(self):
         pair = [block(x, 8 + x*2, z) for x in (0, 1) for z in range(-4, 5)]
         edge, = features(pair)

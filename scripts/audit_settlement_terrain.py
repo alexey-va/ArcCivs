@@ -139,10 +139,18 @@ def stair_checks(stairs, top, material, paved, area):
         if foot and foot["name"] in PAVEMENT and foot["y"] == height - 1:
             approach = paved.get((x - 2*dx, z - 2*dz))
             edges = [paved.get((x - dx + sign*dz, z - dz + sign*dx)) for sign in (-1, 1)]
-            if (approach and approach["y"] == foot["y"]
-                    and all(edge and edge["y"] == height for edge in edges)):
-                yield dict(kind="stair_notch", evidence="review", at=xyz(foot), stair=xyz(stair),
-                           higher_neighbours=[xyz(edge) for edge in edges])
+            if approach and approach["y"] == foot["y"] and all(edges):
+                high = [edge for edge in edges if edge["y"] == height]
+                notch = len(high) == 2
+                # One of the two shoulders can already be paved at the lower grade.
+                # Require the entire upper row and the landing behind the displaced tread.
+                if len(high) == 1 and min(edge["y"] for edge in edges) == foot["y"]:
+                    upper = [paved.get((x + sign*dz, z - sign*dx)) for sign in (-1, 1)]
+                    upper.append(paved.get((x + dx, z + dz)))
+                    notch = all(b and b["y"] == height for b in upper)
+                if notch:
+                    yield dict(kind="stair_notch", evidence="review", at=xyz(foot), stair=xyz(stair),
+                               higher_neighbours=[xyz(edge) for edge in high])
         if (foot and foot["name"].endswith("_planks") and foot["y"] == height - 1
                 and material.get((x - dx, foot["y"] - 1, z - dz)) in SOIL
                 and (x - 2*dx, z - 2*dz) in paved):
@@ -266,10 +274,18 @@ def platforms(layout):
 def audit(scans, layout=None, routes=None, city=None):
     area = corridor(layout or {}, routes, city)
     result = {"scope": "route_footprint" if area else "materials_only", "scans": [], "findings": []}
+    seen = {}
     for index, scan in enumerate(scans, 1):
         coverage, features = roads(scan, area)
         result["scans"].append(coverage)
-        result["findings"].extend(dict(f, scan=index) for f in features)
+        # Never combine partial observations. Merge only identical, independently proved defects.
+        for feature in features:
+            key = json.dumps(feature, sort_keys=True)
+            if key in seen:
+                seen[key].setdefault("also_in", []).append(index)
+            else:
+                seen[key] = dict(feature, scan=index)
+                result["findings"].append(seen[key])
     if layout is not None:
         coverage, edges = platforms(layout)
         result.update(coverage)

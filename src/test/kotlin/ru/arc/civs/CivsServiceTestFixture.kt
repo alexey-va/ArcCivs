@@ -118,6 +118,10 @@ internal class ServiceScenario(val paper: MockBukkitTestRuntime, empty: Boolean,
             "nordic", Stock(96, 96, 24), listOf(hall, home), (1..4).map { CivWorker(UUID.randomUUID(), "Worker $it", null) }, createdAt = time))
         every { store.load() } returns CompletableFuture.completedFuture(if (empty) emptyList() else listOf(city))
         every { store.loadPlan(any()) } returns CompletableFuture.completedFuture(null)
+        every { store.loadPlans(any()) } answers {
+            val reads = firstArg<List<UUID>>().map(store::loadPlan)
+            CompletableFuture.allOf(*reads.toTypedArray()).thenApply { reads.mapNotNull { it.join() } }
+        }
         every { store.loadRetainedPlanSource(any()) } answers {
             store.loadPlan(firstArg()).thenApply { plan -> plan?.let(CivRetainedPlanSource::from) }
         }

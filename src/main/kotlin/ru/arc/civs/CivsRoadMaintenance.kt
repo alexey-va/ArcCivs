@@ -439,6 +439,7 @@ internal data class CivRoadUpkeepNetwork(val cityId: UUID, val worldId: UUID,
     val routeOverrides: Map<String, CivRoadRouteOverride>? = null,
     val deferredDescent: CivRoadDescentDeferral? = null) {
     val waitingRepairs = targets.filter { it.waitingRepair }
+    @Transient val forkTargets = waitingRepairs.filter { it.forkPartner != null }.associateBy { it.floor }
     var waitingPass: CivRoadWaitingPass? = null
     // A background observation can delay another observation, never a builder's live capture.
     @Transient var observedGrade: Pair<CivRoadUpkeep, Int>? = null

@@ -24,6 +24,89 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executor
 
 class CivsCityPlansCacheTest : FunSpec({
+    test("a full journal survey never returns a mixed set while cached and cold plans are deleted") {
+        val queue = AccessProjectionExecutor()
+        accessCacheFixture(storeExecutor = queue) { h ->
+            val first = h.plans.first().id
+            val warm = h.store.loadPlan(first)
+            queue.runNext()
+            warm.join() shouldBe h.plans.first()
+            val survey = h.owner.loadAutonomousPlans(h.city)
+            val deleted = h.plans.take(2).map { h.store.deletePlan(it.id) }
+            while (queue.size > 0) queue.runNext()
+            deleted.all { it.join() } shouldBe true
+            val error = shouldThrow<CompletionException> { h.await(survey) }
+            (error.cause as CivsRejection).reason shouldBe "stale-development"
+            h.owner.forestryRoute(h.city.id) shouldBe emptySet()
+            val fresh = h.owner.loadAutonomousPlans(h.city)
+            while (queue.size > 0) queue.runNext()
+            h.await(fresh) shouldBe h.plans.drop(2)
+        }
+    }
+
+    test("an invalidated full survey does not outlive its owner or delay close behind unread plans") {
+        for (operation in listOf("clear", "remove", "close")) {
+            val queue = AccessProjectionExecutor()
+            accessCacheFixture(storeExecutor = queue) { h ->
+                val survey = h.owner.loadAutonomousPlans(h.city)
+                when (operation) {
+                    "clear" -> h.owner.clear()
+                    "remove" -> h.owner.remove(h.city.id)
+                    else -> {
+                        h.lastTracked.completeExceptionally(CivsRejection("not-ready"))
+                        survey.isCompletedExceptionally shouldBe true
+                    }
+                }
+                while (queue.size > 0) queue.runNext()
+                shouldThrow<CompletionException> { h.await(survey) }
+                h.owner.forestryRoute(h.city.id) shouldBe emptySet()
+            }
+        }
+    }
+
+    test("a nineteen building survey reads only the three evicted plans and retains the paid network") {
+        accessCacheFixture { h ->
+            val homes = (1..14).map { index ->
+                val x = -6 * index
+                val building = h.city.buildings[1].copy(id = UUID(7, index.toLong()), type = BuildingType.HOUSE,
+                    schematicId = "fixture/house1", anchor = CivPosition(x, 64, 2), entrance = CivPosition(x, 64, 0),
+                    bounds = CivBox(CivPosition(x - 2, 64, 1), CivPosition(x + 2, 68, 4)))
+                val blocks = (64..68).flatMap { y -> (1..4).flatMap { z -> (-2..2).map { dx ->
+                    CivPlanBlock(CivPosition(x + dx, y, z), "minecraft:air", "minecraft:stone")
+                } } }
+                h.write(CivPlacementPlan(building.id, h.city.id, h.city.worldId, building.copy(phase = BuildingPhase.CONSTRUCTING),
+                    blocks, terrain = CivTerraformPlan(CivBox(CivPosition(x - 2, 63, -2), CivPosition(2, 66, 4)),
+                        emptyList(), (0 downTo x).map { CivPosition(it, 64, 0) }, 63, 0, 0)))
+                building
+            }
+            h.city = h.city.copy(buildings = h.city.buildings + homes)
+            val published = mutableListOf<CivRoadUpkeepNetwork>()
+            every { h.maintenance.publish(any(), any()) } answers { published += secondArg<CivRoadUpkeepNetwork>() }
+            h.countReads {
+                fun survey() = h.await(h.owner.loadAutonomousPlans(h.city))
+                val expected = survey()
+                expected.map { it.id } shouldBe h.city.buildings.map { it.id }
+                h.reads shouldBe 19
+                val stats = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+                stats.isThreadAllocatedMemoryEnabled = true
+                val thread = Thread.currentThread().threadId()
+                val start = stats.getThreadAllocatedBytes(thread)
+                repeat(4) { survey() shouldBe expected }
+                val allocated = stats.getThreadAllocatedBytes(thread) - start
+                println("surveys=4 buildings=19 decodes=${h.reads - 19} allocated=$allocated networks=${published.distinctBy(System::identityHashCode).size}")
+                h.reads shouldBe 19 + 4 * 3
+                published.size shouldBe 5
+                published.all { it === published.first() } shouldBe true
+                val replacement = h.flattenedForesterPlan()
+                h.store.savePlan(replacement).join()
+                survey()[1] shouldBe replacement
+                (published.last() === published.first()) shouldBe false
+                h.store.deletePlan(replacement.id).join() shouldBe true
+                survey().none { it.id == replacement.id } shouldBe true
+            }
+        }
+    }
+
     test("five retained journals are decoded once for repeated access and nonstructural city changes") {
         accessCacheFixture { h -> h.countReads {
             val first = h.load()
@@ -341,6 +424,7 @@ private class AccessCacheFixture(private val paper: MockBukkitTestRuntime, execu
     var city: Settlement
     val plans: List<CivPlacementPlan>
     val additionalCities = linkedMapOf<UUID, Settlement>()
+    lateinit var lastTracked: CompletableFuture<Any>
     val maintenance = mockk<CivsRoadMaintenance>(relaxed = true)
     val owner: CivsCityPlans
 
@@ -361,7 +445,7 @@ private class AccessCacheFixture(private val paper: MockBukkitTestRuntime, execu
         }
         plans.forEach(::write)
         val authority = mockk<CivsService>()
-        every { authority.tracked<Any>() } answers { CompletableFuture<Any>() }
+        every { authority.tracked<Any>() } answers { CompletableFuture<Any>().also { lastTracked = it } }
         val records = CivsCityRecords({ additionalCities + (city.id to city) }, emptySet(), emptySet(), { false }, { false }, { null }, { 0L }, { 0 })
         owner = CivsCityPlans(authority, records, tasks, store, executor, maintenance)
     }

@@ -12,8 +12,39 @@ import ru.arc.core.LifecycleTaskScope
 import java.util.concurrent.CompletableFuture
 import org.bukkit.Bukkit
 import org.bukkit.Material
+import org.bukkit.plugin.Plugin
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.util.UUID
+
+internal fun assertRoadProofRejectedBeforeSave(paper: MockBukkitTestRuntime, plugin: Plugin,
+    city: Settlement, saved: CivInventoryTransaction) {
+    LifecycleTaskScope(BukkitTaskScheduler(plugin)).use { tasks ->
+        val store = mockk<CivsStore>()
+        every { store.saveInventoryTransaction(any()) } returns CompletableFuture.completedFuture(saved)
+        val busy = hashSetOf<UUID>()
+        val unhealthy = hashSetOf<UUID>()
+        val verification = CompletableFuture<Unit>()
+        CivsStorage(plugin) { emptyArray() }.use { storage ->
+            storage.replaceCities(listOf(city))
+            storage.reserve(city, saved.id)
+            storage.seal(saved)
+            val journal = CivsInventoryJournal(plugin, tasks, store, storage, { mapOf(city.id to city) },
+                busy, unhealthy, { false }, { error("Unverified publication") }, { _, _ -> error("Unverified edit") },
+                {}, {}, { _, _, _ -> null }, {}, { _, _ -> city }, {}, { 0L }, verifyHallCaptures = { verification })
+            val attempt = journal.submit(saved)
+            storage.hasClaim(city) shouldBe true
+            verification.completeExceptionally(CivsRejection("stale-worksite"))
+            paper.performTicks(8)
+            verify(exactly = 0) { store.saveInventoryTransaction(any()) }
+            attempt.isCompletedExceptionally shouldBe true
+            storage.hasClaim(city) shouldBe false
+            journal.pendingCount shouldBe 0
+            journal.blockedCount shouldBe 0
+            busy.isEmpty() shouldBe true
+            unhealthy.isEmpty() shouldBe true
+        }
+    }
+}
 
 class CivsRoadGroundTest : FunSpec({
     test("each contour of the raised access needs its own long run in either direction") {
@@ -398,31 +429,7 @@ class CivsRoadGroundTest : FunSpec({
                 val tx = CivInventoryTransaction(UUID(389, at), city.id, city.revision, after, emptyList(),
                     worldChanges = work.changes, upkeep = receipt).validated()
                 val saved = gson.fromJson(gson.toJson(tx), CivInventoryTransaction::class.java).validated()
-                if (jobs == 1) LifecycleTaskScope(BukkitTaskScheduler(plugin)).use { tasks ->
-                    val store = mockk<CivsStore>()
-                    val busy = hashSetOf<UUID>()
-                    val unhealthy = hashSetOf<UUID>()
-                    val verification = CompletableFuture<Unit>()
-                    CivsStorage(plugin) { emptyArray() }.use { storage ->
-                        storage.replaceCities(listOf(city))
-                        storage.reserve(city, saved.id)
-                        storage.seal(saved)
-                        val journal = CivsInventoryJournal(plugin, tasks, store, storage, { mapOf(city.id to city) },
-                            busy, unhealthy, { false }, { error("Unverified publication") }, { _, _ -> error("Unverified edit") },
-                            {}, {}, { _, _, _ -> null }, {}, { _, _ -> city }, {}, { 0L }, verifyHallCaptures = { verification })
-                        val attempt = journal.submit(saved)
-                        storage.hasClaim(city) shouldBe true
-                        verification.completeExceptionally(CivsRejection("stale-worksite"))
-                        paper.performTicks(8)
-                        attempt.isCompletedExceptionally shouldBe true
-                        verify(exactly = 0) { store.saveInventoryTransaction(any()) }
-                        storage.hasClaim(city) shouldBe false
-                        journal.pendingCount shouldBe 0
-                        journal.blockedCount shouldBe 0
-                        busy.isEmpty() shouldBe true
-                        unhealthy.isEmpty() shouldBe true
-                    }
-                }
+                if (jobs == 1) assertRoadProofRejectedBeforeSave(paper, plugin, city, saved)
                 val replay = requireNotNull(saved.upkeep)
                 replay.before(saved.after) shouldBe city
                 shouldThrowAny { receipt.copy(work = work.copy(inputs = emptyMap())).validated(after) }

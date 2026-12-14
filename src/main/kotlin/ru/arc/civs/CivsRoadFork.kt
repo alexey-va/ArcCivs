@@ -14,6 +14,19 @@ internal object CivsRoadFork {
 
         val singleRise get() = crossings.firstOrNull()?.size == 3
 
+        /** The lower street may enter the centre tread head on. A side turn onto any tread
+         * would create a transverse drop outside the three verified walks. */
+        fun clearCentreline(route: List<CivPosition>): Boolean {
+            if (crossings.isEmpty()) return true
+            for (p in floors) for (i in route.indices) {
+                val feet = route[i]
+                if (feet.x != p.x || feet.z != p.z) continue
+                if (!singleRise || feet != floors.first() || route.getOrNull(i - 1) != crossings.first().first() ||
+                    route.getOrNull(i + 1) != crossings.first().last()) return false
+            }
+            return true
+        }
+
         fun lowerTread(p: CivPosition) = crossings.isNotEmpty() && p.y == branch.first().y
 
         fun replaceable(p: CivPosition, before: String): Boolean = when {
@@ -139,8 +152,12 @@ internal object CivsRoadFork {
 
     fun landing(target: CivRoadUpkeep) = requireNotNull(landing(requireNotNull(target.route), requireNotNull(target.forkPartner).route))
 
-    fun current(city: Settlement, access: CivAutonomousAccess, target: CivRoadUpkeep): Boolean {
+    fun current(city: Settlement, access: CivAutonomousAccess, network: CivRoadUpkeepNetwork, target: CivRoadUpkeep): Boolean {
         val partner = target.forkPartner ?: return false
+        // The regenerated target proves every shared owner, including a third approach added
+        // since the first tread was laid. Waiting for a bill is not part of its geometry.
+        val planned = network.forkTargets[target.floor] ?: return false
+        if (!network.matches(city) || planned != (if (target.waitingBatch == null) target else target.copy(waitingBatch = null))) return false
         return city.construction?.id == target.waitingBatch?.orderId && city.constructionQueue.isNullOrEmpty() &&
             city.building(partner.source.id) == partner.source && target.source.id in access.sharedRoadCaptures &&
             partner.source.id in access.sharedRoadCaptures && access.routes[target.source.id] == target.route &&
@@ -166,12 +183,28 @@ internal object CivsRoadFork {
             val branch = access.routes.getValue(side.source.id)
             val landing = landing(route, branch, indices.getValue(side.source.id), indices.getValue(main.source.id)) ?: continue
             if (landing.crossings.isEmpty() && main.source.entrance.y == side.source.entrance.y) continue
+            if (!landing.clearCentreline(route) || !landing.clearCentreline(branch)) continue
+            // A later building can reuse one of the paid streets. Its receipt must prove the
+            // same directed approaches, landings and all three walks, not just the same Y.
+            // Compare only owners touching this crossing, once each, on the planning executor.
+            val shared = mutableSetOf(main.source.id, side.source.id)
+            fun agrees(id: UUID): Boolean {
+                if (id in shared) return true
+                if (landing.crossings.isEmpty()) return false
+                val index = indices[id] ?: return false
+                val other = access.routes.getValue(id)
+                if (!landing.clearCentreline(other)) return false
+                if (landing(other, branch, indices.getValue(side.source.id), index) != landing &&
+                    landing(route, other, index, indices.getValue(main.source.id)) != landing) return false
+                shared += id
+                return true
+            }
             if (landing.floors.any { p ->
                     val key = civsTerrainKey(p.x, p.z)
                     val priorY = if (landing.lowerTread(p)) p.y - 1 else p.y
                     key in reserved || excluded(p) || key in result || profiles.any { (id, profile) ->
                         val prior = profile[key]
-                        prior != null && (id != main.source.id && id != side.source.id || prior.y != priorY && !(landing.singleRise && prior.y == p.y))
+                        prior != null && (prior.y != priorY && !(landing.singleRise && prior.y == p.y) || !agrees(id))
                     } || access.reservedFortificationPorts.any { CivsAutonomousGeometry.horizontalContains(it, p) }
                 }) continue
             val partner = CivRoadJunctionRoute(side.source, branch)

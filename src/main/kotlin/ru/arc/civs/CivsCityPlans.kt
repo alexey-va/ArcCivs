@@ -131,10 +131,15 @@ internal class CivsCityPlans(
         return city.buildings.filter { it.phase == BuildingPhase.ACTIVE }.map(CivsWarehouseRefit::retainedPlanId)
     }
 
-    private fun prepareRetained(city: Settlement, loading: CompletableFuture<RetainedSources>): CompletableFuture<CivAutonomousAccess> {
+    private fun prepareRetained(city: Settlement, loading: CompletableFuture<RetainedSources>): CompletableFuture<RetainedRoutes> {
         val inputs = RetainedInputs.from(city)
-        val result = authority.tracked<CivAutonomousAccess>()
+        val prior = retainedRoutes[city.id]
+        val priorSources = retainedSources[city.id]
+        val result = authority.tracked<RetainedRoutes>()
         loading.thenApplyAsync({ sources ->
+            // A full journal read for a building audit need not reconstruct the paid street network.
+            // The comparison includes every retained capture, its change generation and lifecycle epoch.
+            if (prior != null && prior.inputs == inputs && sources == priorSources) return@thenApplyAsync sources to prior
             city.buildings.filter { it.phase == BuildingPhase.ACTIVE && it.warehouseCaptureId != null }.forEach { building ->
                 val source = sources.sources.singleOrNull { it.id == building.warehouseCaptureId }
                 require(source != null && CivsWarehouseRefit.supported(source.building) &&
@@ -150,6 +155,7 @@ internal class CivsCityPlans(
                 CivsPaths.RetainedRoads.from(city, access), sources.generation, sources.epoch, access, upkeep)
             sources to routes
         }, executor).whenCompleteSync(tasks) { captured, failure ->
+            if (result.isDone) return@whenCompleteSync
             if (records.closed) result.completeExceptionally(CivsRejection("not-ready"))
             else if (failure != null) result.completeExceptionally(failure)
             else {
@@ -157,15 +163,17 @@ internal class CivsCityPlans(
                 if (records.cities[city.id]?.let {
                     routes.matchesAccess(it, store.planGeneration(sources.ids), retainedEpoch)
                 } == true) {
-                    retainedSources[city.id] = sources
-                    retainedRoutes[city.id] = routes
-                    val columns = routes.columns
-                    routeChunkPositions[city.id] = if (columns.isEmpty()) emptyList() else listOf(
-                        CivPosition(columns.minOf { it.first }, city.center.y, columns.minOf { it.second }),
-                        CivPosition(columns.maxOf { it.first }, city.center.y, columns.maxOf { it.second }))
+                    if (retainedRoutes[city.id] !== routes) {
+                        retainedSources[city.id] = sources
+                        retainedRoutes[city.id] = routes
+                        val columns = routes.columns
+                        routeChunkPositions[city.id] = if (columns.isEmpty()) emptyList() else listOf(
+                            CivPosition(columns.minOf { it.first }, city.center.y, columns.minOf { it.second }),
+                            CivPosition(columns.maxOf { it.first }, city.center.y, columns.maxOf { it.second }))
+                    }
                     roadMaintenance.publish(city, routes.upkeep)
                 }
-                result.complete(routes.access)
+                result.complete(routes)
             }
         }
         return result
@@ -176,15 +184,20 @@ internal class CivsCityPlans(
         val ids = retainedIds(city)
         val generation = store.planGeneration(ids)
         val epoch = retainedEpoch
-        val plans = ids.map(store::loadPlan)
-        val loading = CompletableFuture.allOf(*plans.toTypedArray()).thenApplyAsync({
-            val saved = plans.mapNotNull { it.join() }
+        val plans = store.loadPlans(ids)
+        val loading = plans.thenApplyAsync({ saved ->
             RetainedSources(ids, generation, epoch, saved.map(CivRetainedPlanSource::from))
         }, executor)
-        return prepareRetained(city, loading).thenApply { plans.mapNotNull { it.join() } }
+        return prepareRetained(city, loading).thenApply {
+            if (epoch != retainedEpoch || generation != store.planGeneration(ids)) throw CivsRejection("stale-development")
+            plans.join() // Successful preparation already consumed this completed read.
+        }
     }
 
-    fun loadAutonomousAccess(city: Settlement): CompletableFuture<CivAutonomousAccess> {
+    fun loadAutonomousAccess(city: Settlement): CompletableFuture<CivAutonomousAccess> =
+        loadRetainedRoutes(city).thenApply { it.access }
+
+    private fun loadRetainedRoutes(city: Settlement): CompletableFuture<RetainedRoutes> {
         if (records.closed) return CompletableFuture.failedFuture(CivsRejection("not-ready"))
         val retained = retainedSources[city.id]
         val retainedGeneration = store.planGeneration(retained?.ids.orEmpty())
@@ -194,7 +207,7 @@ internal class CivsCityPlans(
         if (cached != null) {
             // A repeated grade-refresh receipt still owns its wait; publish the same network without rebuilding it.
             roadMaintenance.publish(city, cached.upkeep)
-            return CompletableFuture.completedFuture(cached.access)
+            return CompletableFuture.completedFuture(cached)
         }
         val ids = retainedIds(city)
         val generation = store.planGeneration(ids)
@@ -223,12 +236,14 @@ internal class CivsCityPlans(
     fun verifyHallCaptures(tx: CivInventoryTransaction): CompletableFuture<Unit> {
         val upkeep = requireNotNull(tx.upkeep?.work?.upkeep)
         val before = requireNotNull(tx.upkeep).before(tx.after)
-        fun verify(access: CivAutonomousAccess) {
+        fun verify(routes: RetainedRoutes) {
+            val access = routes.access
             val ground = CivsRoadGrounds.needsProof(before, upkeep)
             if (ground) require(CivsRoadGrounds.current(before, access, upkeep))
             val shared = CivsGateSharedApproaches.repair(before, upkeep)
             if (upkeep.forkPartner != null) {
-                require(CivsRoadFork.current(before, access, upkeep))
+                require(routes.epoch == retainedEpoch && routes.generation == store.planGeneration(retainedIds(before)))
+                require(CivsRoadFork.current(before, access, routes.upkeep, upkeep))
             } else if (upkeep.preparedCap) {
                 val route = requireNotNull(upkeep.route)
                 val capture = requireNotNull(access.sharedRoadCaptures[upkeep.source.id])
@@ -245,9 +260,9 @@ internal class CivsCityPlans(
         }
         val generation = store.planGeneration(retainedSources[before.id]?.ids.orEmpty())
         val cached = retainedRoutes[before.id]?.takeIf { it.matchesAccess(before, generation, retainedEpoch) }
-        if (cached != null) return try { verify(cached.access); CompletableFuture.completedFuture(Unit) }
+        if (cached != null) return try { verify(cached); CompletableFuture.completedFuture(Unit) }
             catch (failure: IllegalArgumentException) { CompletableFuture.failedFuture(failure) }
-        return loadAutonomousAccess(before).thenApply(::verify)
+        return loadRetainedRoutes(before).thenApply(::verify)
     }
 
     /** Queued upgrade captures are exact future geometry, never retained built access roads. */

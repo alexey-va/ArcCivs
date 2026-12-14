@@ -378,8 +378,12 @@ internal class CivsRoadWorld(
                         requireCivs(roadUpkeepSideSafe(read(at.copy(x = at.x + dx, z = at.z + dz))), "protected-terrain")
                 }
                 val backing = read(at.copy(y = at.y - 1))
-                (tread.blockData.asString == upkeep.after || landing.replaceable(at, tread.blockData.asString)) &&
-                    (if (landing.lowerTread(at)) backing.type == Material.DIRT_PATH || backing.type == Material.COARSE_DIRT
+                val data = tread.blockData.asString
+                val finished = data == upkeep.after
+                // Neighbour updates can turn the path under an already installed tread into dirt.
+                (finished || landing.replaceable(at, data)) &&
+                    (if (landing.lowerTread(at)) backing.type == Material.DIRT_PATH || backing.type == Material.COARSE_DIRT ||
+                            finished && backing.type == Material.DIRT
                         else CivsRoadMaintenance.clearanceGround(backing.blockData.asString)) && fullTerraformSupport(backing) &&
                     (1..if (landing.crossings.isEmpty()) 2 else CivsRoadMaintenance.MAX_CLEARANCE).all { dy ->
                         read(at.copy(y = at.y + dy)).type.isAir

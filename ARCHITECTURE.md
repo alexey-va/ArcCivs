@@ -273,6 +273,13 @@ Landings remain level where a complete stair row cannot be proved. The hall
 approach removes immediate reversals in walking routes before checking the
 shared junction. No background pass redraws a finished street.
 
+An additional building may share a stair landing when its saved route proves
+the same approaches, direction and three walking lanes. A transverse turn or
+a missing capture blocks that work. Rebuild the same target from all current
+routes before replaying a repair. Neighbour updates may turn a covered path
+into dirt. Accept this support only under an exact installed tread. An empty
+stair position still requires the original street surface.
+
 For existing artificial edges, the console can preview a single bounded repair
 with `civs repair-platform-edge preview <city> <building> <face> <first> <last> [join|contour]`.
 Select a compass face and 4–24 contiguous coordinates along it. A steeper
@@ -295,6 +302,8 @@ on a terrain layout and a player block scan from the same settlement and build.
 The offline report checks the street width, stairs, landings, edge profiles,
 seams and corners. Inspect flagged coordinates from both sides in a loaded
 scene. Compare the same native cells and actual travel before and after repair.
+Identical findings from independent scans list the other scan numbers under
+`also_in`. Partial views are never stitched together to infer a defect.
 Missing coverage, planned grades and jobs awaiting material cannot establish
 a hole or completion on their own.
 
@@ -739,6 +748,14 @@ cell budget. Terrain, auxiliary positions and long block states contribute to
 that budget. Weight is computed off the gameplay thread. Save, delete and reload
 still invalidate the stored instance. Every placement verifies its captured
 schematic separately and releases it after use.
+
+A full settlement survey retains the cache hits for that request before it
+queues any missing plans. Each miss releases the IO lock before the next
+read. Saving or deleting a requested plan invalidates an in-flight survey.
+If the compact sources, settlement inputs, plan generation and lifecycle
+epoch still match, the survey reuses the prepared street network and its
+maintenance cursor. The comparison of full source lists runs off the gameplay
+thread.
 
 Construction uses the host's paced schematic overload: at most one accepted
 block or indivisible pair every five ticks. Its primary-thread readiness check

@@ -536,6 +536,24 @@ class CivsStore(
     /** Reuse owned committed plans until save/delete or explicit load(); no disk polling on a hit. */
     fun loadPlan(id: UUID): CompletableFuture<CivPlacementPlan?> = submit { loadPlanLocal(id) }
 
+    /** Pin hits for this survey before its first miss can evict the rest of the same street.
+     * The cache budget is unchanged. Each miss still yields the IO lock to other store work. */
+    internal fun loadPlans(ids: List<UUID>): CompletableFuture<List<CivPlacementPlan>> {
+        require(ids.size <= CivsRules.MAX_SITES)
+        val requested = ids.toList()
+        val generation = planGeneration(requested)
+        return submit { requested.map { planCache[it] } }.thenCompose { cached ->
+            val reads = requested.mapIndexed { i, id ->
+                cached[i]?.let { CompletableFuture.completedFuture<CivPlacementPlan?>(it) } ?: loadPlan(id)
+            }
+            CompletableFuture.allOf(*reads.toTypedArray()).thenApply {
+                // A save or deletion may have run between the hit snapshot and the queued misses.
+                if (generation != planGeneration(requested)) throw CivsRejection("stale-development")
+                reads.mapNotNull { it.join() }
+            }
+        }
+    }
+
     /** Finish the pure projection on the same storage task, before a completed future can reach Main. */
     internal fun loadRetainedPlanSource(id: UUID): CompletableFuture<CivRetainedPlanSource?> = submit {
         loadPlanLocal(id)?.let(CivRetainedPlanSource::from)

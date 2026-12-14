@@ -219,8 +219,8 @@ internal class CivsInventoryJournal(
         busy += cityId
         val result = tracked<Settlement>()
         val receipt = tx.upkeep
-        if (receipt?.work?.upkeep?.let { CivsRoadGrounds.needsProof(tx.after, it) } == true) {
-            // A missing grader rejects a fresh job, never an unpaid durable receipt requiring recovery.
+        if (receipt?.work?.upkeep?.let { it.forkPartner != null || CivsRoadGrounds.needsProof(tx.after, it) } == true) {
+            // Missing ground or shared approaches must reject fresh work before it can block recovery.
             // Hold the sealed city claim across lookup and save. Restarted receipts still recheck the journal.
             runCatching { verifyHallCaptures(tx) }.getOrElse { CompletableFuture.failedFuture(it) }
                 .whenCompleteSync(tasks) { _, failure ->
