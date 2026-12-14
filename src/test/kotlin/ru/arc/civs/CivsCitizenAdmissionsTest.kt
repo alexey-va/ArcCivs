@@ -13,6 +13,46 @@ import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
 import java.util.UUID
 
 class CivsCitizenAdmissionsTest : FunSpec({
+    test("Auto4 arrivals stand on the carpet surface used for visibility and occupancy") {
+        spawnFixture(126) { world, city, origin, _ ->
+            val block = world.getBlockAt(origin.x, origin.y, origin.z)
+            for (material in listOf(Material.BLACK_CARPET, Material.LIGHT_GRAY_CARPET)) {
+                block.type = material
+                val top = origin.y + 1.0 / 16.0
+                citizenPacketBodyClear(world, origin.point(), false) shouldBe false
+                val seen = mutableListOf<CitizenPoint>()
+                val occupied = mutableListOf<Double>()
+                val admission = CivsCitizenAdmissions({ _, _, feet, _ -> seen.add(feet) }, { _, body ->
+                    occupied.add(body.minY)
+                    false
+                })
+                val spawn = admission.spawnPoint(city, world, origin, 0, emptyList(), 0)
+                spawn.point shouldBe origin
+                spawn.inspected shouldBe 1
+                seen.single().y shouldBe top
+                spawn.location(world)?.point() shouldBe seen.single()
+                occupied.single() shouldBe top
+                citizenPacketSupported(world, seen.single()) shouldBe true
+                citizenPacketBodyClear(world, seen.single(), false) shouldBe true
+                block.type shouldBe material
+            }
+        }
+    }
+
+    test("a carpet does not override occupancy or make a fence table a valid spawn") {
+        spawnFixture(126) { world, city, origin, _ ->
+            world.getBlockAt(origin.x, origin.y, origin.z).type = Material.BLACK_CARPET
+            val admission = CivsCitizenAdmissions({ _, _, _, _ -> true }, { _, body -> body.minY > origin.y })
+            val alternate = admission.spawnPoint(city, world, origin, 0, emptyList(), 0)
+            alternate.rejections["occupied"] shouldBe 1
+            alternate.inspected shouldBe 2
+            world.getBlockAt(origin.x, origin.y - 1, origin.z).type = Material.SPRUCE_FENCE
+            val table = spawnSearch(city, world, origin)
+            table.rejections["not-standable"] shouldBe 1
+            table.inspected shouldBe 2
+        }
+    }
+
     test("buried camp finds loaded native ground above the old height window") {
         spawnFixture(135) { world, city, origin, columns ->
             val selected = spawnSearch(city, world, origin)

@@ -117,6 +117,42 @@ class CivsRoadBendTest : FunSpec({
             .single { it.floor == CivPosition(0, 78, 0) }.after shouldBe "minecraft:dirt_path"
     }
 
+    // A real development request stops the ordinary surface cursor. Check selection through
+    // the same bounded builder queue as a town that has a new plot ready after the warehouse.
+    fun beforeNextPlot(city: Settlement, plugin: org.bukkit.plugin.Plugin, network: CivRoadUpkeepNetwork,
+                       expected: CivPosition) {
+        LifecycleTaskScope(BukkitTaskScheduler(plugin)).use { tasks ->
+            CivsWorld(plugin, tasks, { 0L }) { listOf(city) }.use { native ->
+                var tick = 0
+                val queue = CivsRoadMaintenance(native) { tick }
+                queue.publish(city, network)
+                queue.admitDevelopment(city) shouldBe false
+                repeat(8) {
+                    tick++
+                    val work = queue.plan(city, city.workers.single())
+                    if (work != null) {
+                        work.upkeep?.floor shouldBe expected
+                        queue.admitDevelopment(city) shouldBe false
+                        if (work.upkeep?.forkPartner != null) {
+                            // An upgrade can enter the queue without changing a building's phase.
+                            // Neither a retained selection nor the other treads may then hold it.
+                            val upgrade = city.copy(constructionQueue = listOf(city.buildings.first().id))
+                            repeat(8) {
+                                tick++
+                                val next = queue.plan(upgrade, upgrade.workers.single())
+                                next?.upkeep?.forkPartner shouldBe null
+                                if (next != null) return
+                            }
+                            queue.admitDevelopment(upgrade) shouldBe true
+                        }
+                        return
+                    }
+                }
+            }
+        }
+        error("No builder selected for $expected while the next plot waits")
+    }
+
     fun replayAuto1(withFarm: Boolean) {
         MockBukkitTestRuntime.open().use { paper ->
             val world = CivsWorksiteWorldFixture("auto1-step", ground = Material.AIR, collisionForData = { data ->
@@ -211,9 +247,11 @@ class CivsRoadBendTest : FunSpec({
             at(previous).blockData = Bukkit.createBlockData(west)
             val displaced = targets().single { it.floor == previous }
             displaced.after shouldBe "minecraft:dirt_path"
+            if (withFarm) beforeNextPlot(city, plugin, CivsRoadMaintenance.prepare(city, plans), previous)
             city = pay(city, world, native, displaced)
             at(previous).type shouldBe Material.DIRT_PATH
             capture(displaced) shouldBe null
+            if (withFarm) beforeNextPlot(city, plugin, CivsRoadMaintenance.prepare(city, plans), steps.first())
             val obstructed = steps.last().copy(y = 69)
             at(obstructed).type = Material.STONE
             flight().all { capture(it) == null } shouldBe true
@@ -350,7 +388,8 @@ class CivsRoadBendTest : FunSpec({
                 world.getBlockAt(x, y, z).blockData = Bukkit.createBlockData(surface)
             }
             var denied: CivPosition? = null
-            val native = CivsRoadWorld(paper.createSimplePlugin("Auto3Bend"), { listOf(city) },
+            val plugin = paper.createSimplePlugin("Auto3Bend")
+            val native = CivsRoadWorld(plugin, { listOf(city) },
                 { _, block, _ -> CivPosition(block.x, block.y, block.z) != denied }, { false })
             fun targets() = CivsRoadMaintenance.prepare(city, plans).targets
             fun work(target: CivRoadUpkeep) = native.captureRoadUpkeep(city, city.workers.single(), target)
@@ -387,6 +426,7 @@ class CivsRoadBendTest : FunSpec({
             denied = last
             work(first) shouldBe null
             denied = null
+            if (withMine) beforeNextPlot(city, plugin, CivsRoadMaintenance.prepare(city, plans), first.floor)
             for (p in passage) pay(stairs().single { it.floor == p })
             for (z in -4..-2) {
                 val row = listOf(-3 to 77, -2 to 78, -1 to 79, 0 to 79).map { (x, y) -> CivPosition(x, y, z) }

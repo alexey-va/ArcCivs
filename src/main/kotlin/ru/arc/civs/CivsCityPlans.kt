@@ -44,6 +44,7 @@ internal class CivsCityPlans(
         val sources: List<CivRetainedPlanSource>)
     private val retainedRoutes = mutableMapOf<UUID, RetainedRoutes>()
     private val retainedSources = mutableMapOf<UUID, RetainedSources>()
+    private val upkeepRefreshes = mutableMapOf<UUID, Long>()
     private val routeChunkPositions = mutableMapOf<UUID, List<CivPosition>>()
     private var retainedEpoch = 0L
 
@@ -196,6 +197,39 @@ internal class CivsCityPlans(
 
     fun loadAutonomousAccess(city: Settlement): CompletableFuture<CivAutonomousAccess> =
         loadRetainedRoutes(city).thenApply { it.access }
+
+    /** Called on a geometry-preserving publication. Recipes still change the exact source
+     * carried by a repair, and a queued upgrade temporarily withdraws shared crossings. */
+    fun refreshUpkeep(previous: Settlement, city: Settlement): CompletableFuture<CivAutonomousAccess>? {
+        if (city.autonomy == null || city.pendingDeletion != null ||
+            previous.buildings == city.buildings &&
+            previous.constructionQueue.isNullOrEmpty() == city.constructionQueue.isNullOrEmpty()) return null
+        val epoch = retainedEpoch
+        if (upkeepRefreshes.put(city.id, epoch) == epoch) return null
+        val result = authority.tracked<CivAutonomousAccess>()
+        fun finish(routes: RetainedRoutes?, failure: Throwable?) {
+            upkeepRefreshes.remove(city.id, epoch)
+            if (failure != null) result.completeExceptionally(failure)
+            else result.complete(requireNotNull(routes).access)
+        }
+        fun refresh(snapshot: Settlement) {
+            val loading = try { loadRetainedRoutes(snapshot) } catch (failure: Exception) {
+                finish(null, failure)
+                return
+            }
+            loading.whenCompleteSync(tasks) { routes, failure ->
+                val latest = records.cities[city.id]
+                // A second queue edit can invalidate a pending projection even if the queue
+                // stays nonempty. Coalesce edits into one fresh snapshot, never a tick retry.
+                if (!result.isDone && failure == null && !records.closed && retainedEpoch == epoch && latest?.autonomy != null &&
+                    latest.pendingDeletion == null && latest !== snapshot && routes?.inputs != RetainedInputs.from(latest)) {
+                    refresh(latest)
+                } else finish(routes, failure)
+            }
+        }
+        refresh(city)
+        return result
+    }
 
     private fun loadRetainedRoutes(city: Settlement): CompletableFuture<RetainedRoutes> {
         if (records.closed) return CompletableFuture.failedFuture(CivsRejection("not-ready"))

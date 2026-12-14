@@ -570,7 +570,7 @@ class CivsCitizens(
                     requireNotNull(origin) else null
                 val search = admission.spawnPoint(city, requireNotNull(world), fallback, workerIndex, viewers, nowMillis,
                     plan, viewerRange, watchedHomeOnly)
-                val point = search.point?.location(world)
+                val point = search.location(world)
                 if (point == null) {
                     if (fallback == null) {
                         // The failed home probe affects queue order only. The city got no slot and the depot was never tried.

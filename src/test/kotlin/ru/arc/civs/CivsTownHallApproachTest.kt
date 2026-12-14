@@ -113,6 +113,19 @@ class CivsTownHallApproachTest : FunSpec({
                 if (profile.name == "side street one level below the bottom landing") {
                     val access = CivAutonomousAccess.from(city, plans)
                     val layout = requireNotNull(access.hallApproach(city))
+                    val context = CivAutonomousAccessContext(city, access)
+                    val retained = requireNotNull(context.hall(access))
+                    (context.hall(access) === retained) shouldBe true
+                    retained.surfaces shouldBe layout.surfaces
+                    val alternative = access.copy(hallWitness = null)
+                    context.hall(alternative) shouldBe null
+                    val rejected = CivAutonomousAccessContext(city, alternative)
+                    rejected.hall(alternative) shouldBe null
+                    rejected.hall(access)?.surfaces shouldBe layout.surfaces
+                    for (building in destinations) {
+                        access.standing(city, building.id, context) shouldBe access.standing(city, building.id)
+                        alternative.standing(city, building.id, context) shouldBe alternative.standing(city, building.id)
+                    }
                     val branch = layout.travel(routes.last())
                     val trunk = layout.travel(routes.first())
                     branch.take(4) shouldBe trunk.take(4)

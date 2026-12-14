@@ -271,6 +271,78 @@ class CivsCityPlansCacheTest : FunSpec({
         }
     }
 
+    test("recipe changes and queued upgrades refresh exact road proofs without rereading journals") {
+        accessCacheFixture { h -> h.countReads {
+            val published = mutableListOf<CivRoadUpkeepNetwork>()
+            every { h.maintenance.publish(any(), any()) } answers { published += secondArg<CivRoadUpkeepNetwork>() }
+            h.load()
+            val base = h.city
+            h.owner.refreshUpkeep(base, base.copy(revision = 42, stock = Stock(wood = 14))) shouldBe null
+            val changed = base.copy(buildings = base.buildings.map {
+                if (it.type == BuildingType.QUARRY) it.copy(production = "STONE") else it
+            })
+            civsSameBuildingLayout(base.buildings, changed.buildings) shouldBe true
+            published.single().matches(changed) shouldBe false
+            for (next in listOf(changed, changed.copy(constructionQueue = listOf(changed.buildings[1].id)), changed)) {
+                val old = h.city
+                h.city = next
+                h.await(requireNotNull(h.owner.refreshUpkeep(old, next)))
+                published.last().matches(next) shouldBe true
+            }
+            published.size shouldBe 4
+            h.reads shouldBe 5
+        } }
+    }
+
+    test("an upgrade queued during a recipe refresh publishes only the latest road proofs") {
+        val queued = AccessProjectionExecutor()
+        accessCacheFixture(queued) { h -> h.countReads {
+            val published = mutableListOf<Settlement>()
+            every { h.maintenance.publish(any(), any()) } answers {
+                secondArg<CivRoadUpkeepNetwork>().matches(firstArg()) shouldBe true
+                published += firstArg<Settlement>()
+            }
+            val base = h.city.copy(constructionQueue = listOf(h.city.buildings[1].id))
+            h.city = base
+            val initial = h.owner.loadAutonomousAccess(base)
+            queued.runNext()
+            h.await(initial)
+            val changed = base.copy(buildings = base.buildings.map {
+                if (it.type == BuildingType.QUARRY) it.copy(production = "STONE") else it
+            })
+            h.city = changed
+            val first = requireNotNull(h.owner.refreshUpkeep(base, changed))
+            h.city = changed.copy(constructionQueue = listOf(base.buildings[1].id, base.buildings[2].id))
+            h.owner.refreshUpkeep(changed, h.city)
+            queued.size shouldBe 1
+            queued.runNext()
+            h.tick()
+            published shouldBe listOf(base)
+            queued.size shouldBe 1
+            queued.runNext()
+            h.await(first)
+            published shouldBe listOf(base, h.city)
+            queued.size shouldBe 0
+            // A structural invalidation owns the next load. An old completion must
+            // neither resurrect the removed projection nor release the new request.
+            val before = h.city
+            h.city = before.copy(constructionQueue = null)
+            val stale = requireNotNull(h.owner.refreshUpkeep(before, h.city))
+            h.owner.clear()
+            val empty = h.city
+            h.city = base
+            val fresh = requireNotNull(h.owner.refreshUpkeep(empty, base))
+            queued.runNext()
+            h.await(stale)
+            h.owner.refreshUpkeep(empty, base) shouldBe null
+            queued.size shouldBe 1
+            queued.runNext()
+            h.await(fresh)
+            published shouldBe listOf(base, before, base)
+            h.reads shouldBe 5
+        } }
+    }
+
     test("prepared hits republish the same network while construction queue and controls rebuild without reads") {
         val queued = AccessProjectionExecutor()
         accessCacheFixture(queued) { h -> h.countReads {
@@ -465,6 +537,7 @@ private class AccessCacheFixture(private val paper: MockBukkitTestRuntime, execu
     }
 
     fun load(city: Settlement = this.city) = await(owner.loadAutonomousAccess(city))
+    fun tick() = paper.performTicks(2)
     fun retainedSources(): List<CivRetainedPlanSource> {
         val values = owner.javaClass.getDeclaredField("retainedSources").also { it.isAccessible = true }.get(owner) as Map<*, *>
         return values.values.flatMap { entry ->

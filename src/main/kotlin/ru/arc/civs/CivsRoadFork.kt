@@ -39,7 +39,9 @@ internal object CivsRoadFork {
 
     fun replaceable(before: String) = before == CivsEntrancePath.GRASS || before == "minecraft:dirt" || before == "minecraft:air"
 
-    private fun indices(route: List<CivPosition>) = route.withIndex().associate { it.value to it.index }
+    private fun indices(route: List<CivPosition>): Map<CivPosition, Int> = buildMap(route.size) {
+        for (index in route.indices) put(route[index], index)
+    }
 
     fun landing(main: List<CivPosition>, branch: List<CivPosition>, branchAt: Map<CivPosition, Int> = indices(branch),
         mainAt: Map<CivPosition, Int> = indices(main)): Landing? {
@@ -151,6 +153,23 @@ internal object CivsRoadFork {
     }
 
     fun landing(target: CivRoadUpkeep) = requireNotNull(landing(requireNotNull(target.route), requireNotNull(target.forkPartner).route))
+
+    /** A misplaced stair on the upper street can block the whole flight. Only the centre
+     * of a signed one-step crossing runs through such a landing. Resolve it off-thread. */
+    fun upperLandings(steps: List<CivRoadUpkeep>): Set<CivPosition> {
+        if (steps.isEmpty()) return emptySet()
+        val visited = hashSetOf<CivPosition>()
+        return buildSet {
+            for (step in steps) {
+                if (step.floor in visited) continue
+                val landing = landing(step)
+                visited.addAll(landing.floors)
+                if (!landing.singleRise) continue
+                val end = landing.crossings.first().last()
+                add(end.copy(y = end.y - 1))
+            }
+        }
+    }
 
     fun current(city: Settlement, access: CivAutonomousAccess, network: CivRoadUpkeepNetwork, target: CivRoadUpkeep): Boolean {
         val partner = target.forkPartner ?: return false

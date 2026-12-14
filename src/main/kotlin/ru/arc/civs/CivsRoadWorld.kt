@@ -31,7 +31,7 @@ internal class CivsRoadWorld(
     internal fun roadUpkeepPending(city: Settlement, work: CivWorldWork): Boolean {
         check(Bukkit.isPrimaryThread())
         val upkeep = work.upkeep ?: return false
-        if (city.id != upkeep.cityId || city.worldId != upkeep.worldId || city.owner != upkeep.owner ||
+        if (!upkeep.queueAllows(city) || city.id != upkeep.cityId || city.worldId != upkeep.worldId || city.owner != upkeep.owner ||
             city.building(upkeep.source.id) != upkeep.source) return false
         val cell = work.changes.firstOrNull() ?: return false
         val world = plugin.server.getWorld(city.worldId) ?: return false
@@ -53,6 +53,7 @@ internal class CivsRoadWorld(
         registerSurface: ((UUID, CivPosition) -> Unit)?, rejectedStandings: Set<CivPosition>,
         waitingSite: CivConstructionSite?, observedHealthy: (() -> Unit)?): CivWorldWork? {
         check(Bukkit.isPrimaryThread())
+        if (!upkeep.queueAllows(city)) return null
         val world = plugin.server.getWorld(city.worldId) ?: return null
         val p = upkeep.floor
         if (!world.isChunkLoaded(p.x shr 4, p.z shr 4) ||

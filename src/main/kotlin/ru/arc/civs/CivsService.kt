@@ -1227,6 +1227,9 @@ class CivsService(
             previous.owner == city.owner && previous.worldId == city.worldId && cityPlans.initialMinesUnchanged(previous, city)) {
             cities[city.id] = city
             citizens.cityPublished(previous, city)
+            cityPlans.refreshUpkeep(previous, city)?.whenCompleteSync(tasks) { _, failure ->
+                if (failure != null) log("refresh road sources", failure, city.id)
+            }
             val supplyChanged = if (CivsAutonomy.legacyStock(city)) previous.revision != city.revision
                 else civSupplyInputs(previous) != civSupplyInputs(city)
             if (supplyChanged) cargoRequests.cityPublished(city)

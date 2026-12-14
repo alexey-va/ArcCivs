@@ -82,6 +82,17 @@ class CivsCitizenRouteChunkReadinessTest : FunSpec({
         frame.ready(world, east) shouldBe true
         frame.ready(otherWorld, west) shouldBe false
         verify(exactly = 1) { otherWorld.isChunkLoaded(-2, -2) }
+        frame.finishFrame()
+        // Reverse the lookup order. The first world's reusable arrays must be empty,
+        // even if the previous frame invalidated and reacquired one of the worlds.
+        every { shared.loadLevel } returns Chunk.LoadLevel.TICKING
+        frame.ready(otherWorld, west) shouldBe false
+        frame.ready(world, west) shouldBe true
+        frame.ready(world, east) shouldBe false
+        verify(exactly = 2) { otherWorld.isChunkLoaded(-2, -2) }
+        frame.finishFrame()
+        frame.ready(world, west) shouldBe true
+        frame.ready(world, east) shouldBe false
         verify(exactly = 0) { otherWorld.getChunkAt(any<Int>(), any<Int>(), any<Boolean>()) }
         verify(exactly = 0) { world.getChunkAt(any<Int>(), any<Int>(), true) }
     }

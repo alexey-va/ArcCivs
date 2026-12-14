@@ -4,8 +4,12 @@ import java.util.UUID
 import kotlin.math.abs
 
 /** One detached query's fallback reservations, bound to its exact immutable city snapshot. */
-internal class CivAutonomousAccessContext(private val city: Settlement) {
+internal class CivAutonomousAccessContext(private val city: Settlement, private val base: CivAutonomousAccess? = null) {
     val buildings = civsProtectedBuildings(city).toList()
+    // Road preparation asks about the same forecourt once per neighbour. A proposed
+    // replacement route must pass its own checks even when the city has not changed.
+    private val baseHall = base?.hallApproach(city)
+    fun hall(access: CivAutonomousAccess) = if (access === base) baseHall else access.hallApproach(city)
     private val adoptedRoutes by lazy(LazyThreadSafetyMode.NONE) {
         CivsSettlementPlans.current(city)?.routes?.mapValues { it.value.toList() }.orEmpty()
     }
@@ -123,7 +127,7 @@ internal data class CivAutonomousAccess(val routes: Map<UUID, List<CivPosition>>
         context: CivAutonomousAccessContext = CivAutonomousAccessContext(city)): Map<Long, CivPosition> = buildMap {
         context.requireCity(city)
         require(city.buildings.size <= CivsRules.MAX_SITES)
-        val hall = hallApproach(city)
+        val hall = context.hall(this@CivAutonomousAccess)
         if (hall != null && hall.hall.id != exceptBuildingId) for (p in hall.surfaces.keys) {
             if (!hall.bank(p) && !hall.yard(p)) put(civsTerrainKey(p.x, p.z), p.copy(y = p.y + 1))
         }

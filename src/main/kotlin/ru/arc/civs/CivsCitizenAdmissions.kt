@@ -2,11 +2,13 @@ package ru.arc.civs
 
 import org.bukkit.Chunk
 import org.bukkit.HeightMap
+import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.World
 import org.bukkit.util.BoundingBox
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.floor
 
 /** Owning-thread admission state, retry history and bounded native spawn selection. */
 internal class CivsCitizenAdmissions(
@@ -248,23 +250,25 @@ internal class CivsCitizenAdmissions(
         }.distinct().take(CITIZEN_SPAWN_CANDIDATE_LIMIT)
         for (point in candidates) {
             inspected++
-            val location = point.location(world)
+            val inside = city.contains(point.x, point.z)
+            val clear = inside && citizenControlClear(city, point)
+            val feet = if (clear) citizenSpawnFeet(world, point) else null
             val reason = when {
-                !city.contains(point.x, point.z) -> "outside-city"
-                !citizenControlClear(city, point) -> "control-obstructed"
-                !citizenStandable(world, point) -> "not-standable"
+                !inside -> "outside-city"
+                !clear -> "control-obstructed"
+                feet == null -> "not-standable"
                 camp != null && !citizenIdleTerrain(world, point) -> "unsafe-footing"
                 camp != null && !citizenRouteCellAllowed(city, emptySet(), point.x, point.z) -> "private-plot"
-                watchedCamp && !citizenHasViewer(city.worldId, point.point(), viewers, viewerRange) -> {
+                watchedCamp && !citizenHasViewer(city.worldId, feet, viewers, viewerRange) -> {
                     // A visible resident can step out of view. A future building footprint is never an exit.
                     campExits?.add(point)
                     "sleeping"
                 }
                 entrance != null && point in homeCells &&
-                    !citizenSafeIdlePosition(world, entrance, point.point(), city.buildings) -> "unsafe-footing"
-                !activeAt(city.id, world.uid, point.point(), viewers) -> "sleeping"
-                occupied(world.uid, citizenStandingBounds(location, 1.0)) -> "occupied"
-                campExits != null && !campExit(world, point, campExits) -> "no-camp-exit"
+                    !citizenSafeIdlePosition(world, entrance, feet, city.buildings) -> "unsafe-footing"
+                !activeAt(city.id, world.uid, feet, viewers) -> "sleeping"
+                occupied(world.uid, citizenStandingBounds(Location(world, feet.x, feet.y, feet.z), 1.0)) -> "occupied"
+                campExits != null && !campExit(world, point, feet, campExits) -> "no-camp-exit"
                 else -> null
             }
             if (samples.size < CITIZEN_SPAWN_SAMPLE_LIMIT || reason == null) {
@@ -274,18 +278,18 @@ internal class CivsCitizenAdmissions(
                 val sample = CitizenSpawnSample(point, reason ?: "accepted", level, blocks?.get(0), blocks?.get(1), blocks?.get(2))
                 if (samples.size == CITIZEN_SPAWN_SAMPLE_LIMIT) samples[samples.lastIndex] = sample else samples += sample
             }
-            if (reason == null) return CitizenSpawnSearch(point, at, inspected, rejections, samples)
+            if (reason == null) return CitizenSpawnSearch(feet, at, inspected, rejections, samples)
             rejections[reason] = (rejections[reason] ?: 0) + 1
         }
         return CitizenSpawnSearch(null, at, inspected, rejections, samples, missedHome = if (storage == null) watchedHomeOnly else null)
     }
 
     /** Reuse the approach or an already admitted foothold; never probe more columns for a fallback. */
-    private fun campExit(world: World, point: CivPosition, exits: MutableList<CivPosition>): Boolean {
+    private fun campExit(world: World, point: CivPosition, feet: CitizenPoint, exits: MutableList<CivPosition>): Boolean {
         for (next in exits) {
             if (abs(next.y.toLong() - point.y) > 1 ||
                 abs(next.x.toLong() - point.x) + abs(next.z.toLong() - point.z) != 1L) continue
-            if (citizenPacketStepClear(world, point.point(), next.point(), false)) return true
+            if (citizenPacketStepClear(world, feet, next.point(), false)) return true
         }
         exits += point
         return false
@@ -314,8 +318,11 @@ private data class CitizenAdmission(val cityId: UUID, val workerId: UUID, val pl
     val at: Long, val chunk: Map<String, Any?>?, val retry: CitizenRetry?, val spawn: CitizenSpawnSearch?)
 internal data class CitizenSpawnSample(val point: CivPosition, val reason: String, val loadLevel: Chunk.LoadLevel?,
     val support: String?, val feet: String?, val head: String?)
-internal data class CitizenSpawnSearch(val point: CivPosition?, val at: Long, val inspected: Int,
-    val rejections: Map<String, Int>, val samples: List<CitizenSpawnSample>, val missedHome: CivPosition? = null)
+internal data class CitizenSpawnSearch(val feet: CitizenPoint?, val at: Long, val inspected: Int,
+    val rejections: Map<String, Int>, val samples: List<CitizenSpawnSample>, val missedHome: CivPosition? = null) {
+    val point: CivPosition? get() = feet?.let { CivPosition(floor(it.x).toInt(), floor(it.y).toInt(), floor(it.z).toInt()) }
+    fun location(world: World): Location? = feet?.let { Location(world, it.x, it.y, it.z) }
+}
 
 internal fun citizenHasViewer(worldId: UUID, point: CitizenPoint, viewers: List<CitizenViewer>, range: Int): Boolean =
     viewers.any { it.worldId == worldId && it.point.distanceSquared(point) <= range.toDouble() * range }

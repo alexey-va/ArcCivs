@@ -31,6 +31,7 @@ internal class CivsCitizenMotion(
     private val workRuntime get() = workOwner()
     private val logistics get() = logisticsOwner()
     private val audience get() = audienceOwner()
+    private val chunks = CitizenRouteChunkReadiness()
 
     /** One shared timer advances bounded searches and resident movement; no server entity is ticked. */
     fun activateNavigating(): List<CitizenViewer>? {
@@ -45,17 +46,17 @@ internal class CivsCitizenMotion(
         navigation.pulse()
         threats.tick()
         val viewers = audience.viewers()
-        val chunks = CitizenRouteChunkReadiness()
         runtime.navigationChunks = chunks
         try {
-            advanceActors(viewers, now, chunks)
+            advanceActors(viewers, now)
         } finally {
             runtime.navigationChunks = null
+            chunks.finishFrame()
         }
         return viewers
     }
 
-    private fun advanceActors(viewers: List<CitizenViewer>, now: Long, chunks: CitizenRouteChunkReadiness) {
+    private fun advanceActors(viewers: List<CitizenViewer>, now: Long) {
         var separationBudget = 4 // Shared by overlap exits, separation and fresh dynamic-body detours.
         val pedestrians = if (runtime.entityCollisions || viewers.isEmpty() || runtime.actors.size < 2) null else
             CitizenPedestrians(runtime.navigationTick).also { frame ->

@@ -294,27 +294,40 @@ internal data class CitizenChunks(val minX: Int, val maxX: Int, val minZ: Int, v
 /** Shared coarse route admission for one navigation frame. Movement and arrival still check the live world. */
 internal class CitizenRouteChunkReadiness {
     private val worlds = IdentityHashMap<World, WorldReadiness>()
+    // Keep only the backing storage for the common single world. A frame never lends
+    // its readiness answers or a Bukkit world to the next tick.
+    private val first = Probes()
 
     fun ready(world: World, area: CitizenChunks): Boolean =
-        worlds.getOrPut(world) { WorldReadiness(world) }.ready(area)
+        worlds.getOrPut(world) { WorldReadiness(world, if (worlds.isEmpty()) first else Probes()) }.ready(area)
 
     fun invalidate(world: World) {
-        worlds.remove(world)
+        worlds.remove(world)?.probes?.clear()
     }
 
-    private class WorldReadiness(world: World) {
-        private val loaded = Long2BooleanOpenHashMap()
-        private val ticking = Long2BooleanOpenHashMap()
-        private val areas = hashMapOf<CitizenChunks, Boolean>()
+    fun finishFrame() {
+        worlds.clear()
+        first.clear()
+    }
+
+    private class Probes {
+        val loaded = Long2BooleanOpenHashMap()
+        val ticking = Long2BooleanOpenHashMap()
+        val areas = hashMapOf<CitizenChunks, Boolean>()
+
+        fun clear() { loaded.clear(); ticking.clear(); areas.clear() }
+    }
+
+    private class WorldReadiness(world: World, val probes: Probes) {
         private val isLoaded = LongPredicate { world.isChunkLoaded(it.toInt(), (it shr 32).toInt()) }
         private val isTicking = LongPredicate {
             world.getChunkAt(it.toInt(), (it shr 32).toInt(), false).loadLevel == Chunk.LoadLevel.ENTITY_TICKING
         }
 
-        fun ready(area: CitizenChunks): Boolean = areas.getOrPut(area) {
+        fun ready(area: CitizenChunks): Boolean = probes.areas.getOrPut(area) {
             area.ready { x, z, requireTicking ->
                 val key = Chunk.getChunkKey(x, z)
-                loaded.computeIfAbsent(key, isLoaded) && (!requireTicking || ticking.computeIfAbsent(key, isTicking))
+                probes.loaded.computeIfAbsent(key, isLoaded) && (!requireTicking || probes.ticking.computeIfAbsent(key, isTicking))
             }
         }
     }

@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.sign
@@ -486,20 +487,25 @@ internal class CivsTownHallApproach private constructor(
             }.mapTo(hashSetOf()) { run -> depth(run.first()) }
         }
         val protected = civsProtectedBuildings(city).toList()
-        val bounds = protected.associateWith { CivsAutonomousGeometry.futureBounds(city, it) }
+        val bounds = protected.map { CivsAutonomousGeometry.futureBounds(city, it) }
+        val approaches = protected.map {
+            if (it.id == hall.id || it.type.isInfrastructure) emptyList() else CivsAutonomousGeometry.approach(it)
+        }
+        val adopted by lazy(LazyThreadSafetyMode.NONE) { CivsSettlementPlans.current(city)?.routes }
         for (floor in surfaces.keys + retainedTerminalFloors) {
             if (!city.contains(floor.x, floor.z) || access.reservedFortificationPorts.any { CivsAutonomousGeometry.horizontalContains(it, floor) } ||
                 access.infrastructure.any { piece -> piece.transit.any { it.x == floor.x && it.z == floor.z } }) return "parcel $floor"
-            for (other in protected) {
+            for (index in protected.indices) {
+                val other = protected[index]
                 if (CivsWorksiteLayouts.isField(other, floor.x, floor.z) ||
                     other.control?.let { it.x == floor.x && it.z == floor.z } == true) return "field/control $floor ${other.id}"
                 if (other.id == hall.id && yard(floor)) continue
-                if (CivsAutonomousGeometry.horizontalContains(bounds.getValue(other), floor)) return "bounds $floor ${other.id}"
+                if (CivsAutonomousGeometry.horizontalContains(bounds[index], floor)) return "bounds $floor ${other.id}"
                 if (other.id == hall.id) continue
                 if (other.transit.orEmpty().any { it.x == floor.x && it.z == floor.z }) return "transit $floor ${other.id}"
-                if (!other.type.isInfrastructure && CivsAutonomousGeometry.approach(other).any { it.x == floor.x && it.z == floor.z })
+                if (approaches[index].any { it.x == floor.x && it.z == floor.z })
                     return "entrance $floor ${other.id}"
-                val route = access.routes[other.id] ?: CivsSettlementPlans.current(city)?.routes?.get(other.id.toString()) ?: continue
+                val route = access.routes[other.id] ?: adopted?.get(other.id.toString()) ?: continue
                 val crossing = witness.crossings.orEmpty().firstOrNull { it.owner == other.id }
                 val crossingRows = crossRows[other.id].orEmpty()
                 val tail = owners[other.id]?.prefix?.size ?: 0
@@ -527,8 +533,11 @@ internal class CivsTownHallApproach private constructor(
     }
 
     /** Keep connected branches at the level street. A side exit at the crest stays accessible from its own landing. */
-    private fun publishable(route: List<CivPosition>) = route.size<=CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH &&
-        route.distinctBy { civsTerrainKey(it.x,it.z) }.size==route.size
+    private fun publishable(route: List<CivPosition>): Boolean {
+        if (route.size > CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH) return false
+        val columns = LongOpenHashSet(route.size)
+        return route.all { columns.add(civsTerrainKey(it.x, it.z)) }
+    }
 
     fun travel(route: List<CivPosition>): List<CivPosition> {
         if (route.firstOrNull() != hall.entrance || route.size < 2) return route

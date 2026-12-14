@@ -6,21 +6,40 @@ import org.bukkit.util.BoundingBox
 import kotlin.math.abs
 import kotlin.math.floor
 
-internal fun citizenStandable(world: World, point: CivPosition): Boolean {
+internal fun citizenStandable(world: World, point: CivPosition): Boolean =
+    citizenStandingY(world, point).isFinite()
+
+/** Reuse the native top already checked for a low covering. Keep the hot boolean probe unboxed. */
+private fun citizenStandingY(world: World, point: CivPosition): Double {
     if (!citizenChunkReady(world, point.x shr 4, point.z shr 4) ||
         point.y <= world.minHeight || point.y + 1 >= world.maxHeight ||
-        !citizenPacketCampfireClear(world, point.point())) return false
+        !citizenPacketCampfireClear(world, point.point())) return Double.NaN
     val feet = world.getBlockAt(point.x, point.y, point.z)
     val head = world.getBlockAt(point.x, point.y + 1, point.z)
     val floor = world.getBlockAt(point.x, point.y - 1, point.z)
     val support = floor.boundingBox
+    val base = point.y.toDouble()
     if (feet.type == org.bukkit.Material.LADDER || head.type == org.bukkit.Material.LADDER)
-        return citizenPacketBodyClear(world, point.point(), false) && citizenPacketSupported(world, point.point())
-    val clearFeet = feet.isPassable || feet.type.name.endsWith("_CARPET") && feet.boundingBox.maxY <= point.y + 0.125
-    return clearFeet && !feet.isLiquid && head.isPassable && !head.isLiquid &&
-        !floor.isLiquid && support.maxY >= point.y - 0.125 &&
-        support.minX <= point.x + 0.2 && support.maxX >= point.x + 0.8 &&
-        support.minZ <= point.z + 0.2 && support.maxZ >= point.z + 0.8
+        return if (citizenPacketBodyClear(world, point.point(), false) && citizenPacketSupported(world, point.point()))
+            base else Double.NaN
+    val top = when {
+        feet.isPassable -> base
+        feet.type.name.endsWith("_CARPET") -> feet.boundingBox.maxY
+        else -> return Double.NaN
+    }
+    if (top < base || top > base + .125 || feet.isLiquid || !head.isPassable || head.isLiquid ||
+        floor.isLiquid || support.maxY < base - .125 ||
+        support.minX > point.x + .2 || support.maxX < point.x + .8 ||
+        support.minZ > point.z + .2 || support.maxZ < point.z + .8) return Double.NaN
+    return top
+}
+
+internal fun citizenSpawnFeet(world: World, point: CivPosition): CitizenPoint? {
+    val y = citizenStandingY(world, point)
+    if (!y.isFinite()) return null
+    val feet = CitizenPoint(point.x + .5, y, point.z + .5)
+    if (y > point.y && (!citizenPacketSupported(world, feet) || !citizenPacketBodyClear(world, feet, false))) return null
+    return feet
 }
 
 /** Storage retains its admitted cell while the native collision top owns the actual feet. */
