@@ -2,6 +2,7 @@ package ru.arc.civs
 
 import org.bukkit.Chunk
 import org.bukkit.HeightMap
+import org.bukkit.Material
 import org.bukkit.World
 import org.bukkit.util.BoundingBox
 import java.util.UUID
@@ -214,14 +215,17 @@ internal class CivsCitizenAdmissions(
                         z = door.z + front.z * depth - front.x * lane)
                     if (!citizenRouteCellAllowed(city, emptySet(), column.x, column.z)) return null
                     val feet = surface(column) ?: return null
-                    return feet.takeIf { abs(it.y.toLong() - door.y) <= CivsAutonomousTerraform.MAXIMUM_CHANGE &&
-                        world.getBlockAt(it.x, it.y - 1, it.z).type in CivsTerrainPolicy.TERRAFORM_GROUND }
+                    if (abs(feet.y.toLong() - door.y) > CivsAutonomousTerraform.MAXIMUM_CHANGE) return null
+                    // A finished path is walkable even though it is not editable terrain.
+                    val floor = world.getBlockAt(feet.x, feet.y - 1, feet.z).type
+                    return feet.takeIf { floor == Material.DIRT_PATH || floor in CivsTerrainPolicy.TERRAFORM_GROUND }
                 }
                 for (lane in intArrayOf(0, -1, 1)) {
                     val start = ground(lane, 1) ?: continue
-                    val exit = ground(lane, 2) ?: continue
-                    if (!citizenIdleTerrain(world, exit)) continue
-                    campExits?.add(exit)
+                    val exit = ground(lane, 2)
+                    if (exit != null && citizenIdleTerrain(world, exit)) campExits?.add(exit)
+                    // A turn can run along the first row. campExit still requires a traversable
+                    // step to a distinct public cell, even when the row ahead is obstructed.
                     yield(start)
                 }
                 // Sleepers can cover the entire first row. Reuse the surveyed second row before

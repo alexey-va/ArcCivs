@@ -99,6 +99,61 @@ class CivsFoundingCampAdmissionTest : FunSpec({
         }
     }
 
+    test("the last two pioneers can leave sideways on the raised Auto3 path with its centre occupied") {
+        foundingCamp(79, 72) { world, city, _ ->
+            val door = city.buildings.single().entrance
+            // Auto3 at (12962,79,9342). The paid road turns next to the barrel, six blocks above the forest.
+            for (dx in -1..1) for (dz in 0..1) {
+                world.getBlockAt(door.x + dx, 78, door.z + dz).type = when {
+                    dx == 0 && dz == 0 -> Material.DIRT
+                    dx == 1 && dz == 1 -> Material.COARSE_DIRT
+                    else -> Material.DIRT_PATH
+                }
+            }
+            for (dz in 0..1) world.getBlockAt(door.x + 2, 78, door.z + dz).type = Material.OAK_STAIRS
+            val residents = city.copy(workers = List(5) { city.workers.single().copy(id = UUID.randomUUID()) })
+            val occupied = mutableSetOf(door.copy(x = door.x + 1))
+            val admission = CivsCitizenAdmissions({ _, _, _, _ -> true }, { _, body ->
+                occupied.any { p -> body.contains(p.x + .5, p.y.toDouble(), p.z + .5) }
+            })
+            for (ordinal in 3..4) {
+                world.heightReads = 0
+                val search = admission.pioneer(residents, world, ordinal)
+                val point = requireNotNull(search.point) { search.rejections.toString() }
+                occupied.add(point) shouldBe true
+                point.y shouldBe 79
+                val lane = door.copy(z = door.z + 1)
+                val exit = if (point == lane) door else lane
+                (kotlin.math.abs(point.x - exit.x) + kotlin.math.abs(point.z - exit.z)) shouldBe 1
+                (exit in occupied) shouldBe false
+                citizenRouteCellAllowed(residents, emptySet(), point.x, point.z) shouldBe true
+                citizenStandable(world, exit) shouldBe true
+                citizenPacketStepClear(world, point.point(), exit.point(), false) shouldBe true
+                (world.heightReads <= 13) shouldBe true
+                (search.inspected <= CITIZEN_SPAWN_CANDIDATE_LIMIT) shouldBe true
+            }
+        }
+    }
+
+    test("a path beside a blocked front row needs a real lateral step") {
+        foundingCamp(79, 72) { world, city, admission ->
+            val door = city.buildings.single().entrance
+            for (dx in -1..2) for (dz in 0..2) {
+                world.getBlockAt(door.x + dx, 78, door.z + dz).type = Material.DARK_OAK_LOG
+            }
+            val turn = door.copy(z = door.z + 1)
+            world.getBlockAt(turn.x, 78, turn.z).type = Material.DIRT_PATH
+            admission.pioneer(city, world).point shouldBe null
+            val beside = turn.copy(x = turn.x - 1)
+            world.getBlockAt(beside.x, 78, beside.z).type = Material.DIRT_PATH
+            world.heightReads = 0
+            val result = admission.pioneer(city, world)
+            result.point shouldBe beside
+            citizenPacketStepClear(world, beside.point(), turn.point(), false) shouldBe true
+            (world.heightReads <= 13) shouldBe true
+        }
+    }
+
     test("two occupied rows do not crowd out a covered lower exit in the depot scan") {
         foundingCamp(67, 66) { world, city, _ ->
             val door = city.buildings.single().entrance
