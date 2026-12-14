@@ -270,6 +270,21 @@ internal fun citizenResidentEscapeStep(npc: PacketPlayerNpc, allowed: (Location)
             }
         }
     val hit = obstruction ?: return null
+    // Paving over a dirt path can leave the feet 1/16 inside the new surface.
+    // A horizontal nudge cannot clear a solid floor. Only lift onto a measured
+    // top directly under the feet, never onto the side of an adjacent wall.
+    val top = floor(from.y) + 1.0
+    if (abs(top - from.y - 1.0 / 16.0) <= .005 && obstacles.any {
+            abs(it.maxY - top) <= CONTACT_EPSILON && from.x in it.minX..it.maxX && from.z in it.minZ..it.maxZ
+        }) {
+        val raised = body.clone().shift(0.0, top - from.y, 0.0)
+        val to = from.clone().apply { y = top }
+        val feet = to.point()
+        if (obstacles.none(raised::overlaps) && liquids.none(body::overlaps) &&
+            citizenPacketSupported(world, feet, allowClimbable = false) && citizenSleepClear(world, raised) &&
+            citizenPacketCampfireClear(world, feet, null, half, npc.height) && allowed(to))
+            return CitizenTerrainEscape(hit.first, hit.second, to)
+    }
     fun depth(body: BoundingBox, obstacle: BoundingBox): Double = if (!body.overlaps(obstacle)) 0.0 else
         minOf(body.maxX - obstacle.minX, obstacle.maxX - body.minX, body.maxZ - obstacle.minZ, obstacle.maxZ - body.minZ)
     val before = obstacles.map { depth(body, it) }

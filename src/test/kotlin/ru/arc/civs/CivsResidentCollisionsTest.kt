@@ -364,6 +364,52 @@ class CivsResidentCollisionsTest : FunSpec({
         }
     }
 
+    test("a full surface replacing a path restores the missing sixteenth in place without a detour") {
+        collisionScenario { f ->
+            f.npcAt = Location(f.world, .5, 63.9375, .5, 35F, 12F)
+            val expected = f.npcAt.clone().apply { y = 64.0 }
+            val result = requireNotNull(citizenResidentEscapeStep(f.npc) { it == expected })
+            result.obstruction shouldBe CivPosition(0, 63, 0)
+            result.step shouldBe expected
+            f.npcAt.y shouldBe 63.9375
+            f.npcAt = expected
+            citizenResidentEscapeStep(f.npc) { true } shouldBe null
+        }
+    }
+
+    test("a raised path cannot push through a low ceiling or bypass a rejected step") {
+        collisionScenario { f ->
+            f.npcAt = Location(f.world, .5, 63.9375, .5)
+            requireNotNull(citizenResidentEscapeStep(f.npc) { false }).step shouldBe null
+            // The body fits before the lift. The last sixteenth reaches the next voxel.
+            f.npcHeight = 2.03
+            f.walls += Triple(0, 66, 0)
+            requireNotNull(citizenResidentEscapeStep(f.npc) { it.y > f.npcAt.y }).step shouldBe null
+            f.walls.clear()
+            f.npcAt.y = 63.5
+            requireNotNull(citizenResidentEscapeStep(f.npc) { true }).step shouldBe null
+            f.loaded = false
+            f.npcAt.y = 63.9375
+            f.blockReads = 0
+            citizenResidentEscapeStep(f.npc) { true } shouldBe null
+            f.blockReads shouldBe 0
+        }
+    }
+
+    test("a child can stand on a repaved path but cannot climb the lip of an adjacent block over air") {
+        collisionScenario { f ->
+            f.npcAt = Location(f.world, .1, 63.94, .5)
+            f.npcScale = .5
+            f.npcHeight = .9
+            f.walls += Triple(0, 65, 0)
+            val step = requireNotNull(citizenResidentEscapeStep(f.npc) { true }?.step)
+            step shouldBe Location(f.world, .1, 64.0, .5)
+            f.supported = false
+            f.walls += Triple(-1, 63, 0)
+            requireNotNull(citizenResidentEscapeStep(f.npc) { it.y > f.npcAt.y }).step shouldBe null
+        }
+    }
+
     test("native overlap cannot deepen enter a new solid or bypass denied unsupported and unloaded exits") {
         collisionScenario { f ->
             f.npcAt = Location(f.world, .4, 64.0, .5)

@@ -25,6 +25,29 @@ import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.util.UUID
 
 class CivsStorageInspectionAccessTest : FunSpec({
+    test("control failures retain the original location and reason after a successful lookup") {
+        inspectionStorage { h ->
+            val hall = h.city.buildings.single()
+            val control = requireNotNull(hall.control)
+            val world = h.player.world
+            h.storage.openControl(h.player, h.city, hall)
+            verify(exactly = 1) { h.player.openInventory(h.nativeInventory) }
+            val location = mapOf("x" to "0", "y" to "64", "z" to "0",
+                "world" to world.uid.toString(), "world_name" to world.name)
+            val high = hall.copy(control = control.copy(y = world.maxHeight))
+            val outside = shouldThrow<CivsRejection> {
+                h.storage.openControl(h.player, h.city.copy(buildings = listOf(high)), high)
+            }
+            outside.reason shouldBe "storage-container-invalid"
+            outside.values shouldBe location + mapOf("y" to world.maxHeight.toString(), "reason" to "outside-world")
+            world.getBlockAt(control.x, control.y, control.z).type = Material.STONE
+            val changed = shouldThrow<CivsRejection> { h.storage.openControl(h.player, h.city, hall) }
+            changed.reason shouldBe "storage-container-invalid"
+            changed.values shouldBe location + ("block" to "STONE")
+            verify(exactly = 1) { h.player.openInventory(any<Inventory>()) }
+        }
+    }
+
     test("ordinary native transfers keep the real storage view open while its items remain locked") {
         inspectionStorage { h ->
             val id = UUID.randomUUID()

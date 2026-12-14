@@ -149,23 +149,32 @@ internal class CivsStorageContainers(
     fun resolve(city: Settlement, position: CivPosition, expectedType: String?): Source {
         val control = city.buildings.any { it.control == position }
         reject(!storagePositionAllowed(city, position, if (control) "BARREL" else expectedType ?: "CHEST"), "not-authorized")
-        val values = mapOf("x" to position.x.toString(), "y" to position.y.toString(), "z" to position.z.toString(), "world" to city.worldId.toString())
-        val world = plugin.server.getWorld(city.worldId) ?: throw CivsRejection("storage-unavailable", values)
-        val located = values + ("world_name" to world.name)
+        // Most supply reads succeed. Format the diagnostic address only on a rejection.
+        fun failure(reason: String, world: World? = null, detail: Pair<String, String>? = null) =
+            CivsRejection(reason, buildMap {
+                put("x", position.x.toString())
+                put("y", position.y.toString())
+                put("z", position.z.toString())
+                put("world", city.worldId.toString())
+                if (world != null) put("world_name", world.name)
+                if (detail != null) put(detail.first, detail.second)
+            })
+        val world = plugin.server.getWorld(city.worldId) ?: throw failure("storage-unavailable")
         if (position.y !in world.minHeight until world.maxHeight)
-            throw CivsRejection("storage-container-invalid", located + ("reason" to "outside-world"))
-        if (!world.isChunkLoaded(position.x shr 4, position.z shr 4)) throw CivsRejection("storage-unavailable", located)
+            throw failure("storage-container-invalid", world, "reason" to "outside-world")
+        if (!world.isChunkLoaded(position.x shr 4, position.z shr 4)) throw failure("storage-unavailable", world)
         val block = world.getBlockAt(position.x, position.y, position.z)
         val state = block.getState(false)
+        val material = block.type
         val inventory = when (state) {
             is Chest -> state.blockInventory // Exactly one 27-slot half, even beside a foreign chest.
             is Barrel -> state.inventory
-            else -> throw CivsRejection("storage-container-invalid", located + ("block" to block.type.name))
+            else -> throw failure("storage-container-invalid", world, "block" to material.name)
         }
-        if (block.type.name !in CIVS_STORAGE_TYPES || expectedType != null && block.type.name != expectedType || control && block.type != Material.BARREL)
-            throw CivsRejection("storage-container-invalid", located + ("block" to block.type.name))
+        if (material.name !in CIVS_STORAGE_TYPES || expectedType != null && material.name != expectedType || control && material != Material.BARREL)
+            throw failure("storage-container-invalid", world, "block" to material.name)
         require(inventory.size == STORAGE_SLOTS)
-        return Source(position, block.type.name, inventory, civsNativeContainerAcceptsInsert(city, position))
+        return Source(position, material.name, inventory, civsNativeContainerAcceptsInsert(city, position))
     }
 
     private fun captureSupplyContainer(city: Settlement, position: CivPosition, expectedType: String?): CivSupplyCapturedContainer? {
