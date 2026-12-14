@@ -156,10 +156,12 @@ class CivsWorld(
     internal fun captureManualFoundation(cityId: UUID, owner: UUID, worldId: UUID, building: CivBuilding,
         cells: List<ArcSchematicBlock>, executor: Executor,
         previous: CivBuilding? = null, autonomous: Boolean = false,
-        adminPlacement: Boolean = false): CompletableFuture<CivTerraformPlan?> {
+        adminPlacement: Boolean = false, hallShoulders: List<CivTerraformColumn> = emptyList()): CompletableFuture<CivTerraformPlan?> {
         val capture = admit {
             requireCivs(cells.size.toLong() == civsBoxVolume(building.bounds), "invalid-plan")
-            ManualFoundationCapture(this, cityId, owner, worldId, building, cells.size, executor, previous, autonomous)
+            requireCivs(hallShoulders.isEmpty() || autonomous && !adminPlacement && previous?.phase == BuildingPhase.SITE &&
+                building.type == BuildingType.TOWN_HALL && building.level == 1, "invalid-plan")
+            ManualFoundationCapture(this, cityId, owner, worldId, building, cells.size, executor, previous, autonomous, hallShoulders)
         }
         if (!adminPlacement) return capture
         val result = capture.exceptionally { failure ->
@@ -773,7 +775,8 @@ class CivsWorld(
                 if (current != cell.after) {
                     if (!platformEdgeNeighborhood(block, after.material, inspectCutTop = true))
                         rejectAt("platform-edge-obstructed", block)
-                    if (block.type.isAir && !platformEdgeSupport(block)) rejectAt("platform-edge-support", block)
+                    if ((block.type.isAir || !after.material.isAir && CivsAutonomousTerraform.hallCover(current)) &&
+                        !platformEdgeSupport(block)) rejectAt("platform-edge-support", block)
                 }
                 current == cell.after
             } else sameConstructionState(block.blockData, after)

@@ -543,9 +543,12 @@ internal object CivsSettlementPlans {
             var routeBudget = false
             val inspectRoute: (CivRouteSearchStats) -> Unit = { if (it.outcome == "route-budget") routeBudget = true }
             var forecast: CivSettlementPlan? = null
+            var steepUnbuiltRing = false
             val inspect: ((CivSettlementPlan, CivSettlementInfrastructure) -> Unit)? = when {
                 freshExteriorTarget != null -> { plan, layout ->
                     if ("gate-connection-failed" in layout.rejected) forecast = plan
+                    steepUnbuiltRing = freshExteriorTarget == BuildingType.QUARRY && width == prior?.halfWidth &&
+                        !layout.perimeterClosed && layout.rejected.size == 1 && (layout.rejected["infrastructure-slope"] ?: 0) > 0
                 }
                 civicTarget != null && ordinaryWithoutNewPerimeter == null -> { plan, _ -> forecast = plan }
                 else -> null
@@ -567,10 +570,18 @@ internal object CivsSettlementPlans {
                 if (compactFounding && deferredRoadPerimeter == null && initialRoadPerimeterMayWait(city, failure))
                     deferredRoadPerimeter = failure
                 last = failure
-                if (continuingExterior != null && width == prior?.halfWidth) currentWidthRefusal = failure
+                if ((continuingExterior != null || freshExteriorTarget == BuildingType.QUARRY) && width == prior?.halfWidth)
+                    currentWidthRefusal = failure
                 val original = forecast
                 if (prior != null && freshExteriorTarget != null && original != null)
                     deferExteriorGate(city, prior, original, retained, freshExteriorTarget, failure)?.let { return it }
+                // Do not wait for a speculative wider ring before the quarry that supplies the founding hall.
+                if (prior != null && steepUnbuiltRing && !routeBudget && failure.reason == "autonomy-layout-obstructed" &&
+                    failure.values["stage"] == "infrastructure") {
+                    val frontage = foundingExit(city, surface, retained)
+                    if (frontage != null)
+                        continueDeferredExterior(city, prior, templates, surface, retained, profile, failure, frontage)?.let { return it }
+                }
                 if (continuingExterior != null && retainedJunction == null && retainedGateJunction(failure, retained))
                     retainedJunction = failure
                 if (civicFallbackAvailable && !routeBudget && civicObstruction(failure)) {
@@ -712,14 +723,55 @@ internal object CivsSettlementPlans {
         return retained.routes.values.any { route -> route.any { point -> "${point.x},${point.z}" == crossing } }
     }
 
-    /** An unbuilt deferred perimeter can wait for another exterior parcel inside the same adopted plan. */
+    /** Old dry cuts recorded the portal axis as north/east regardless of which side was outside.
+     * Read the direction from the paid walk only for candidate frontage. The saved ring stays pinned. */
+    private fun foundingExit(city: Settlement, surface: CivTerrainSurface, retained: CivAutonomousAccess): CivSettlementFrame? {
+        val hall = city.buildings.singleOrNull { civsAutonomousHallSite(city, it) } ?: return null
+        val forester = city.buildings.singleOrNull { it.type == BuildingType.FORESTER && it.phase == BuildingPhase.ACTIVE } ?: return null
+        val walk = retained.routes[forester.id]
+        if (walk == null || walk.firstOrNull() != hall.entrance || walk.last() != forester.entrance) {
+            CivsDiagnostics.event("autonomous_quarry_exit_unavailable", "city" to city.id,
+                "owner" to forester.id, "reason" to "paid-route-unverified")
+            return null
+        }
+        val frame = CivsSettlementLayout.frame(city)
+        val gate = frame.gates.singleOrNull() ?: return null
+        if (gate.passage.max.x - gate.passage.min.x != 4 || gate.passage.max.z - gate.passage.min.z != 4) return null
+        val at = walk.indexOfFirst { it.x == gate.center.x && it.z == gate.center.z }
+        if (at < 3 || at + 3 > walk.lastIndex) return null
+        // Six steps in a straight line through the five-column gate and both approaches.
+        val from = walk[at - 3]
+        val to = walk[at + 3]
+        val side = when {
+            to.z == from.z - 6 -> 0
+            to.x == from.x + 6 -> 1
+            to.z == from.z + 6 -> 2
+            to.x == from.x - 6 -> 3
+            else -> return null
+        }
+        val local = Math.floorMod(side - frame.rotation / 90, 4)
+        if (local % 2 != gate.side % 2) return null
+        for (i in at - 3..at + 3) {
+            val p = walk[i]
+            val native = surface.at(p.x, p.z)
+            if (native?.loaded != true || native.waterTopY != null || native.groundY != p.y - 1 || native.topY != native.groundY) {
+                CivsDiagnostics.event("autonomous_quarry_exit_unavailable", "city" to city.id, "owner" to forester.id,
+                    "reason" to "paid-floor-unverified", "feet" to p, "observed" to native)
+                return null
+            }
+        }
+        return frame.copy(gates = listOf(gate.copy(side = local)))
+    }
+
+    /** An unbuilt perimeter can wait for another exterior parcel inside the same adopted plan. */
     private fun continueDeferredExterior(city: Settlement, prior: CivSettlementPlan,
         templates: Map<BuildingType, Pair<CivBuilding, CivBuilding>>, surface: CivTerrainSurface,
-        retained: CivAutonomousAccess, profile: List<BuildingType>, failure: CivsRejection): CivSettlementPlan? {
+        retained: CivAutonomousAccess, profile: List<BuildingType>, failure: CivsRejection,
+        frontage: CivSettlementFrame? = null): CivSettlementPlan? {
         if (!fullyLoadedSurvey(city, surface)) return null
         // The founding hall itself waits for stone from this first quarry.
         val foundingQuarry = profile.last() == BuildingType.QUARRY &&
-            prior.deferredPerimeter?.plotId?.let(city::building)?.type == BuildingType.FORESTER
+            (frontage != null || prior.deferredPerimeter?.plotId?.let(city::building)?.type == BuildingType.FORESTER)
         val retainedPlots = prior.plots.map { old ->
             if (old.isGarden() && city.building(old.building.id) == null) return@map old
             val existing = city.building(old.building.id) ?: return null
@@ -730,21 +782,27 @@ internal object CivsSettlementPlans {
         val reason = CivsRejection(failure.reason, mapOf("stage" to "infrastructure"))
         val prepared = try {
             prepareOnce(city, templates, surface, retained, null, 0, profile, prior.halfWidth,
-                {}, null, deferPerimeter = reason)
+                {}, null, candidateFrame = frontage, deferPerimeter = reason)
         } catch (rejected: CivsRejection) {
             if (civicObstruction(rejected)) return null
             throw rejected
         }
         val marker = requireNotNull(prepared.deferredPerimeter)
         val plot = prepared.plots.single { it.building.id == marker.plotId }
+        // A paid grade correction can postdate the adopted layout. Require both ends of its receipt.
+        val retainedRoutes = prior.routes.mapValues { (id, original) ->
+            city.roadRouteOverrides?.get(id)?.takeIf {
+                it.originalRoute == original && it.route == retained.routes[UUID.fromString(id)]
+            }?.route ?: original
+        }
         if (prepared.halfWidth != prior.halfWidth || prepared.walls != prior.walls || prepared.gates != prior.gates ||
-            prepared.plots.filterNot { it == plot } != retainedPlots || prepared.routes - marker.plotId.toString() != prior.routes ||
+            prepared.plots.filterNot { it == plot } != retainedPlots || prepared.routes - marker.plotId.toString() != retainedRoutes ||
             (prior.walls + prior.gates).any { CivsAutonomousGeometry.overlaps(it, plot.envelope) }) return null
         val pending = prepared.copy(gateSides = prior.gateSides)
         val adopted = city.copy(autonomy = requireNotNull(city.autonomy).copy(plan = pending))
         if (next(adopted, profile.last()) != plot) return null
         CivsDiagnostics.event("autonomous_exterior_perimeter_candidate", "city" to city.id, "plot" to marker.plotId,
-            "stage" to "gate-junction", "reason" to failure.reason, "half_width" to pending.halfWidth)
+            "stage" to failure.values["stage"], "reason" to failure.reason, "half_width" to pending.halfWidth)
         return pending
     }
 
@@ -844,7 +902,7 @@ internal object CivsSettlementPlans {
             adopted == null && retained.infrastructure.isEmpty() -> emptyList()
             // A paid street can predate an unpaid gate. Never copy a route through its future posts.
             deferPerimeter != null && profile.lastOrNull() == BuildingType.QUARRY &&
-                adopted?.deferredPerimeter?.stage == "infrastructure" ->
+                deferPerimeter.values["stage"] == "infrastructure" ->
                 frame.wallObstacles + CivsSettlementLayout.gateConnectionObstacles(frame)
             else -> frame.wallObstacles
         }

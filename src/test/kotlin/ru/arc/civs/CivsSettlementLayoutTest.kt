@@ -130,7 +130,7 @@ class CivsSettlementLayoutTest : FunSpec({
         exportRoadSection("paved-slope-$facing", surface, route, paving = roads.flatMap { it.blocks })
     }
 
-    test("new road construction separates a rising right angle with a full wood intermediate block") {
+    test("new road construction keeps a walkable path landing between perpendicular flights") {
         val city = layoutFixtureCity()
         val route = listOf(CivPosition(12, 65, 12), CivPosition(12, 66, 13), CivPosition(12, 66, 14),
             CivPosition(13, 67, 14), CivPosition(14, 67, 14))
@@ -139,7 +139,7 @@ class CivsSettlementLayoutTest : FunSpec({
             profile.mapValues { (_, p) -> CivTerrainSurfaceColumn(p.y, true) }) }
         val roads = CivsSettlementLayout.infrastructure(city, CivsSettlementLayout.frame(city), surface, listOf(route))
             .pieces.filter { it.type == BuildingType.ROAD }.flatMap { it.blocks }.associate { it.position to it.after }
-        roads[CivPosition(12, 65, 14)] shouldBe "minecraft:${CivsSettlementLayout.wood(city.style)}_planks"
+        roads[CivPosition(12, 65, 14)] shouldBe "minecraft:dirt_path"
         roads[CivPosition(12, 65, 13)] shouldBe
             "minecraft:${CivsSettlementLayout.wood(city.style)}_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]"
         roads[CivPosition(13, 66, 14)] shouldBe

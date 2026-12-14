@@ -298,7 +298,7 @@ internal class CivsInventoryJournal(
             BUFFER_PICKUP -> store::verifyConstructionReceipt
             CONTAINER_RELOCATION -> if (tx.containerRelocation?.buffer != null) store::verifyConstructionReceipt else null
             UPKEEP -> if (tx.upkeep?.work?.upkeep?.let {
-                    it.hall != null || it.preparedCentre || it.forkPartner != null || CivsGateSharedApproaches.repair(tx.after, it) != null ||
+                    it.hall != null || it.preparedCap || it.forkPartner != null || CivsGateSharedApproaches.repair(tx.after, it) != null ||
                         CivsRoadGrounds.needsProof(tx.after, it)
                 } == true) verifyHallCaptures else null
             WAREHOUSE_REFIT -> verifyWarehouseCaptures

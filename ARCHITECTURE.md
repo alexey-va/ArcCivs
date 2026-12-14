@@ -241,12 +241,20 @@ without drops or refunds. The construction output palette remains separate.
 
 For new Auto plots the admitted shortlist also accounts for the height of
 artificial faces at the edge of each pad. The surrounding survey can supply up
-to four bands of earth at one block per band, within the original capture budget
-and a ceiling of 512 extra columns. An accepted optional slope is recorded in
+to four changes of elevation over five blocks, within the original capture budget
+and a ceiling of 512 extra columns. The width of one shelf varies gradually
+along each face. Coordinates determine its position across restarts. Corners
+share the same height calculation on both axes. Farm checks use the surveyed
+parcel including the field, with the cultivated area and irrigation protected.
+An accepted optional slope is recorded in
 `platformEdgeCells`. Only its own exact before or already completed state is
 valid. Recheck adjacent fluids, attachments, gravity and protection on the tick
 of each write. Older plans lacking that field retain their original contract.
 The first SITE recapture follows the same rules as initial placement.
+On an autonomous founding hall the shoulder can only extend from a two-layer
+cut or fill on the footprint. Both final capture and plan loading check the
+unbroken chain to that rim, including changes to the captured before images.
+An unavailable optional shoulder leaves the mandatory foundation intact.
 
 On long straight walks the final height follows sustained relief across the
 street, preserving the chosen horizontal route, doors, landings and shared
@@ -260,11 +268,20 @@ the first payment and on recovery. A missing source excludes the dependent
 section. A support, fire or permission check cannot be reused across native
 calls. A survey proving inadequate funds for the exact selected column releases
 its builder to development. An incomplete survey cannot prove a shortage.
+The same bounded upkeep pass examines unfinished coarse dirt on both shoulders.
+Landings remain level where a complete stair row cannot be proved. The hall
+approach removes immediate reversals in walking routes before checking the
+shared junction. No background pass redraws a finished street.
 
 For existing artificial edges, the console can preview a single bounded repair
-with `civs repair-platform-edge preview <city> <building> <face> <first> <last> [join]`.
+with `civs repair-platform-edge preview <city> <building> <face> <first> <last> [join|contour]`.
 Select a compass face and 4–24 contiguous coordinates along it. A steeper
 terminal join of 2 or 3 is available only for a deep cut. The default join is 1.
+For a completed hall, `contour` follows the same bands as a new foundation.
+An interval ending at a corner includes up to five extra rays on that end.
+All rays together must fit the 24-ray limit. An existing bank on the other
+face must support the new join. A one-layer fill record can justify only one
+block in its own first row. Separate cuts from fills before previewing.
 Use `apron` instead of the face and coordinates to preview retirement of the six
 surplus cells of a raised side entrance. Apply repeats the preview with
 `apply` and the returned proof as the final argument. It requires the retained
@@ -272,6 +289,14 @@ capture, current permissions, unchanged native witnesses and empty work space.
 The inventory journal persists the base settlement and repair intent before
 the first edit and verifies at most 128 writes in the affected region records
 before retiring the receipt. No background scan is scheduled by this operation.
+
+For ongoing QA run `python3 -B scripts/audit_settlement_terrain.py --layout layout.json --output findings.json scan.json`
+on a terrain layout and a player block scan from the same settlement and build.
+The offline report checks the street width, stairs, landings, edge profiles,
+seams and corners. Inspect flagged coordinates from both sides in a loaded
+scene. Compare the same native cells and actual travel before and after repair.
+Missing coverage, planned grades and jobs awaiting material cannot establish
+a hole or completion on their own.
 
 Economy review for the terrain changes keeps the existing building price and
 the existing upkeep cost before and after. Physical upkeep charges one
@@ -1063,6 +1088,12 @@ walkers and a 20-tick retry delay per walker. A sidestep needs safe ground
 through the full arc. A narrow passage permits a short wait before normal
 travel resumes. This is best-effort separation with no new path search.
 Park visits score nearby destinations during ordinary leisure selection.
+For new plots the wide noticeboard prefers the crossing in front of the hall.
+It preserves the central three-block avenue and falls back to a normal plot
+if a building or a paid route obstructs both banks. Once the board, first house
+and core workplaces are active, a physical town can order its one reserved
+central garden through the normal construction queue. A refused attempt leaves
+ordinary growth eligible on the next turn. Existing boards and paid plots stay put.
 The same overhead display shows short remarks when a resident arrives with
 goods and cannot unload them, or finds their bag full during pickup. A producer
 with goods still in their bag can comment on the full barrel once per episode.
@@ -1566,6 +1597,10 @@ New SITE plans and accepted upgrades share a persistent queue. One project per c
 The builder takes the first available project. A missing batch, denied site or unavailable route can yield
 to another project after the current world operation and inventory receipt have settled. The city saves
 the deferred order with its original capture, progress and payment. Resumption revalidates the same row.
+Builders exclude giant mushroom caps and stems when choosing where to stand.
+If a builder already on a cap exhausts the route to work or storage for the active
+order, it can lower itself over the lip to an adjacent safe column using the
+existing rope movement. This check runs only on a terminal no-path result.
 The unique marker cell is omitted from new paste plans.
 Matching ordinary blocks need no replacement. Core's provider-owned paste
 splits new placement around the control into at most six crops, applied sequentially

@@ -17,6 +17,23 @@ internal object CivsParks {
 
     fun isPark(id: String) = id in gardens
 
+    /** The accepted garden can follow the noticeboard, before the town finishes every outlying wall. */
+    fun firstGarden(city: Settlement, plan: CivSettlementPlan): CivSettlementPlot? {
+        val autonomy = city.autonomy ?: return null
+        if (city.inventory?.mode != CivStorageMode.PHYSICAL || autonomy.paused ||
+            autonomy.requestedWorkshop != null || plan.deferredPerimeter != null ||
+            !city.deferredConstruction.isNullOrEmpty() || city.buildings.any { it.phase != BuildingPhase.ACTIVE ||
+                isPark(it.schematicId) } || city.buildings.none { it.type == BuildingType.PLAN_BOARD }) return null
+        val park = plan.plots.singleOrNull { it.isGarden() } ?: return null
+        if (city.building(park.building.id) != null || !CivsSettlementLayout.centralPark(city, park.building) ||
+            plan.plots.any { !it.isGarden() && city.building(it.building.id) == null }) return null
+        for (type in CivsAutonomy.baseProfile) {
+            if (type == BuildingType.PLAN_BOARD) break
+            if (city.buildings.none { it.type == type }) return null
+        }
+        return park
+    }
+
     /** Same-style first. Keep one compact alternative for a style with no park or too little space. */
     fun choices(local: List<CivBlueprintChoice>, compact: List<CivBlueprintChoice>): List<CivBlueprintChoice> =
         buildList<CivBlueprintChoice> {

@@ -25,6 +25,175 @@ import java.util.concurrent.CompletionException
 import java.util.concurrent.Executor
 
 class CivsAutonomousHallRetargetTest : FunSpec({
+    test("an unchanged hall edge, a planned street and a missing retained route grant no landscaping") {
+        val hall = CivBuilding(UUID(394, 10), BuildingType.TOWN_HALL, 1, CivPosition(0, 67, 0), 0,
+            "fixture/birch/town_hall_1", CivBox(CivPosition(-8, 65, -8), CivPosition(8, 70, -1)),
+            CivPosition(0, 68, 0), BuildingPhase.SITE, CivPosition(1, 68, -1))
+        val owner = UUID(394, 11)
+        val city = Settlement(UUID(394, 12), owner, "Hall rim", UUID(394, 13), hall.anchor, 48, "birch",
+            Stock(), listOf(hall), emptyList(), inventory = CivInventory(CivStorageMode.PHYSICAL), autonomy = CivAutonomy())
+        val future = hall.copy(id = UUID(394, 14), type = BuildingType.BUILDER_HUT, phase = BuildingPhase.ACTIVE,
+            anchor = CivPosition(5, 65, 12), entrance = CivPosition(5, 66, 12), control = null,
+            bounds = CivBox(CivPosition(3, 64, 13), CivPosition(7, 75, 18)))
+        val route = (0..12).map { z -> CivPosition(5, 66, z) }
+        val intent = CivSettlementPlan(1, 1, 32, listOf(CivSettlementPlot(future, future.bounds)),
+            mapOf(future.id.toString() to route), emptyList(), emptyList())
+        fun probes(snapshot: Settlement, rim: Int) = CivsAutonomousTerraform.hallShoulders(snapshot,
+            hall.copy(phase = BuildingPhase.CONSTRUCTING), CivTerrainSurface(-64, 320, (-8..8).associate { x ->
+                civsTerrainKey(x, -1) to CivTerrainSurfaceColumn(rim, true)
+            }), CivAutonomousAccess())
+        probes(city, 67) shouldBe emptyList()
+        probes(city, 66) shouldBe emptyList()
+        probes(city.copy(buildings = listOf(hall, future)), 63) shouldBe emptyList()
+        val planned = probes(city.copy(autonomy = CivAutonomy(plan = intent)), 63)
+        planned.any { it.z == 0 && it.x == 3 } shouldBe true
+        planned.none { it.x in 4..6 && it.z >= 0 } shouldBe true
+        planned.none { it.x in -1..1 && it.z >= 0 } shouldBe true
+    }
+
+    test("a founding hall blends its raised front and cut back without raising roads or disturbing occupied ground") {
+        MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use { paper ->
+            val native = CivsWorksiteWorldFixture("hall-sloping-meadow").also(paper.server::addWorld)
+            for (cx in -1..1) for (cz in 0..1) native.loadChunk(cx, cz)
+            val marker = CivPosition(8, 68, 14)
+            val hall = CivBuilding(UUID(394, 1), BuildingType.TOWN_HALL, 1, CivPosition(8, 67, 16), 0,
+                "fixture/birch/town_hall_1", CivBox(CivPosition(0, 65, 10), CivPosition(15, 70, 15)),
+                CivPosition(8, 68, 16), BuildingPhase.SITE, marker)
+            var city = CivsRules.validate(Settlement(UUID(394, 2), UUID(394, 3), "Hall meadow", native.uid,
+                marker, 48, "birch", Stock(), listOf(hall), emptyList(),
+                inventory = CivInventory(CivStorageMode.PHYSICAL), autonomy = CivAutonomy()))
+            for (x in 0..15) for (z in 10..14) for (y in 64..67) native.getBlockAt(x, y, z).type = Material.DIRT
+            for (x in -5..20) for (z in 5..10) for (y in 64..71)
+                native.getBlockAt(x, y, z).type = if (y == 71) Material.GRASS_BLOCK else Material.DIRT
+            native.getBlockAt(-2, 72, 8).type = Material.OAK_LOG
+            native.getBlockAt(5, 72, 9).type = Material.SHORT_GRASS
+            native.getBlockAt(7, 72, 9).type = Material.OAK_LOG
+            native.getBlockAt(9, 70, 9).type = Material.BIRCH_PLANKS
+            native.getBlockAt(5, 64, 16).type = Material.SHORT_GRASS
+            native.getBlockAt(marker.x, marker.y, marker.z).type = Material.BARREL
+            native.getBlockAt(11, 64, 16).type = Material.CHEST
+            native.getBlockAt(14, 64, 16).type = Material.WATER
+            val route = (16..23).map { z -> CivPosition(2, 64, z) }
+            val access = CivAutonomousAccess(routes = mapOf(UUID(394, 4) to route))
+            val target = hall.copy(phase = BuildingPhase.CONSTRUCTING)
+            val cells = buildList {
+                for (y in 65..70) for (z in 10..15) for (x in 0..15) {
+                    val data = when {
+                        CivPosition(x, y, z) == marker -> "minecraft:structure_void"
+                        y < 67 -> "minecraft:cobblestone"
+                        y == 67 -> "minecraft:grass_block[snowy=false]"
+                        else -> "minecraft:air"
+                    }
+                    add(ArcSchematicBlock(ArcSchematicPoint(x, y, z), data, data == "minecraft:air", false))
+                }
+            }
+            val blueprint = CivBlueprint(target, city.worldId, mockk(), cells, emptyList(), byteArrayOf(1))
+            val scheduler = TestTaskScheduler()
+            val executor = Executor(Runnable::run)
+            fun <T> await(future: CompletableFuture<T>): T {
+                repeat(120) { if (!future.isDone) scheduler.tick() }
+                future.isDone shouldBe true
+                return future.join()
+            }
+            LifecycleTaskScope(scheduler, true).use { tasks ->
+                CivsWorld(paper.createSimplePlugin("HallMeadow"), tasks, { 0L }) { listOf(city) }.use { world ->
+                    val original = await(world.captureManualFoundation(city.id, city.owner, city.worldId,
+                        target, cells, executor, hall))
+                    original?.platformEdgeCells shouldBe null
+                    val plan = CivsAutonomousPlacement(mockk(), world, executor,
+                        loadAccess = { CompletableFuture.completedFuture(access) }).use { placement ->
+                        await(placement.captureHallSite(city, blueprint))
+                    }
+                    val terrain = requireNotNull(plan.terrain)
+                    val edges = terrain.platformEdgeCells.orEmpty()
+                    val top = terrain.blocks.filter { it.position.x == 5 && it.position.z >= 15 }
+                        .groupBy { it.position.z }.mapValues { (_, entries) -> entries.maxOf { it.position.y } }
+                    (15..19).map { top[it] ?: 63 } shouldBe listOf(67, 66, 65, 64, 63)
+                    val grass = terrain.blocks.filter { it.after == "minecraft:grass_block[snowy=false]" }.map { it.position }
+                    (9 downTo 6).map { z -> grass.singleOrNull { it.x == 5 && it.z == z }?.y ?: 71 } shouldBe
+                        listOf(68, 69, 70, 71)
+                    terrain.blocks.filter { it.position.x == 5 && it.position.z == 9 }.map { it.position.y } shouldBe
+                        listOf(72, 71, 70, 69, 68)
+                    edges.none { it.z < 10 && it.x in setOf(7, 9) } shouldBe true
+                    // Auto1 had a three-block drop diagonally beyond the last treated facade column.
+                    (CivPosition(-1, 66, 16) in edges) shouldBe true
+                    (CivPosition(-1, 68, 9) in edges) shouldBe true
+                    edges.none { it.x == -2 && it.z == 8 } shouldBe true
+                    terrain.route shouldBe emptyList()
+                    terrain.blocks.filterNot { it.position in edges } shouldBe requireNotNull(original).blocks
+                    terrain.blocks.filter { it.position.x == 5 && it.position.z == 16 }.map { it.after } shouldBe
+                        listOf("minecraft:dirt", "minecraft:dirt", "minecraft:grass_block[snowy=false]")
+                    plan.blocks.single { it.position == CivPosition(5, 66, 15) }.after shouldBe "minecraft:cobblestone"
+                    edges.none { it.z >= 16 && (it.x in 1..3 || it.x in 7..9 || it.x == 11 || it.x in 13..15) } shouldBe true
+                    native.getBlockAt(5, 66, 16).type shouldBe Material.AIR
+                    // The original survey proved a cut here. If the rim was already removed by
+                    // the time its before images are refreshed, it no longer authorises the bank.
+                    native.getBlockAt(5, 68, 10).type = Material.AIR
+                    val missingRim = shouldThrow<CompletionException> {
+                        await(world.capture(city.id, city.owner, city.worldId, target, cells, hall, terrain))
+                    }
+                    CivsDiagnostics.rejection(missingRim)?.reason shouldBe "invalid-plan"
+                    native.getBlockAt(5, 68, 10).type = Material.DIRT
+                    val root = Files.createTempDirectory("hall-meadow")
+                    try {
+                        val reloaded = CivsStore(root, executor).use { store ->
+                            val saved = plan.copy(capturedSha256 = CivsGateRefit.sha256(blueprint.sourceBytes))
+                            store.saveSchematic(saved.id, blueprint.sourceBytes).join()
+                            store.savePlan(saved).join()
+                            shouldThrow<CompletionException> { store.savePlan(saved.copy(adminPlacement = true)).join() }
+                            shouldThrow<CompletionException> {
+                                store.savePlan(saved.copy(terrain = terrain.copy(platformEdgeCells = null))).join()
+                            }
+                            val changedRim = terrain.blocks.map {
+                                if (it.position == CivPosition(5, 68, 10)) it.copy(before = "minecraft:air") else it
+                            }
+                            shouldThrow<CompletionException> {
+                                store.savePlan(saved.copy(terrain = terrain.copy(blocks = changedRim))).join()
+                            }
+                            val broken = edges.filter { it.x == 5 && it.z == 16 }.toSet()
+                            val detached = terrain.copy(platformEdgeCells = edges - broken,
+                                blocks = terrain.blocks.filterNot { it.position in broken }, fillCount = terrain.fillCount - broken.size)
+                            shouldThrow<CompletionException> { store.savePlan(saved.copy(terrain = detached)).join() }
+                            requireNotNull(store.loadPlan(saved.id).join()).also { it shouldBe saved }
+                        }
+                        val prep = civsTerraformBatches(reloaded)
+                        val rows = CivConstructionBatches(prep.size + civsMaterialBatches(reloaded, atomicPairs = true).size,
+                            16, atomicPairs = true)
+                        val order = CivConstruction(reloaded.id, hall.id, 1, rows.total, 0, ConstructionPhase.READY_TO_PLACE,
+                            Stock(), plannedBuilding = target, batches = rows, materials = CivsMaterials.required(reloaded),
+                            payment = CivConstructionPayment(), automaticPreparationBatches = prep.size)
+                        city = CivsRules.reserveBuild(city, city.owner, target, order)
+                        for ((index, batch) in prep.withIndex()) {
+                            city = CivsRules.payBatch(city, city.owner, order.id, index, emptyMap())
+                            val writes = civsBatchBlocks(reloaded, batch)
+                            fun apply() = await(world.applyTerraform(reloaded, city.owner, writes,
+                                requireNotNull(batch.terrainStart), { true }, {}))
+                            if (writes.any { it.position == CivPosition(5, 64, 16) }) {
+                                val low = native.getBlockAt(5, 64, 16)
+                                low.type = Material.OAK_PLANKS
+                                CivsDiagnostics.rejection(shouldThrow<CompletionException> { apply() })?.reason shouldBe "world-changed"
+                                low.type shouldBe Material.OAK_PLANKS
+                                low.type = Material.SHORT_GRASS
+                                native.getBlockAt(5, 63, 16).type = Material.AIR
+                                CivsDiagnostics.rejection(shouldThrow<CompletionException> { apply() })?.reason shouldBe "platform-edge-support"
+                                native.getBlockAt(5, 63, 16).type = Material.STONE
+                            }
+                            apply()
+                            city = CivsRules.completeBatch(city, city.owner, order.id)
+                        }
+                        (15..19).map { native.getHighestBlockYAt(5, it) } shouldBe listOf(67, 66, 65, 64, 63)
+                        (10 downTo 6).map { native.getHighestBlockYAt(5, it) } shouldBe listOf(67, 68, 69, 70, 71)
+                        (0 downTo -4).map { native.getHighestBlockYAt(it, 16) } shouldBe listOf(66, 66, 65, 64, 63)
+                        (0 downTo -4).map { native.getHighestBlockYAt(it, 9) } shouldBe listOf(68, 68, 69, 70, 71)
+                        native.getBlockAt(-2, 72, 8).type shouldBe Material.OAK_LOG
+                        native.getBlockAt(11, 64, 16).type shouldBe Material.CHEST
+                        native.getBlockAt(7, 72, 9).type shouldBe Material.OAK_LOG
+                    } finally { root.toFile().deleteRecursively() }
+                }
+            }
+        }
+    }
+
     test("an unbuilt autonomous hall reserves its translated order while retaining the original site and full control") {
         MockBukkitTestRuntime.open().use { paper ->
             val world = paper.addSimpleWorld("auto3-hall-retarget")

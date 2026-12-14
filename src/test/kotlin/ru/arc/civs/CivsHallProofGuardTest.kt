@@ -118,6 +118,35 @@ class CivsHallProofGuardTest : FunSpec({
             restored.hall shouldBe null
             restored.validated(city)
             check(restored.floor !in requireNotNull(CivsTownHallApproach.from(city,hall,proof)).surfaces)
+
+            // Auto1. The signed Forester street crosses the bottom of the offset Nordic flight.
+            val straight = (0..12).map { d -> CivPosition(0, when (d) { 0 -> 69; 1,2 -> 68; else -> 67 }, d) }
+            val west = (0 downTo -2).map { CivPosition(it,69,0) } +
+                (1..4).map { CivPosition(-2, if (it==1) 69 else 68,it) }
+            val east = west + (-1..10).map { CivPosition(it, if (it == -1) 68 else 67, 4) }
+            val quarry = west + (5..12).map { CivPosition(-2,68,it) }
+            fun branch(destination: CivBuilding, points: List<CivPosition>) = outbound.copy(
+                id = destination.id, building = destination.copy(entrance = points.last()),
+                terrain = CivTerraformPlan(envelope,emptyList(),points,points.last().y-1,0,0))
+            val signed = listOf(founding, branch(house,straight), branch(foreign,east),
+                branch(house.copy(id=UUID(0,4),anchor=CivPosition(-2,67,12)),quarry))
+            val district = city.copy(buildings=signed.map { it.building })
+            val access = CivAutonomousAccess.from(district,signed)
+            val layout = requireNotNull(access.hallApproach(district)) {
+                CivsTownHallApproach.from(district,hall,requireNotNull(access.hallWitness))?.admissionConflict(district,access).orEmpty()
+            }
+            val spine = listOf(hall.entrance) + listOf(69,69,68,68,67).mapIndexed { d,y -> CivPosition(1,y,d) }
+            layout.travel(east) shouldBe spine + east.dropWhile { it.x < 2 }
+            layout.travel(straight) shouldBe spine + straight.drop(4)
+            layout.travel(quarry) shouldBe spine + listOf(CivPosition(0,67,4),CivPosition(-1,68,4)) + quarry.drop(6)
+            // The higher street may only borrow the exact signed transverse connection.
+            val alone = district.copy(buildings=district.buildings.filterNot { it.id==foreign.id })
+            val isolated = CivAutonomousAccess.from(alone,signed.filterNot { it.id==foreign.id })
+            requireNotNull(isolated.hallApproach(alone)).travel(quarry) shouldBe quarry
+            check(targets(district,signed).isNotEmpty())
+            val raised = east.map { if (it.x == 1) it.copy(y=68) else it }
+            targets(district,signed.map { if (it.id == foreign.id) branch(foreign,raised) else it }).size shouldBe 0
+            targets(district.copy(buildings=district.buildings+onPlot.copy(id=UUID(0,5))),signed).size shouldBe 0
             CivsWorksiteLayouts.installCatalog(mapOf(hall.schematicId to site))
             shared.validated(city)
         } finally { CivsWorksiteLayouts.installCatalog(emptyMap()) }

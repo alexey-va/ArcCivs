@@ -1,6 +1,7 @@
 package ru.arc.civs
 
 import org.bukkit.HeightMap
+import org.bukkit.Material
 import org.bukkit.World
 import java.util.UUID
 import kotlin.math.abs
@@ -36,11 +37,15 @@ internal fun civsConstructionSite(plan: CivPlacementPlan): CivConstructionSite =
         plan.blocks.forEach { if (!CivsAutonomousGeometry.horizontalContains(plan.building.bounds, it.position)) reserve(it.position) }
     })
 
+internal fun citizenMushroomCap(material: Material) =
+    material == Material.RED_MUSHROOM_BLOCK || material == Material.BROWN_MUSHROOM_BLOCK
+
 internal fun citizenConstructionStanding(city: Settlement, world: World, site: CivConstructionSite, point: CivPosition): Boolean =
     world.uid == city.worldId && civsTerrainKey(point.x, point.z) !in site.changedColumns &&
         !CivsAutonomousGeometry.horizontalContains(site.building.bounds, point) &&
         citizenRouteCellAllowed(city, emptySet(), point.x, point.z) && citizenControlClear(city, point) &&
         citizenIdleTerrain(world, point) && citizenStandable(world, point) &&
+        world.getBlockAt(point.x, point.y - 1, point.z).type.let { it != Material.MUSHROOM_STEM && !citizenMushroomCap(it) } &&
         citizenPacketBodyClear(world, CitizenPoint(point.x + .5, point.y.toDouble(), point.z + .5), false)
 
 /** Detached geometry only: skip exact future cut/fill columns before the bounded native stance probe. */

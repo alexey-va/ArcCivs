@@ -229,9 +229,10 @@ internal class CivsCityPlans(
             val shared = CivsGateSharedApproaches.repair(before, upkeep)
             if (upkeep.forkPartner != null) {
                 require(CivsRoadFork.current(before, access, upkeep))
-            } else if (upkeep.preparedCentre) {
-                require(access.routes[upkeep.source.id] == upkeep.route &&
-                    access.sharedRoadCaptures[upkeep.source.id]?.preparedCentres?.contains(upkeep.floor) == true)
+            } else if (upkeep.preparedCap) {
+                val route = requireNotNull(upkeep.route)
+                val capture = requireNotNull(access.sharedRoadCaptures[upkeep.source.id])
+                require(access.routes[upkeep.source.id] == route && upkeep.floor in capture.preparedFor(route))
             } else if (shared != null) {
                 require(CivsGateSharedApproaches.current(before, shared, access))
                 upkeep.wallCleanup?.let { cleanup ->

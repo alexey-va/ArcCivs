@@ -116,6 +116,7 @@ internal class CivsAutonomousDevelopment(
     private val autonomyProgress = mutableMapOf<UUID, CivsAutonomyView>()
     private val autonomyRetryAt = mutableMapOf<UUID, Long>()
     private val autonomyPlanRetryAt = mutableMapOf<UUID, Long>()
+    private val gardenRetryAt = mutableMapOf<UUID, Long>()
     private data class DeferredInitialPlan(val owner: UUID, val layoutKey: String)
     private val deferredInitialPlans = mutableMapOf<UUID, DeferredInitialPlan>()
     private val searchFailures = CivsAutonomousSearchFailures()
@@ -199,6 +200,7 @@ internal class CivsAutonomousDevelopment(
         autonomyProgress.clear()
         autonomyRetryAt.clear()
         autonomyPlanRetryAt.clear()
+        gardenRetryAt.clear()
         deferredInitialPlans.clear()
         unpaidRecoveryCursors.clear()
         autonomousAccessChecked.clear()
@@ -293,6 +295,7 @@ internal class CivsAutonomousDevelopment(
             searchFailures.retain(cities.keys)
             occupiedUpgrades.entries.removeIf { (id, refusal) -> id !in cities || at >= refusal.until }
             ordinaryTurnsOwed.keys.retainAll(cities.keys)
+            gardenRetryAt.entries.removeIf { (id, retry) -> id !in cities || at >= retry }
             failedGrowthYields.entries.removeIf { (cityId, evidence) ->
                 val latest = cities[cityId]
                 latest == null || latest.pendingDeletion != null || latest.autonomy?.paused != false ||
@@ -351,6 +354,13 @@ internal class CivsAutonomousDevelopment(
         val owed = ordinaryTurnsOwed[city.id]
         if (owed != null && (owed.first != city.owner || owed.second != civsPlanBoardLayoutKey(city))) ordinaryTurnsOwed.remove(city.id)
         val ordinaryRecovery = unpaidRecoveryCursors[city.id]?.takeIf { it.type == ordinary?.type }
+        // A reserved garden gets one ordinary turn after the board. A rejected garden must never
+        // hold the builder or postpone essential construction on every retry.
+        if (adopted != null && ordinary != null && priority == null && city.id !in ordinaryTurnsOwed && city.id !in gardenRetryAt &&
+            ordinaryRecovery == null && growthYield == null) {
+            val garden = CivsParks.firstGarden(city, adopted)
+            if (garden != null && pulseAutonomousDecoration(city, garden)) return
+        }
         // A refused extension may yield to unfinished work in the unchanged accepted layout.
         var infrastructure = capacity == null && layoutCheckDue && (CivsAutonomy.infrastructureDue(city, ordinary) ||
             adopted != null && growthYield != null && CivsAutonomy.infrastructureDue(city, null))
@@ -795,7 +805,6 @@ internal class CivsAutonomousDevelopment(
 
     private val decorationCursor = linkedMapOf<UUID, Int>()
 
-    /** Optional small civic scenery follows the complete essential town and its paid infrastructure. */
     /** Replace one old fortification through the ordinary durable queue; failed pieces never starve growth. */
     private fun pulseInfrastructureRebuild(city: Settlement): Boolean {
         infrastructureRetryAt.keys.retainAll(cities.values.flatMap { it.buildings }.mapTo(hashSetOf()) { it.id })
@@ -869,30 +878,37 @@ internal class CivsAutonomousDevelopment(
         return choices[next].id
     }
 
-    private fun pulseAutonomousDecoration(city: Settlement) {
+    private fun pulseAutonomousDecoration(city: Settlement, firstGarden: CivSettlementPlot? = null): Boolean {
         decorationCursor.keys.retainAll(cities.keys)
         if (city.autonomy?.paused != false || city.construction != null || city.constructionQueue.orEmpty().isNotEmpty() ||
             city.id in autonomyRequests || city.id in busy || city.id in unhealthy ||
             city.buildings.count { it.type == BuildingType.DECORATION } >= CivsRules.decorationLimit(city) ||
             city.buildings.count { it.type == BuildingType.DECORATION &&
                 !it.schematicId.startsWith("civs/fortifications/v1/") } >= CivsRules.MAX_AUTONOMOUS_SCENERY ||
-            CivsAutonomy.nextGoal(city, blueprints::maximumLevel) != null) return
+            firstGarden == null && CivsAutonomy.nextGoal(city, blueprints::maximumLevel) != null) return false
         // A temporary refusal must not let other scenery spend the garden's last slot.
-        val planned = city.autonomy.plan?.plots?.firstOrNull {
+        val planned = firstGarden ?: city.autonomy.plan?.plots?.firstOrNull {
             it.isGarden() && city.building(it.building.id) == null
         }?.takeIf { CivsSettlementPlans.current(city) != null }
-        val schematicId = planned?.building?.schematicId ?: nextScenery(city) ?: return
+        val schematicId = planned?.building?.schematicId ?: nextScenery(city) ?: return false
+        if (firstGarden != null && !planningAdmission(city, firstGarden.building.id)) {
+            gardenRetryAt[city.id] = now() + 30_000L
+            return true
+        }
+        if (firstGarden != null) gardenRetryAt[city.id] = now() + 300_000L
         val request = UUID.randomUUID()
         autonomyRequests[city.id] = request
         autonomyProgress[city.id] = CivsAutonomyView("searching", BuildingType.DECORATION, 1)
-        val placement = if (planned == null) autonomousPlacement.decoration(city, schematicId, UUID.randomUUID())
+        val placement = runCatching {
+            if (planned == null) autonomousPlacement.decoration(city, schematicId, UUID.randomUUID())
             else autonomousPlacement.reserved(city, planned)
+        }.getOrElse { CompletableFuture.failedFuture(it) }
         placement.whenCompleteSync(tasks) { design, failure ->
             if (autonomyRequests[city.id] != request) return@whenCompleteSync
             if (failure != null) {
                 autonomyRequests.remove(city.id)
                 developmentFinished(city.id)
-                autonomyRetryAt[city.id] = now() + 60_000L
+                if (firstGarden == null) autonomyRetryAt[city.id] = now() + 60_000L
                 autonomyProgress[city.id] = CivsAutonomyView("blocked", BuildingType.DECORATION, 1,
                     CivsDiagnostics.rejection(failure)?.reason ?: "placement-failed")
                 return@whenCompleteSync
@@ -902,11 +918,14 @@ internal class CivsAutonomousDevelopment(
                 afterCityAvailable(city.id) {
                     val current = cities[city.id] ?: throw CivsRejection("no-city")
                     rejectIf(autonomyRequests[city.id] != request || !civsSameBuildingLayout(current.buildings, city.buildings) ||
+                        current.owner != city.owner || current.worldId != city.worldId || current.pendingDeletion != null ||
+                        !current.pendingControls.isNullOrEmpty() || firstGarden != null && (storagePriority(current) != null ||
+                            current.autonomy?.plan?.let { CivsParks.firstGarden(current, it) } != firstGarden) ||
                         current.autonomy?.paused != false || current.construction != null ||
                         current.autonomy.plan != city.autonomy.plan ||
                         current.constructionQueue.orEmpty().isNotEmpty() || !settlementActive(current), "stale-development")
                     rejectIf(CivsAutonomy.legacyStock(current) && !current.stock.covers(price), "not-enough-resources")
-                    commitAutonomousDesign(current, design, null)
+                    commitAutonomousDesign(current, design, firstGarden?.building?.id)
                 }
             }.getOrElse { CompletableFuture.failedFuture<Unit>(it) }.whenCompleteSync(tasks) { _, commitFailure ->
                 if (autonomyRequests.remove(city.id, request)) {
@@ -914,13 +933,15 @@ internal class CivsAutonomousDevelopment(
                     else {
                         val roadAdmission = CivsDiagnostics.rejection(commitFailure)?.reason == "city-busy"
                         if (!roadAdmission) developmentFinished(city.id)
-                        autonomyRetryAt[city.id] = now() + if (roadAdmission) 5_000L else 60_000L
+                        if (firstGarden == null || roadAdmission)
+                            autonomyRetryAt[city.id] = now() + if (roadAdmission) 5_000L else 60_000L
                         autonomyProgress[city.id] = CivsAutonomyView("blocked", BuildingType.DECORATION, 1,
                             CivsDiagnostics.rejection(commitFailure)?.reason ?: "placement-failed")
                     }
                 }
             }
         }
+        return true
     }
 
     private fun autonomyFailed(cityId: UUID, goal: CivAutonomyGoal, failure: Throwable, acceleratedRetry: Boolean = false) {

@@ -2,16 +2,34 @@ package ru.arc.civs
 
 import java.util.UUID
 
-/** A short level landing where two paid streets fork below a change of grade. */
+/** A short landing or stair between the shoulders of two paid streets. */
 internal object CivsRoadFork {
     const val PATH = "minecraft:dirt_path"
-    data class Landing(val floors: Set<CivPosition>, val main: List<CivPosition>, val branch: List<CivPosition>)
+    data class Landing(val floors: Set<CivPosition>, val main: List<CivPosition>, val branch: List<CivPosition>,
+        val crossings: List<List<CivPosition>> = emptyList()) {
+        fun finish(style: String): String {
+            val row = crossings.firstOrNull() ?: return PATH
+            return CivsSettlementLayout.pathStair(style, row[0].x - row[1].x, row[0].z - row[1].z)
+        }
+
+        val singleRise get() = crossings.firstOrNull()?.size == 3
+
+        fun lowerTread(p: CivPosition) = crossings.isNotEmpty() && p.y == branch.first().y
+
+        fun replaceable(p: CivPosition, before: String): Boolean = when {
+            crossings.isEmpty() -> replaceable(before)
+            lowerTread(p) && before == "minecraft:air" -> true
+            lowerTread(p) && !singleRise -> false
+            else -> before == PATH || before == "minecraft:coarse_dirt"
+        }
+    }
 
     fun replaceable(before: String) = before == CivsEntrancePath.GRASS || before == "minecraft:dirt" || before == "minecraft:air"
 
     private fun indices(route: List<CivPosition>) = route.withIndex().associate { it.value to it.index }
 
-    fun landing(main: List<CivPosition>, branch: List<CivPosition>, branchAt: Map<CivPosition, Int> = indices(branch)): Landing? {
+    fun landing(main: List<CivPosition>, branch: List<CivPosition>, branchAt: Map<CivPosition, Int> = indices(branch),
+        mainAt: Map<CivPosition, Int> = indices(main)): Landing? {
         for (i in 2 until main.lastIndex) {
             val root = main[i]
             val j = branchAt[root] ?: continue
@@ -52,8 +70,74 @@ internal object CivsRoadFork {
             }
             return Landing(floors, main.subList(i, i + width + end + 1), branch.subList(j, sideIndex + 1))
         }
+        if (main.size < 5 || branch.size < 5 || main[0] != branch[0]) return null
+        singleRise(main, branch, mainAt)?.let { return it }
+        // Continue a level lower side street straight across its elbow. Only the two inner
+        // shoulders move, in a single three-wide flight. Neither paid centreline changes.
+        if (main[1] != branch[1]) return null
+        for (j in 2 until branch.lastIndex - 1) {
+            val low = branch[j]
+            val dx = low.x - branch[j + 1].x
+            val dz = low.z - branch[j + 1].z
+            val sx = low.x - branch[j - 1].x
+            val sz = low.z - branch[j - 1].z
+            if (dx * sx + dz * sz != 0) continue
+            fun at(along: Int, side: Int) = CivPosition(low.x + along * dx + side * sx,
+                low.y + along.coerceIn(0, 2), low.z + along * dz + side * sz)
+            val i = mainAt[at(3, 0)] ?: continue
+            if (i !in 2 until main.lastIndex - 1 || (1..2).any { d ->
+                    branch[j - d] != at(0, -d) || branch[j + d] != at(-d, 0)
+                }) continue
+            val sign = if (main[i + 1] == at(3, 1)) 1 else -1
+            if ((-2..2).any { main[i + it] != at(3, sign * it) }) continue
+            val rows = listOf(0, -1, 1).map { side -> (0..3).map { along -> at(along, side) } }
+            val floors = rows.flatMapTo(linkedSetOf()) { row -> row.slice(1..2).map { it.copy(y = it.y - 1) } }
+            return Landing(floors, main.subList(i - 2, i + 3), branch.subList(j - 2, j + 3), rows)
+        }
         return null
     }
+
+    private fun singleRise(main: List<CivPosition>, branch: List<CivPosition>, mainAt: Map<CivPosition, Int>): Landing? {
+        // At a one-step T junction the lower centre can interrupt the high road's shoulder.
+        // Cap that notch first. All three stairs sit on the uninterrupted lower roadbed.
+        for (j in 2 until branch.lastIndex - 2) {
+            val low = branch[j]
+            val dx = branch[j + 1].x - low.x
+            val dz = branch[j + 1].z - low.z
+            val sx = low.x - branch[j - 1].x
+            val sz = low.z - branch[j - 1].z
+            if (dx * sx + dz * sz != 0 || branch[j + 1].y != low.y) continue
+            fun point(along: Int, side: Int) = CivPosition(low.x + along * dx + side * sx,
+                if (along == 0) low.y else low.y + 1, low.z + along * dz + side * sz)
+            val i = mainAt[point(2, 0)] ?: continue
+            if (i !in 1 until main.lastIndex || branch[j - 1] != point(0, -1) || branch[j - 2] != point(0, -2) ||
+                branch[j + 2] != main[i] || branch[j + 3] != point(3, 0)) continue
+            val sign = if (main[i + 1] == point(2, 1)) 1 else -1
+            if (main[i + 1] != point(2, sign) || main[i - 1] != point(2, -sign)) continue
+            val rows = listOf(0, -1, 1).map { side -> (0..2).map { along -> point(along, side) } }
+            val floors = rows.mapTo(linkedSetOf()) { it[1].copy(y = low.y) }
+            return Landing(floors, main.subList(i - 1, i + 2), branch.subList(j - 2, j + 1), rows)
+        }
+        return null
+    }
+
+    /** Do not build a high curb on both sides of a protected, lower crossing before the stairs are paid. */
+    fun retainedRoadbed(city: Settlement, building: CivBuilding, access: CivAutonomousAccess,
+        route: List<CivPosition>): Set<Long> {
+        if (building.type.isInfrastructure || access.routes.isEmpty() || route.size < 5) return emptySet()
+        val mainAt = indices(route)
+        return buildSet {
+            for (owner in city.buildings) {
+                if (owner.id == building.id || owner.type.isInfrastructure || owner.phase != BuildingPhase.ACTIVE) continue
+                val lower = access.routes[owner.id] ?: continue
+                if (lower.firstOrNull() != route.first()) continue
+                val crossing = singleRise(route, lower, mainAt) ?: continue
+                for (p in crossing.floors) add(civsTerrainKey(p.x, p.z))
+            }
+        }
+    }
+
+    fun landing(target: CivRoadUpkeep) = requireNotNull(landing(requireNotNull(target.route), requireNotNull(target.forkPartner).route))
 
     fun current(city: Settlement, access: CivAutonomousAccess, target: CivRoadUpkeep): Boolean {
         val partner = target.forkPartner ?: return false
@@ -66,7 +150,6 @@ internal object CivsRoadFork {
     /** Run only while rebuilding the detached paid network. Native selection uses the ordinary per-tick builder budget. */
     fun targets(city: Settlement, access: CivAutonomousAccess, context: CivAutonomousAccessContext, profiles: Map<UUID, Map<Long, CivPosition>>,
         occupied: Set<Long>, excluded: (CivPosition) -> Boolean): List<CivRoadUpkeep> {
-        if (!city.constructionQueue.isNullOrEmpty()) return emptyList()
         val roads = access.sharedRoadCaptures.values.filter { !it.source.type.isInfrastructure && it.source.id in access.routes }
         if (roads.size < 2 || !CivsWallApproachCleanup.claimsComplete(city, access.routes.keys, context::adoptedRoute)) return emptyList()
         val reserved = occupied.toMutableSet()
@@ -78,20 +161,23 @@ internal object CivsRoadFork {
         val indices = roads.associate { it.source.id to indices(access.routes.getValue(it.source.id)) }
         val result = linkedMapOf<Long, CivRoadUpkeep>()
         for (main in roads) for (side in roads) {
-            if (main === side || main.source.entrance.y == side.source.entrance.y) continue
+            if (main === side) continue
             val route = access.routes.getValue(main.source.id)
             val branch = access.routes.getValue(side.source.id)
-            val landing = landing(route, branch, indices.getValue(side.source.id)) ?: continue
+            val landing = landing(route, branch, indices.getValue(side.source.id), indices.getValue(main.source.id)) ?: continue
+            if (landing.crossings.isEmpty() && main.source.entrance.y == side.source.entrance.y) continue
             if (landing.floors.any { p ->
                     val key = civsTerrainKey(p.x, p.z)
-                    key in reserved || excluded(p) || profiles.any { (id, profile) ->
+                    val priorY = if (landing.lowerTread(p)) p.y - 1 else p.y
+                    key in reserved || excluded(p) || key in result || profiles.any { (id, profile) ->
                         val prior = profile[key]
-                        prior != null && (id != main.source.id && id != side.source.id || prior.y != p.y)
+                        prior != null && (id != main.source.id && id != side.source.id || prior.y != priorY && !(landing.singleRise && prior.y == p.y))
                     } || access.reservedFortificationPorts.any { CivsAutonomousGeometry.horizontalContains(it, p) }
                 }) continue
             val partner = CivRoadJunctionRoute(side.source, branch)
+            val finish = landing.finish(city.style)
             for (p in landing.floors) result.putIfAbsent(civsTerrainKey(p.x, p.z),
-                CivRoadUpkeep(city.id, city.worldId, city.owner, main.source.id, main.source, p, PATH, route, emptyList(), forkPartner = partner))
+                CivRoadUpkeep(city.id, city.worldId, city.owner, main.source.id, main.source, p, finish, route, emptyList(), forkPartner = partner))
         }
         return result.values.toList()
     }

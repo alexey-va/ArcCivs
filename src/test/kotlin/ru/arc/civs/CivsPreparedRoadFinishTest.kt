@@ -1,12 +1,86 @@
 package ru.arc.civs
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
+import org.bukkit.Material
+import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.util.UUID
 
 class CivsPreparedRoadFinishTest : FunSpec({
+    test("a captured side lane can finish after the centre without another charge for the path") {
+        val shoulder = CivPosition(1, 63, 1)
+        val h = PreparedRoadFinishFixture(recorded = shoulder) { it == shoulder }
+        h.target.preparedCentre shouldBe false
+        h.observe()
+        h.maintenance.admitDevelopment(h.city) shouldBe false
+        h.tick++
+        val work = requireNotNull(h.maintenance.plan(h.city, h.worker))
+        work.changes shouldBe listOf(CivPlanBlock(shoulder, "minecraft:coarse_dirt", "minecraft:dirt_path"))
+        work.inputs shouldBe mapOf("COBBLESTONE" to 1L)
+        val after = CivsRoadMaintenance.complete(h.city, work, 3_000)
+        CivRoadUpkeepReceipt(h.worker, h.city.stock, work, 3_000).validated(after)
+        CivsEquipment.usableCount(after.workers.single(), "COBBLESTONE") shouldBe 63
+        h.maintenance.upkeepRetired(after, h.target)
+        h.maintenance.admitDevelopment(after) shouldBe true
+        h.maintenance.developmentFinished(after.id)
+        h.tick += 101
+        h.before = "minecraft:dirt_path"
+        h.maintenance.backfillSurfaces(after)
+        h.maintenance.admitDevelopment(after) shouldBe true
+    }
+
+    test("a prepared shoulder needs its own support and cannot claim a held centre or a changed grade") {
+        val p = CivPosition(1, 63, 1)
+        val h = PreparedRoadFinishFixture(recorded = p) { it == p }
+        h.target.preparedCap shouldBe true
+        shouldThrow<IllegalArgumentException> { h.target.copy(requirePreparedCap = true).validated(h.city) }
+        val route = requireNotNull(h.target.route)
+        val recorded = CivAutonomousAccess.from(h.city, listOf(h.placement)).sharedRoadCaptures.getValue(h.target.source.id)
+        recorded.preparedFor(route) shouldBe setOf(p)
+        recorded.preparedFor(route.mapIndexed { i, point -> if (i == 1) point.copy(y = 65) else point }) shouldBe emptySet()
+        val buried = PreparedRoadFinishFixture(recorded = p.copy(y = 62)) { it == p }
+        buried.target.preparedCap shouldBe false
+        buried.observe()
+        buried.maintenance.admitDevelopment(buried.city) shouldBe true
+
+        MockBukkitTestRuntime.open().use { paper ->
+            val world = CivsWorksiteWorldFixture("road-shoulder").also(paper.server::addWorld)
+            for (x in -1..1) for (z in -1..1) world.loadChunk(x, z)
+            val city = h.city.copy(worldId = world.uid)
+            val target = h.target.copy(worldId = world.uid)
+            val block = world.getBlockAt(p.x, p.y, p.z)
+            val support = world.getBlockAt(p.x, p.y - 1, p.z)
+            val centre = world.getBlockAt(0, p.y, p.z).also { it.type = Material.DIRT_PATH }
+            var allowed = false
+            val native = CivsRoadWorld(paper.createSimplePlugin("RoadShoulder"), { listOf(city) },
+                { _, _, _ -> allowed }, { false })
+            fun capture() = native.captureRoadUpkeep(city, h.worker, target)
+            block.type = Material.COARSE_DIRT
+            capture() shouldBe null
+            allowed = true
+            support.type = Material.AIR
+            capture() shouldBe null
+            support.type = Material.DIRT
+            for (protected in listOf(Material.CHEST, Material.WATER)) {
+                block.type = protected
+                capture() shouldBe null
+                block.type shouldBe protected
+            }
+            block.type = Material.COARSE_DIRT
+            val work = requireNotNull(capture())
+            work.changes shouldBe listOf(CivPlanBlock(p, "minecraft:coarse_dirt", "minecraft:dirt_path"))
+            native.roadUpkeepPending(city, work) shouldBe true
+            block.type = Material.DIRT_PATH
+            native.validateRoadUpkeep(city, work)
+            native.roadUpkeepPending(city, work) shouldBe false
+            capture() shouldBe null
+            centre.type shouldBe Material.DIRT_PATH
+        }
+    }
+
     test("one observed paid approach center uses the existing builder and charge before development") {
         val h = PreparedRoadFinishFixture()
         h.observe()
@@ -51,7 +125,7 @@ class CivsPreparedRoadFinishTest : FunSpec({
         waiting.maintenance.plan(waiting.city, waiting.worker) shouldBe null
     }
 
-    test("a shoulder, ordinary dirt, missing builder funds or active placement creates no priority") {
+    test("an unrecorded shoulder, ordinary dirt, missing builder funds or active placement creates no priority") {
         val shoulder = PreparedRoadFinishFixture { it.x == 1 }
         shoulder.observe()
         shoulder.maintenance.admitDevelopment(shoulder.city) shouldBe true
@@ -75,15 +149,16 @@ class CivsPreparedRoadFinishTest : FunSpec({
     }
 })
 
-private class PreparedRoadFinishFixture(include: (CivPosition) -> Boolean = { it.x == 0 }) {
+private class PreparedRoadFinishFixture(recorded: CivPosition? = null, include: (CivPosition) -> Boolean = { it.x == 0 }) {
     private val base = roadAdmissionCity()
     private val route = (0..4).map { z -> CivPosition(0, 64, z) }
     private val site = base.buildings.last().copy(type = BuildingType.HOUSE, transit = null, entrance = route.last(),
         anchor = CivPosition(0, 63, 5), bounds = CivBox(CivPosition(0, 63, 5), CivPosition(3, 69, 8)))
     val city = base.copy(buildings = base.buildings.dropLast(1) + site)
     val worker = city.workers.single()
-    private val placement = CivPlacementPlan(site.id, city.id, city.worldId, site, emptyList(), terrain = CivTerraformPlan(
-        CivBox(CivPosition(-1, 63, -1), CivPosition(3, 69, 8)), emptyList(), route, 63, 0, 0))
+    private val recordedCaps = listOfNotNull(recorded?.let { CivPlanBlock(it, "minecraft:dirt", "minecraft:coarse_dirt") })
+    val placement = CivPlacementPlan(site.id, city.id, city.worldId, site, emptyList(), capturedSha256 = "a".repeat(64),
+        terrain = CivTerraformPlan(CivBox(CivPosition(-1, 63, -1), CivPosition(3, 69, 8)), recordedCaps, route, 63, 0, recordedCaps.size))
     private val network = CivsRoadMaintenance.prepare(city, listOf(placement),
         restrictTo = setOf(civsTerrainKey(0, 1), civsTerrainKey(0, 2), civsTerrainKey(1, 1)), proposeCuts = false)
         .let { network -> network.copy(targets = network.targets.filter { include(it.floor) }) }
@@ -96,7 +171,8 @@ private class PreparedRoadFinishFixture(include: (CivPosition) -> Boolean = { it
     init {
         every { native.captureRoadUpkeep(any(), any(), any(), any()) } answers {
             val target = thirdArg<CivRoadUpkeep>()
-            roadAdmissionWork(firstArg(), target).copy(changes = listOf(CivPlanBlock(target.floor, before, target.after)))
+            if (before == target.after) null else
+                roadAdmissionWork(firstArg(), target).copy(changes = listOf(CivPlanBlock(target.floor, before, target.after)))
         }
         maintenance.publish(city, network)
     }

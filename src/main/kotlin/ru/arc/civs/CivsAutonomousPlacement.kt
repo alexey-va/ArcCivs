@@ -362,13 +362,18 @@ internal class CivsAutonomousPlacement(
         if (!civsAutonomousHallSite(city, source) || city.construction != null ||
             blueprint.building != source.copy(phase = BuildingPhase.CONSTRUCTING))
             return CompletableFuture.failedFuture(CivsRejection("stale-building"))
-        fun capture(selected: CivBlueprint) = world.captureManualFoundation(city.id, city.owner, city.worldId,
-            selected.building, selected.cells, executor, source, autonomous = true).thenCompose { terrain ->
+        val survey = world.autonomousHeightField(city, source, source, localFootprint = true)
+            .thenCombine(loadAccess(city)) { surface, access -> surface to access }
+        fun capture(selected: CivBlueprint) = survey.thenComposeAsync({ (surface, access) ->
+            val shoulders = CivsAutonomousTerraform.hallShoulders(city, selected.building, surface, access)
+            world.captureManualFoundation(city.id, city.owner, city.worldId,
+                selected.building, selected.cells, executor, source, autonomous = true, hallShoulders = shoulders)
+        }, executor).thenCompose { terrain ->
             if (selected.building.control != source.control && terrain?.blocks.orEmpty().any { it.position == source.control })
                 throw CivsRejection("hall-source-overlap")
             world.capture(city.id, city.owner, city.worldId, selected.building, selected.cells, source, terrain)
         }
-        return world.autonomousHeightField(city, source, source, localFootprint = true).thenApplyAsync({ surface ->
+        return survey.thenApplyAsync({ (surface, _) ->
             val option = CivsAutonomousTerraform.options(city,
                 listOf(CivsAutonomousCandidate(blueprint.building)), surface).firstOrNull()
                 ?: throw CivsRejection("hall-no-local-grade")

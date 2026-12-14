@@ -380,7 +380,12 @@ internal object CivsSettlementPerimeter {
                                 z in passage.min.z..passage.max.z && (x to z) !in open }) {
                             reject("retained-route"); continue
                         }
-                        val gate = CivSettlementGate(Math.floorMod(direction - frame.rotation / 90, 4), center, passage)
+                        // The cut already labels the inner approach. Frontage must point away from it.
+                        val outward = when {
+                            alongX -> if (reachable[ai * 2]) 2 else 0
+                            else -> if (reachable[ai * 2]) 1 else 3
+                        }
+                        val gate = CivSettlementGate(Math.floorMod(outward - frame.rotation / 90, 4), center, passage)
                         if (dryGateCollars && !gate.apron(frame.rotation).allColumns { x, z ->
                                 gateGround(CivPosition(x, center.y, z))
                             }) { reject("approach"); continue }

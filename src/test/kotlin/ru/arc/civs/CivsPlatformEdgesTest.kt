@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import com.google.gson.JsonParser
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
@@ -149,15 +150,7 @@ class CivsPlatformEdgesTest : FunSpec({
                         val target = world.getBlockAt(16, 68, 26)
                         val position = CivPosition(target.x, target.y, target.z)
                         val above = world.getBlockAt(target.x, target.y + 1, target.z)
-                        val corner = slope.building.bounds.min
-                        val opposite = slope.building.bounds.max
-                        val schematic = buildList {
-                            for (y in corner.y..opposite.y) for (z in corner.z..opposite.z) for (x in corner.x..opposite.x) {
-                                val preserve = CivPosition(x, y, z) != corner
-                                add(ArcSchematicBlock(ArcSchematicPoint(x, y, z),
-                                    if (preserve) "minecraft:barrier" else "minecraft:stone", false, preserve))
-                            }
-                        }
+                        val schematic = platformSchematic(slope.building)
                         fun accept() = await(access.captureAutonomousSite(slope.city.id, slope.city.owner, world.uid,
                             slope.building, schematic, present))
                         container.type = Material.WATER
@@ -215,6 +208,46 @@ class CivsPlatformEdgesTest : FunSpec({
 })
 
 class CivsPlatformEdgePlanStoreTest : FunSpec({
+    test("a farm terrace is surveyed with its side field and saved against the smaller authored building") {
+        val slope = PlatformEdgeFixture(raised = false)
+        val farm = slope.building.copy(type = BuildingType.FARM, schematicId = "fixture/side-field")
+        val site = JsonParser.parseString("""{
+            "type":"FARM","level":1,"schematicId":"fixture/side-field","entrance":[0,1,0],
+            "schematicBounds":{"min":[-5,-2,-12],"max":[2,10,-1]},
+            "farm":{"soilCells":[[-9,0,-6],[-13,0,-8]],"irrigationCells":[[-12,0,-7]]}
+        }""").asJsonObject
+        val root = Files.createTempDirectory("civs-farm-terrace-")
+        CivsWorksiteLayouts.installCatalog(mapOf(farm.schematicId to site))
+        try {
+            val parcel = farm.copy(bounds = CivsAutonomousGeometry.futureBounds(slope.city, farm))
+            farm.bounds.max.x shouldBe 15
+            parcel.bounds.max.x shouldBe 23
+            val plan = slope.captureFarm(farm, slope.draft(target = parcel))
+            val terrain = requireNotNull(plan.terrain)
+            val edges = requireNotNull(terrain.platformEdgeCells)
+            val cut = CivPosition(24, 65, 21)
+            (cut in edges) shouldBe true
+            edges.none { it.x in 18..24 && it.z in 23..27 } shouldBe true
+            val direct = Executor(Runnable::run)
+            CivsStore(root, direct).use { writer ->
+                writer.savePlan(plan).join().terrain shouldBe terrain
+                // A corner must follow its own grade. The irrigation buffer stays protected.
+                for (p in listOf(cut.copy(y = 64), cut.copy(z = 18, y = 66), cut.copy(z = 25))) {
+                    val altered = terrain.copy(platformEdgeCells = edges - cut + p,
+                        blocks = terrain.blocks.map { if (it.position == cut) it.copy(position = p) else it })
+                    shouldThrow<CompletionException> { writer.savePlan(plan.copy(id = UUID.randomUUID(), terrain = altered)).join() }
+                }
+                shouldThrow<CompletionException> {
+                    writer.savePlan(plan.copy(id = UUID.randomUUID(), building = farm.copy(schematicId = "fixture/unknown"))).join()
+                }
+            }
+            CivsStore(root, direct).use { restarted -> restarted.loadPlan(plan.id).join()?.terrain shouldBe terrain }
+        } finally {
+            CivsWorksiteLayouts.installCatalog(emptyMap())
+            Files.walk(root).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+        }
+    }
+
     test("safety markers are detached, survive restart and remain optional for previous plans") {
         val slope = PlatformEdgeFixture(raised = false)
         val draft = slope.draft()
@@ -247,6 +280,43 @@ class CivsPlatformEdgePlanStoreTest : FunSpec({
         }
     }
 })
+
+private fun platformSchematic(building: CivBuilding) = buildList {
+    val a = building.bounds.min
+    val b = building.bounds.max
+    for (y in a.y..b.y) for (z in a.z..b.z) for (x in a.x..b.x) {
+        val preserve = CivPosition(x, y, z) != a
+        add(ArcSchematicBlock(ArcSchematicPoint(x, y, z),
+            if (preserve) "minecraft:barrier" else "minecraft:stone", false, preserve))
+    }
+}
+
+private fun PlatformEdgeFixture.captureFarm(farm: CivBuilding, draft: CivTerraformDraft) =
+    failOnUnsupportedMockBukkitOperation {
+        MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use { paper ->
+            val world = CivsWorksiteWorldFixture("farm-terrace").also(paper.server::addWorld)
+            val live = city.copy(worldId = world.uid)
+            for (x in 0..1) for (z in -1..2) world.loadChunk(x, z)
+            for (column in draft.columns) {
+                val top = nativeHeight(column.x, column.z)
+                for (y in 64..top) world.getBlockAt(column.x, y, column.z).type =
+                    if (y == top) Material.GRASS_BLOCK else Material.DIRT
+            }
+            val scheduler = TestTaskScheduler()
+            fun <T> await(future: CompletableFuture<T>): T {
+                repeat(200) { if (!future.isDone) scheduler.tick() }
+                check(future.isDone)
+                return future.join()
+            }
+            LifecycleTaskScope(scheduler, true).use { tasks ->
+                CivsWorld(paper.createSimplePlugin("FarmTerrace"), tasks, { 0L }) { listOf(live) }.use { access ->
+                    val survey = await(access.captureTerraform(live, draft, Executor(Runnable::run)))
+                    await(access.captureAutonomousSite(live.id, live.owner, live.worldId, farm, platformSchematic(farm), survey))
+                        .copy(capturedSha256 = "a".repeat(64))
+                }
+            }
+        }
+    }
 
 private class PlatformEdgeFixture(val raised: Boolean, worldId: UUID = UUID(389, 1)) {
     private val grade = if (raised) 67 else 64

@@ -10,7 +10,6 @@ import java.util.concurrent.Executor
 import ru.arc.civs.CivsTerrainPolicy.naturalLeaves
 import ru.arc.civs.CivsTerrainPolicy.naturalTerraform
 import ru.arc.civs.CivsTerrainPolicy.fullTerraformSupport
-import ru.arc.civs.CivsTerrainPolicy.routeTerraformSupport
 import ru.arc.civs.CivsTerrainPolicy.passableTerraform
 import ru.arc.civs.CivsTerrainPolicy.requireTerrainRoute
 import ru.arc.civs.CivsTerrainPolicy.PROTECTED_TERRAIN
@@ -19,7 +18,7 @@ import ru.arc.civs.CivsTerrainPolicy.FALLING_GROUND
 /** A downward probe is one queue unit; deep foundations share every other scan's tick budget. */
 internal class ManualFoundationCapture(access: CivsWorld, cityId: UUID, owner: UUID, worldId: UUID, building: CivBuilding,
     private val schematicCells: Int, private val executor: Executor, private val previous: CivBuilding?,
-    private var strictAutonomous: Boolean) :
+    private var strictAutonomous: Boolean, private val hallShoulders: List<CivTerraformColumn> = emptyList()) :
     CivsWorldScan<CivTerraformPlan?>(access, cityId, owner, worldId, building) {
     private val width = building.bounds.max.x - building.bounds.min.x + 1
     private val footprintColumns = width * (building.bounds.max.z - building.bounds.min.z + 1)
@@ -28,6 +27,9 @@ internal class ManualFoundationCapture(access: CivsWorld, cityId: UUID, owner: U
     private val captured = linkedMapOf<CivPosition, CivTerraformCell>()
     private val columns = ArrayList<CivTerraformColumn>()
     private var columnIndex = 0
+    private var shoulderIndex = 0
+    private var shoulder: CivTerraformColumn? = null
+    private val capturedShoulders = hashSetOf<Long>()
     private var y: Int? = null
     private var topY = 0
     private var planned: CompletableFuture<CivTerraformPlan?>? = null
@@ -44,6 +46,8 @@ internal class ManualFoundationCapture(access: CivsWorld, cityId: UUID, owner: U
     override fun step() {
         planned?.let { return finish(it.join()) }
         if (columnIndex == totalColumns) {
+            if (shoulderIndex < hallShoulders.size && index < CivsAutonomousTerraform.MAXIMUM_CAPTURE_CELLS &&
+                columns.size < CivsAutonomousTerraform.MAXIMUM_SURFACE_COLUMNS) return stepShoulder()
             val prepareControl = retargetSource != null
             planned = CompletableFuture.supplyAsync({
                 val draft = CivTerraformDraft(building, columns, emptyList(), building.anchor.y,
@@ -107,6 +111,34 @@ internal class ManualFoundationCapture(access: CivsWorld, cityId: UUID, owner: U
             y = currentY - 1
         }
     }
+
+    /** One queued cell per step. A blocked or unloaded ray ends here, without requesting a chunk
+     * or refusing the mandatory foundation. Candidates are ordered from the rim outwards. */
+    private fun stepShoulder() {
+        val probe = hallShoulders[shoulderIndex]
+        val parent = requireNotNull(probe.platformShoulderFrom)
+        fun next() { shoulderIndex++; shoulder = null; y = null }
+        if (!world.isChunkLoaded(probe.x shr 4, probe.z shr 4)) return next()
+        val column = shoulder ?: run {
+            if (!CivsAutonomousGeometry.horizontalContains(building.bounds, parent) &&
+                civsTerrainKey(parent.x, parent.z) !in capturedShoulders) return next()
+            val top = world.getHighestBlockYAt(probe.x, probe.z, HeightMap.MOTION_BLOCKING)
+            val ground = probe.groundY
+            if (top !in minOf(probe.floorY, ground)..maxOf(probe.floorY, ground) || top == ground ||
+                minOf(top, ground) <= world.minHeight || maxOf(top, ground) + 2 >= world.maxHeight) return next()
+            probe.copy(floorY = top, surfaceY = top, supportY = minOf(top, ground)).also { shoulder = it }
+        }
+        val currentY = y ?: (maxOf(column.surfaceY, column.groundY) + 2)
+        val cell = captureTerraformCell(column, currentY)
+        index++
+        if (!cell.safe) return next()
+        captured[cell.position] = cell
+        if (currentY == column.supportY) {
+            columns += column
+            capturedShoulders += civsTerrainKey(column.x, column.z)
+            next()
+        } else y = currentY - 1
+    }
 }
 
 /** Captures the proposed grades and route supports before materializing the detached draft. */
@@ -157,21 +189,11 @@ internal class TerraformCapture(access: CivsWorld, city: Settlement, private val
             return
         }
         val currentY = y ?: high
-        val position = CivPosition(column.x, currentY, column.z)
-        val block = read(position)
-        val shoulderMaterial = column.shoulderChange(currentY)?.let { parse(it).material }
-        val safe = !column.retainsClearance && (column.preserve || civsTerrainKey(position.x, position.z) !in protectedAccess) &&
-            naturalTerraform(block) && ownerCanModify(block, shoulderMaterial) &&
-            (shoulderMaterial == null || platformEdgeNeighborhood(block, shoulderMaterial, inspectCutTop = false)) && try {
-            checkTerrainOwnership(position); true
-        } catch (_: CivsRejection) { false }
-        val data = block.blockData
-        val cell = CivTerraformCell(position, data.asString, safe,
-            !naturalLeaves(data) && (column.preserve || !block.type.hasGravity()) &&
-                (if (column.preserve) routeTerraformSupport(block) else fullTerraformSupport(block)), passableTerraform(block))
+        val cell = captureTerraformCell(column, currentY, column.preserve ||
+            civsTerrainKey(column.x, column.z) !in protectedAccess)
         index++
         if (column.retainsClearance) column.checkRetainedClearance(cell)
-        captured[position] = cell
+        captured[cell.position] = cell
         if (currentY == low) { columnIndex++; y = null } else y = currentY - 1
     }
 }

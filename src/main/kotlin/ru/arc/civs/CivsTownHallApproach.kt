@@ -153,10 +153,16 @@ internal class CivsTownHallApproach private constructor(
             pending.finishAt(s, 0, join.y - 1, s - direction)
             return walk + join
         }
-        val end = route.firstOrNull { depth(it) in bottom..bottom+1 && abs(lane(it)-axis)<=4 && it.y==feet.last() }
-        if (end != null) {
-            val d = depth(end)
-            val side = lane(end)-axis
+        var end = route.indexOfFirst { depth(it) in bottom..bottom+1 && abs(lane(it)-axis)<=4 && it.y==feet.last() }
+        if (end >= 0) {
+            val d = depth(route[end])
+            var side = lane(route[end])-axis
+            // A transverse street can already run back across the landing. Join it where the
+            // two walks meet, without doubling back or skipping a turn or a change of grade.
+            while (side != 0 && route.getOrNull(end + 1) == point(axis + side - side.sign, feet.last(), d)) {
+                side -= side.sign
+                end++
+            }
             val walk=downSpine(d).toMutableList()
             for (i in 1..abs(side)) {
                 val s=axis+i*side.sign
@@ -164,6 +170,19 @@ internal class CivsTownHallApproach private constructor(
                 walk.add(point(s,feet.last(),d))
             }
             return walk
+        }
+        // A higher parallel street can share the way down when a second signed branch
+        // leaves that very street and runs straight across the foot of the stairs.
+        val fork = route.indexOfFirst { depth(it) == bottom && it.y == feet.last() + 1 && abs(lane(it) - axis) in 2..4 }
+        if (fork >= 0) {
+            val across = fork + abs(lane(route[fork]) - axis)
+            val landing = point(axis, feet.last(), bottom)
+            val street = witness.branches.firstOrNull { (owner, _, _, other) ->
+                owner != branch.owner && other.getOrNull(across) == landing &&
+                    other.subList(0, fork + 1) == route.subList(0, fork + 1) &&
+                    (fork until across).all { i -> other[i].y >= other[i + 1].y }
+            }
+            if (street != null) return downSpine(bottom) + street.prefix.subList(fork, across).asReversed()
         }
         // Leave at a genuine, level side street even if its early paid turn lies alongside our flight.
         val sideStreet = route.indices.firstOrNull { i ->
@@ -382,6 +401,7 @@ internal class CivsTownHallApproach private constructor(
             listOf(levels, mergedHeights).any { heights ->
                 heights[key] == p.y && (matches(CivsSettlementLayout.pavement(p, heights)) ||
                     matches(CivsSettlementLayout.pathPavement(p, heights, style, legacyStairAtTurn = true)) ||
+                    turn && data == CivsSettlementLayout.legacyLanding(p, heights, style) ||
                     matches(CivsSettlementLayout.pathPavement(p, heights, style, turn,
                         downhill?.takeIf { heights[civsTerrainKey(it.x, it.z)] == it.y })))
             }

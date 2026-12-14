@@ -971,6 +971,21 @@ internal class CitizenPacketRoute(
 
     internal fun standingExitObstructed() { if (navigating && !searching) fail("path-changed") }
 
+    /** A single exit to the builder's newly validated stance. Resume the original trip on landing. */
+    internal fun builderCanopyDescent(from: Location, standing: CivPosition): CitizenPacketRoute? {
+        val policy = snapshotPolicy?.takeIf { it.specialTraversal } ?: return null
+        if (failure != "no-path" || from.world !== world || from.point() != origin || avoiding.isNotEmpty() || pickup != null)
+            return null
+        val end = standing.point()
+        val hook = CitizenWallGrapple(origin, end, canopyDescent = true)
+        if (!hook.wallClear(world, origin, policy.traversalAllowed) || !citizenStandable(world, standing)) return null
+        return replan(from, emptyList()).also { exit ->
+            exit.acceptSearch(CitizenSearchResult(emptyList(), 1, path = listOf(CitizenPlannedStep(end, CitizenRouteAction.GRAPPLE)),
+                continuation = true, continuationReason = "builder-canopy"))
+            exit.grapple = hook
+        }
+    }
+
     /** Keep each cast, turn and physical leg in its own packet; never cut the corner through the wall. */
     private fun moveTraversal(from: Location, entry: Waypoint, movementAllowed: (Location, Location) -> Boolean): Location? {
         val policy = snapshotPolicy?.takeIf { it.specialTraversal }
@@ -1007,6 +1022,9 @@ internal class CitizenPacketRoute(
             if (at.distanceSquared(hook.feet) > .000001 || !hook.wallClear(world, at, policy.traversalAllowed)) return changed()
             if (hook.castTicks == 0 && (!safeFeet(at) || !safeFeet(end) || !allowedSweep(at, at) || !allowedSweep(end, end) ||
                     !citizenPacketBodyClear(world, at, false) || !citizenPacketBodyClear(world, end, false))) return changed()
+            if (hook.canopyDescent && hook.castTicks == 0 && (!allowedSweep(at, hook.corner) || !allowedSweep(hook.corner, end) ||
+                    !citizenPacketSegmentClear(world, at, hook.corner, false, at, null) ||
+                    !citizenPacketSegmentClear(world, hook.corner, end, false, hook.corner, null))) return changed()
         } else if (at.y != end.y || entry.start.y != end.y || abs(floor(entry.start.x) - floor(end.x)) +
             abs(floor(entry.start.z) - floor(end.z)) > 1 || !safeFeet(at)) return changed()
         val goal = if (hook != null && !hook.cornerReached) hook.corner else end

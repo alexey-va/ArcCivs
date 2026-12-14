@@ -303,10 +303,14 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
             if (side1.feet.y != a.y || side2.feet.y != a.y) return false
             if (from.plain && next.plain && side1.plain && side2.plain) return true
         } else if (from.plain && next.plain && citizenSupportY(a.y) == citizenSupportY(b.y)) return true
-        return (a.y != b.y || citizenFlatSupportClear(a, b) { citizenPacketSupported(world, it, false) }) &&
-            citizenPacketStepClear(world, a, b, false) { x, y, z ->
-                shapes.getOrPut(CivPosition(x, y, z)) { citizenCollisionSnapshot(world, x, y, z) }
-            }
+        val supported = when {
+            a.y != b.y -> true
+            !centerSupported && a == start -> citizenFlatWalkClear(world, a, b, movingEnd = false)
+            else -> citizenFlatSupportClear(a, b) { citizenPacketSupported(world, it, false) }
+        }
+        return supported && citizenPacketStepClear(world, a, b, false) { x, y, z ->
+            shapes.getOrPut(CivPosition(x, y, z)) { citizenCollisionSnapshot(world, x, y, z) }
+        }
     }
 
     val origin = floorAt(floor(start.x).toInt(), floor(start.z).toInt(), start.y)
@@ -316,8 +320,8 @@ internal fun citizenWanderPath(world: World, start: CitizenPoint, walk: CitizenW
     val clearEdge = centerSupported && origin != null && origin.feet != start && origin.feet.y == start.y &&
         !walk.permitsStep(start, start, halfWidth)
     val first = if (centerSupported && !clearEdge) root else {
-        // A storage receipt can also leave only the edge of the feet on a higher block.
-        if (origin == null || (!clearEdge && origin.feet.y >= start.y) || !citizenPacketBodyClear(world, start, false) ||
+        // A stopped stride may need to reach the centre of its own tread or step down from a higher lip.
+        if (origin == null || origin.feet.y > start.y || !citizenPacketBodyClear(world, start, false) ||
             !edge(root.floor, origin, false) || !firstStepFree(origin.feet)) return emptyList()
         WanderNode(origin, root, 1)
     }

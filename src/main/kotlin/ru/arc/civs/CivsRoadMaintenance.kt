@@ -45,10 +45,27 @@ data class CivRoadRouteOverride(val originalRoute: List<CivPosition>, val route:
         return originalRoute.indices.filter { it < gradeEnd && originalRoute[it] != route[it] }
     }
 
-    internal fun runs(): List<IntRange> = changed().fold(mutableListOf()) { result, index ->
-        if (result.lastOrNull()?.last == index - 1) result[result.lastIndex] = result.last().first..index
-        else result += index..index
-        result
+    internal fun runs(): List<IntRange> {
+        val cuts = changed().fold(mutableListOf<IntRange>()) { result, index ->
+            if (result.lastOrNull()?.last == index - 1) result[result.lastIndex] = result.last().first..index
+            else result += index..index
+            result
+        }
+        // A new bend may abut a previously paid, straight hump. Keep each proof independently
+        // reproducible from the two stored walks; never merge it into a longer arbitrary cut.
+        if (restored != null) return cuts
+        for (i in cuts.indices.reversed()) {
+            val run = cuts[i]
+            if (run.count() !in 2..10) continue
+            val split = when {
+                bendStep(run.first..run.first) && hump(run.first + 1..run.last) -> run.first
+                bendStep(run.last..run.last) && hump(run.first until run.last) -> run.last - 1
+                else -> continue
+            }
+            cuts[i] = run.first..split
+            cuts.add(i + 1, split + 1..run.last)
+        }
+        return cuts
     }
 
     internal fun hump(run: IntRange): Boolean {
@@ -63,14 +80,15 @@ data class CivRoadRouteOverride(val originalRoute: List<CivPosition>, val route:
     internal fun terrace(run: IntRange): Boolean = restored?.any { it.matches(originalRoute, route, run) }
         ?: CivsRoadTerraces.valid(originalRoute, route, run)
 
-    /** Move a one-block descent off the low corner and onto its straight approach. */
-    internal fun descendingTurn(run: IntRange): Boolean {
-        if (run.count() != 1 || run.first < 1 || run.first + 2 > route.lastIndex) return false
+    /** Viewed from either end, the low corner needs a full row before the straight flight. */
+    internal fun bendStep(run: IntRange): Boolean {
+        if (run.count() != 1 || run.first !in 1 until route.lastIndex) return false
         val at = run.first
-        val before = originalRoute[at - 1]
         val high = originalRoute[at]
-        val corner = originalRoute[at + 1]
-        val after = originalRoute[at + 2]
+        val towardCorner = if (originalRoute[at + 1].y < high.y) 1 else -1
+        val before = route[at - towardCorner]
+        val corner = originalRoute[at + towardCorner]
+        val after = originalRoute.getOrNull(at + 2 * towardCorner) ?: return false
         return high.y == before.y && corner.y == high.y - 1 && after.y == corner.y &&
             route[at].y == corner.y &&
             (before.x == high.x && high.x == corner.x || before.z == high.z && high.z == corner.z) &&
@@ -121,7 +139,7 @@ data class CivRoadRouteOverride(val originalRoute: List<CivPosition>, val route:
                 originalRoute[at - 1].x != originalRoute[at + 1].x && originalRoute[at - 1].z != originalRoute[at + 1].z &&
                 originalRoute[at].y == originalRoute[at - 1].y + 1 && route[at].y == route[at - 1].y &&
                 route[at + 1].y in route[at].y..route[at].y + 1
-            require(turn || hump(run) || descendingTurn(run) || terrace(run))
+            require(turn || hump(run) || bendStep(run) || terrace(run))
         }
     }
 }
@@ -138,7 +156,7 @@ data class CivRoadJunction(val repairOwner: UUID, val repair: CivRoadRouteOverri
         require(owners.size in 1..4 && owners.map { it.source.id }.distinct().size == owners.size)
         val source = requireNotNull(owners.singleOrNull { it.source.id == repairOwner })
         repair.validated(city, source.source)
-        require(repair.descendingTurn(run..run) && run..run in repair.runs())
+        require(repair.bendStep(run..run) && run..run in repair.runs())
         require(source.route.size == repair.route.size)
         require(source.route.indices.filter { source.route[it] != repair.route[it] } == listOf(run))
         require(source.route[run] == repair.originalRoute[run])
@@ -198,13 +216,13 @@ data class CivRoadUpkeep(
     val route: List<CivPosition>?,
     val neighbours: List<CivPosition>,
     val routeOverride: CivRoadRouteOverride? = null,
-    /** Exact retained ROAD finish, or the original coarse dirt paid for at this approach centre. */
+    /** Exact retained ROAD finish, or the original coarse dirt recorded on this approach. */
     val authoredAfter: String? = null,
     /** Only owners sharing the complete same-grade cut; committed in the same existing receipt. */
     val linkedRouteOverrides: Map<String, CivRoadRouteOverride>? = null,
     /** Exact pre-receipt values for touched owners; absent entries previously had no override. */
     val previousRouteOverrides: Map<String, CivRoadRouteOverride>? = null,
-    /** Optional for historical receipts; new shared descending cuts retain every local paid owner. */
+    /** Optional for historical receipts; new shared bend corrections retain every local paid owner. */
     val junction: CivRoadJunction? = null,
     /** Only new Hall work can quote an outbound shared prefix and the ground between its branches. */
     val hall: CivHallApproach? = null,
@@ -218,8 +236,9 @@ data class CivRoadUpkeep(
     internal fun overrides(): Map<String, CivRoadRouteOverride> = routeOverride?.let {
         linkedRouteOverrides.orEmpty() + (source.id.toString() to it)
     }.orEmpty()
-    internal val preparedCentre get() = authoredAfter == "minecraft:coarse_dirt"
-    internal val waitingRepair get() = (hall != null || forkPartner != null || preparedCentre) &&
+    internal val preparedCap get() = authoredAfter == "minecraft:coarse_dirt"
+    internal val preparedCentre get() = preparedCap && route?.contains(floor.copy(y = floor.y + 1)) == true
+    internal val waitingRepair get() = (hall != null || forkPartner != null || preparedCap) &&
         routeOverride == null && junction == null && wallCleanup == null
 
     internal fun validated(city: Settlement) {
@@ -234,7 +253,12 @@ data class CivRoadUpkeep(
                 authoredAfter == null && hall == null && wallCleanup == null && neighbours.isEmpty() && city.contains(floor.x, floor.z))
             require(route != null && route.size in 4..256 && route.last() == source.entrance &&
                 other.route.size in 4..256 && other.route.last() == other.source.entrance)
-            require(after == CivsRoadFork.PATH && CivsRoadFork.landing(route, other.route)?.floors?.contains(floor) == true)
+            val landing = CivsRoadFork.landing(this)
+            if (landing.crossings.isNotEmpty()) {
+                validateRoadWalk(city, route, minimum = 5)
+                validateRoadWalk(city, other.route, minimum = 5)
+            }
+            require(floor in landing.floors && after == landing.finish(city.style))
             return
         }
         wallCleanup?.let { it.validated(city, this); return }
@@ -262,10 +286,12 @@ data class CivRoadUpkeep(
             require(civsTerrainKey(floor.x, floor.z) in it.columns())
             require(it.owners.any { owner -> owner.source == source })
             val target = requireNotNull(it.targets(city, after = true).singleOrNull { target -> target.floor == floor })
-            require(target.source == source && target.after == after && target.neighbours == neighbours && target.route == route)
+            require(target.source == source && target.neighbours == neighbours && target.route == route)
+            require(target.after == after || target.after == "minecraft:dirt_path" && route != null &&
+                floor in CivsSettlementLayout.turnFloors(route) && after == CivsSettlementLayout.legacyLanding(floor, profile, city.style))
         }
-        if (preparedCentre) require(!source.type.isInfrastructure && routeOverride == null && junction == null &&
-            route?.contains(floor.copy(y = floor.y + 1)) == true &&
+        if (preparedCap) require(!source.type.isInfrastructure && routeOverride == null && junction == null &&
+            route != null && CivsAutonomousTerraform.roadProfileContains(route, floor) &&
             (after == "minecraft:dirt_path" || "_stairs[" in after))
         else if (authoredAfter != null) require(route == null && source.type == BuildingType.ROAD &&
             CivsRoadMaintenance.surface(authoredAfter))
@@ -280,8 +306,8 @@ data class CivRoadUpkeep(
             require(previousRouteOverrides.orEmpty() == city.roadRouteOverrides.orEmpty().filterKeys { it in repairs })
             val previous = city.roadRouteOverrides?.get(source.id.toString())?.route ?: repair.originalRoute
             val changed = repair.route.indices.filter { repair.route[it] != previous[it] }
-            if (changed.size == 1 && repair.descendingTurn(changed.single()..changed.single()))
-                require(junction?.repair == repair && junction.repairOwner == source.id && junction.run == changed.single())
+            if (repair.runs().any { repair.bendStep(it) && it.first in changed })
+                require(changed.size == 1 && junction?.repair == repair && junction.repairOwner == source.id && junction.run == changed.single())
             require(changed.isNotEmpty() && (changed.zipWithNext().all { (a, b) -> b == a + 1 } ||
                 changed.last() - changed.first() < CivsRoadTerraces.MAX_SPAN && repair.runs().all(repair::terrace)) &&
                 route == repair.route && floor == repair.route[changed.first()].let { it.copy(y = it.y - 1) })
@@ -327,9 +353,10 @@ data class CivRoadUpkeep(
             require(after == "minecraft:cobblestone" || after.startsWith("minecraft:cobblestone_stairs[") ||
                 after == CivsSettlementLayout.pathPavement(floor, profile, city.style, legacyStairAtTurn = true) ||
                 authoredAfter?.replace("minecraft:cobblestone_stairs[", "minecraft:${CivsSettlementLayout.wood(city.style)}_stairs[") == after &&
-                    (CivsRoadMaintenance.authoredStep(floor, after, profile, city.style) ||
-                        CivsRoadMaintenance.landing(after) &&
-                            after == CivsSettlementLayout.pathPavement(floor, profile, city.style, atTurn = true)))
+                    CivsRoadMaintenance.authoredStep(floor, after, profile, city.style) ||
+                authoredAfter != null && CivsRoadMaintenance.landing(authoredAfter) &&
+                    authoredAfter == CivsSettlementLayout.legacyLanding(floor, profile, city.style) &&
+                    (after == authoredAfter || after == "minecraft:dirt_path"))
         } else {
             require(!source.type.isInfrastructure)
             validateRoadWalk(city, route, minimum = 1)
@@ -344,7 +371,9 @@ data class CivRoadUpkeep(
                 after == CivsSettlementLayout.pathPavement(floor, profile, city.style, legacyStairAtTurn = true) ||
                 after == CivsSettlementLayout.pathPavement(floor, profile, city.style,
                     atTurn = floor in CivsSettlementLayout.turnFloors(route), downhill = CivsSettlementLayout.routeDownhill(floor, route)) ||
-                after == CivsRoadMaintenance.apronCorner(source, route, floor, profile, city.style))
+                after == CivsRoadMaintenance.apronCorner(source, route, floor, profile, city.style) ||
+                CivsRoadMaintenance.landing(after) && floor in CivsSettlementLayout.turnFloors(route) &&
+                    after == CivsSettlementLayout.legacyLanding(floor, profile, city.style))
         }
     }
 
@@ -643,7 +672,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                     world.captureRoadUpkeep(city, worker, requireNotNull(work.upkeep), registerSurface)
                 else world.captureRoadUpkeepAvoiding(city, worker, requireNotNull(work.upkeep), registerSurface,
                     selection.rejectedStandings))
-                    ?.takeIf { claim?.preparedFinishAt == null || it.isPreparedCenterFinish() }
+                    ?.takeIf { claim?.preparedFinishAt == null || it.isPreparedFinish() }
                     ?.let { it.copy(inputs = inputs(city, it)) }
                     ?.takeIf { next ->
                         val batch = next.upkeep?.waitingBatch
@@ -676,7 +705,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         if (claim != null) {
             if (!budget(worker.id)) return null
             val work = world.captureRoadUpkeep(city, worker, claim.target, registerSurface)
-                ?.takeIf { claim.preparedFinishAt == null || it.isPreparedCenterFinish() }
+                ?.takeIf { claim.preparedFinishAt == null || it.isPreparedFinish() }
                 ?.let { it.copy(inputs = inputs(city, it)) }
             if (work == null) releaseBuilder(city.id) else selected[worker.id] = Selection(work)
             return work
@@ -813,7 +842,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                     original.assignment, prospective.second, target.detached())
                 return
             }
-            if (finishBuilder != null && captured?.isPreparedCenterFinish() == true) {
+            if (finishBuilder != null && captured?.isPreparedFinish() == true) {
                 val hut = requireNotNull(finishBuilder.assignment)
                 preparedFinishes[city.id] = BuilderClaim(city.owner, network, finishBuilder.id, finishBuilder.completedCycles,
                     hut, hut, target.detached(), currentTick())
@@ -823,10 +852,10 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         }
     }
 
-    private fun CivWorldWork.isPreparedCenterFinish(): Boolean {
+    private fun CivWorldWork.isPreparedFinish(): Boolean {
         val target = upkeep ?: return false
         return target.routeOverride == null && target.junction == null &&
-            target.route?.contains(target.floor.copy(y = target.floor.y + 1)) == true &&
+            (target.preparedCap || target.route?.contains(target.floor.copy(y = target.floor.y + 1)) == true) &&
             changes.any { it.position == target.floor && it.before == "minecraft:coarse_dirt" }
     }
 
@@ -921,7 +950,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         return pass.workerId == worker.id && pass.site === waitingSite(city) && batch.admits(pass.crew(city), worker, work)
     }
 
-    /** An ordinary order may yield once to a prepared center, besides already admitted work and grade checks. */
+    /** An ordinary order may yield once to a prepared surface, besides admitted work and grade checks. */
     fun admitDevelopment(city: Settlement): Boolean = admitDevelopment(city, null)
 
     fun admitDevelopment(city: Settlement, prioritySite: UUID?, reservedPlot: UUID? = null): Boolean {
@@ -1200,15 +1229,18 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                     city.roadRouteOverrides?.get(source.id.toString())?.gateDetours)
                 if (runCatching { repair.validated(city, source) }.isSuccess) return repair
             }
-            // A descending bend has the same awkward stair cluster on the opposite side:
-            // lower the last straight cell so the whole flight ends before the corner.
+            // A step immediately beside a low bend splits the two shoulders across different rows.
+            // Keep the last approach to a side-fed door under the entrance layout's control.
             for (at in 1 until route.lastIndex - 1) {
-                if (route[at].y != route[at + 1].y + 1) continue
+                val towardCorner = if (route[at].y == route[at + 1].y + 1) 1 else -1
+                val beyond = route.getOrNull(at + 2 * towardCorner) ?: continue
+                if (route[at].y != route[at + towardCorner].y + 1 ||
+                    route[at].x == beyond.x || route[at].z == beyond.z) continue
                 val lowered = route.toMutableList()
                 lowered[at] = lowered[at].copy(y = lowered[at].y - 1)
                 val repair = CivRoadRouteOverride(city.roadRouteOverrides?.get(source.id.toString())?.originalRoute ?: route.toList(), lowered,
                     city.roadRouteOverrides?.get(source.id.toString())?.gateDetours)
-                if (repair.descendingTurn(at..at) && runCatching { repair.validated(city, source) }.isSuccess) return repair
+                if (repair.bendStep(at..at) && runCatching { repair.validated(city, source) }.isSuccess) return repair
             }
             return null
         }
@@ -1299,7 +1331,9 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                         original.filter { (_, profile) -> profile[civsTerrainKey(before.floor.x, before.floor.z)] == before.floor }
                             .flatMap { (route, profile) ->
                                 val heights = profile.mapValues { it.value.y }
-                                listOf(CivsSettlementLayout.pavement(before.floor, heights),
+                                listOfNotNull(CivsSettlementLayout.pavement(before.floor, heights),
+                                    if (before.floor in CivsSettlementLayout.turnFloors(route))
+                                        CivsSettlementLayout.legacyLanding(before.floor, heights, city.style) else null,
                                     CivsSettlementLayout.pathPavement(before.floor, heights, city.style, legacyStairAtTurn = true),
                                     CivsSettlementLayout.pathPavement(before.floor, heights, city.style,
                                         atTurn = before.floor in CivsSettlementLayout.turnFloors(route),
@@ -1335,10 +1369,10 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                     CivsSettlementLayout.pathPavement(floor, profile, city.style,
                         atTurn = floor in turns,
                         downhill = CivsSettlementLayout.routeDownhill(floor, repair.originalRoute))) +
-                    listOfNotNull(priorProfile[civsTerrainKey(floor.x, floor.z)]?.takeIf { it == floor.y }?.let {
-                        CivsSettlementLayout.pathPavement(floor, priorProfile, city.style,
-                            atTurn = floor in turns)
-                    })
+                    listOfNotNull(if (floor in turns) CivsSettlementLayout.legacyLanding(floor, profile, city.style) else null,
+                        priorProfile[civsTerrainKey(floor.x, floor.z)]?.takeIf { it == floor.y }?.let {
+                            CivsSettlementLayout.pathPavement(floor, priorProfile, city.style, atTurn = floor in turns)
+                        })
             }
             repair.restored?.forEach { it.addPreviousPavement(city.style, result) }
             return result
@@ -1393,7 +1427,8 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                 it.before == "minecraft:coarse_dirt" && it.after == upkeep.after } == true)
             if (upkeep.forkPartner != null) {
                 val cell = changes.single()
-                require(cell.position == upkeep.floor && cell.after == upkeep.after && CivsRoadFork.replaceable(cell.before))
+                require(cell.position == upkeep.floor && cell.after == upkeep.after &&
+                    CivsRoadFork.landing(upkeep).replaceable(upkeep.floor, cell.before))
                 return
             }
             if (CivsGateSharedApproaches.repair(city, upkeep) != null && upkeep.wallCleanup == null) {
@@ -1471,9 +1506,16 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                 if (forecourt) require(foundation.isEmpty())
                 if (floor != null) require(if (forecourt) forecourtSoil(floor.before) else bankBefore(floor.before))
             }
-            if (floor != null && landing(floor.before) && upkeep.after == "minecraft:dirt_path" && upkeep.route != null &&
-                CivsEntrancePath.from(upkeep.source, upkeep.route)?.oldTurn == upkeep.floor)
-                require(floor.before == "minecraft:${CivsSettlementLayout.wood(city.style)}_planks")
+            if (floor != null && floor.before.endsWith("_planks") && upkeep.after == "minecraft:dirt_path") {
+                val route = upkeep.route
+                val original = city.roadRouteOverrides?.get(upkeep.source.id.toString())?.originalRoute ?: route
+                val oldTurn = route != null && CivsEntrancePath.from(upkeep.source, route)?.oldTurn == upkeep.floor
+                val gradedTurn = original != null && upkeep.floor in CivsSettlementLayout.turnFloors(original) &&
+                    floor.before == CivsSettlementLayout.legacyLanding(upkeep.floor,
+                        CivsAutonomousTerraform.roadProfile(original).mapValues { it.value.y }, city.style)
+                require(floor.before == upkeep.authoredAfter || gradedTurn ||
+                    oldTurn && floor.before == "minecraft:${CivsSettlementLayout.wood(city.style)}_planks")
+            }
             val cover = column.filter { it.position != upkeep.floor }
             val clearance = (1..MAX_CLEARANCE).map { dy ->
                 cover.firstOrNull { it.position == upkeep.floor.copy(y = upkeep.floor.y + dy) }?.before ?: "minecraft:air"
@@ -1533,7 +1575,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                 actual.asString == "minecraft:grass_block[snowy=true]"
             else CivsTerrainPolicy.sameConstructionState(actual, expected) &&
                 (upkeep.route == null || expected !is Stairs || actual is Stairs && actual.shape == expected.shape ||
-                    expected.shape == Stairs.Shape.STRAIGHT &&
+                    expected.shape == Stairs.Shape.STRAIGHT && upkeep.forkPartner == null &&
                         CivsEntrancePath.from(upkeep.source, upkeep.route)?.stair(upkeep.floor) != true)
 
         /** The extra apron can meet an old side flight at two low edges; retain its ordered facing. */
@@ -1628,15 +1670,18 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                     CivsWorksiteLayouts.isField(it, floor.x, floor.z)
             }
             var deferredDescent: CivRoadDescentDeferral? = null
-            fun approachFinish(floor: CivPosition, profile: Map<Long, Int>, route: List<CivPosition>): String? {
+            fun approachFinish(floor: CivPosition, profile: Map<Long, Int>, route: List<CivPosition>,
+                crossings: Set<Long> = emptySet()): String? {
                 val atTurn = floor in CivsSettlementLayout.turnFloors(route)
                 val downhill = CivsSettlementLayout.routeDownhill(floor, route)
                 val available = downhill?.takeIf { profile[civsTerrainKey(it.x, it.z)] == it.y }
                 val finish = CivsSettlementLayout.pathPavement(floor, profile, city.style, atTurn, available)
                 // A proved full turn landing stays valid. A straight stair needs its exact ordered descent.
-                if (downhill == available || atTurn && landing(finish)) return finish
+                if (downhill == available || atTurn) return finish
+                val key = civsTerrainKey(requireNotNull(downhill).x, downhill.z)
+                if (key in crossings && profile[key] == floor.y) return finish
                 deferredDescent = deferredDescent?.let { it.copy(count = it.count + 1) }
-                    ?: CivRoadDescentDeferral(floor, requireNotNull(downhill), 1)
+                    ?: CivRoadDescentDeferral(floor, downhill, 1)
                 return null
             }
             // Every accepted centreline wins before any shoulder. Never regrade another paid route.
@@ -1650,12 +1695,12 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                 }
             }
             // Existing centrelines and authored roads stay at their paid heights. A previously
-            // accepted descending-turn repair owns its lowered shared shoulder on subsequent scans.
+            // accepted bend repair owns its lowered shared shoulder on subsequent scans.
             access.routes.forEach { (id, route) ->
                 val override = city.roadRouteOverrides?.get(id.toString()) ?: return@forEach
-                if (override.runs().none(override::descendingTurn)) return@forEach
+                if (override.runs().none(override::bendStep)) return@forEach
                 val source = city.building(id) ?: return@forEach
-                val loweredShoulders = override.runs().filter(override::descendingTurn).flatMap { run ->
+                val loweredShoulders = override.runs().filter(override::bendStep).flatMap { run ->
                     val before = override.route.toMutableList().also { it[run.first] = override.originalRoute[run.first] }
                     val prior = CivsAutonomousTerraform.roadProfile(before)
                     routeProfiles.getValue(id).filter { (key, p) -> prior[key]?.y?.let { it > p.y } == true }.keys
@@ -1679,9 +1724,15 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                     if (floor.y != standing.y - 1) ambiguous += key
                 }
             }
+            val hall = access.hallApproach(city)
+            val hallColumns = hall?.columns.orEmpty()
+            val forks = if (restrictTo == null) CivsRoadFork.targets(city, access, accessContext, routeProfiles,
+                hallColumns.keys + roadColumns + ambiguous, ::excluded) else emptyList()
+            // An optional terrace must not reserve or regrade a paid crossing.
+            val crossingColumns = forks.filter { stair.matches(it.after) }.mapTo(hashSetOf()) { civsTerrainKey(it.floor.x, it.floor.z) }
             val held = hashSetOf<Long>()
             fun junction(source: CivBuilding, repair: CivRoadRouteOverride, at: Int): CivRoadJunction? {
-                if (!repair.descendingTurn(at..at)) return null
+                if (!repair.bendStep(at..at)) return null
                 val keys = CivsAutonomousTerraform.roadProfile(repair.route.subList(at - 1, at + 2)).keys
                 val owners = access.routes.filter { (id, _) -> routeProfiles.getValue(id).keys.any { it in keys } }
                 if (owners.size !in 1..4 || owners.keys.any { city.building(it)?.type?.isInfrastructure != false }) return null
@@ -1692,7 +1743,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             }
             val retainedJunctions = if (!proposeCuts) emptyList() else city.roadRouteOverrides.orEmpty().flatMap { (id, repair) ->
                 val source = city.building(UUID.fromString(id)) ?: return@flatMap emptyList()
-                repair.runs().filter(repair::descendingTurn).mapNotNull { junction(source, repair, it.first) }
+                repair.runs().filter(repair::bendStep).mapNotNull { junction(source, repair, it.first) }
             }
             val unavailable = CivsRoadGrounds.unavailable(city, access)
             val aprons by lazy(LazyThreadSafetyMode.NONE) {
@@ -1706,7 +1757,11 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                         val grades = humpOverrides(city, source, current).ifEmpty { terraceOverrides(city, source, current) }
                         val admissible = if (capture == null || grades.isEmpty()) grades
                             else grades.filterNot { flattensMeadow(capture, current, it.route) }
-                        admissible.ifEmpty { listOfNotNull(turnOverride(city, source, current)) }
+                        // A blocked terrace near the Hall must not starve a distant bend on the same road.
+                        val bend = turnOverride(city, source, current)
+                        if (bend == null || admissible.any { grade ->
+                                current.indices.any { i -> grade.route[i] != current[i] && bend.route[i] != current[i] }
+                            }) admissible else admissible + bend
                     }
                     val repairs = ordinary.ifEmpty { CivsRoadGrounds.proposals(city, capture, current) }
                     repairs.mapNotNull candidate@ { repair ->
@@ -1716,8 +1771,8 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                         val until = changes.last() + 2
                         val beforeSection = current.subList(from, until)
                         val afterSection = repair.route.subList(from, until)
-                        val descending = changes.size == 1 && repair.descendingTurn(changes.single()..changes.single())
-                        val witness = if (descending) junction(source, repair, changes.single()) ?: return@candidate null else null
+                        val bendStep = changes.size == 1 && repair.bendStep(changes.single()..changes.single())
+                        val witness = if (bendStep) junction(source, repair, changes.single()) ?: return@candidate null else null
                         val oldProfile = routeProfiles[source.id].orEmpty()
                         val corrected = CivsAutonomousTerraform.roadProfile(repair.route)
                         val altered = corrected.filter { (key, point) -> oldProfile[key] != point && !excluded(point) }
@@ -1726,7 +1781,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                                 access.reservedFortificationPorts.any { box -> altered.values.any { CivsAutonomousGeometry.horizontalContains(box, it) } }))
                             return@candidate null
                         if (changes.any { excluded(repair.route[it]) } ||
-                            altered.any { (key, _) -> key in unavailable || key in ambiguous || key in roadColumns || routeProfiles.any { (id, profile) ->
+                            altered.any { (key, _) -> key in unavailable || key in ambiguous || key in roadColumns || key in crossingColumns || routeProfiles.any { (id, profile) ->
                                 city.building(id)?.type == BuildingType.ROAD && key in profile
                             } }) return@candidate null
                         val linked = linkedMapOf<String, CivRoadRouteOverride>()
@@ -1740,8 +1795,8 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                                 if (ground != null && altered.keys.any { it in otherProfile }) return@candidate null
                                 continue
                             }
-                            if (descending && conflicts.all { (key, point) -> sharedShoulder(key, point, otherRoute, otherProfile) }) continue
-                            if (descending) return@candidate null // This repair never changes a foreign centreline.
+                            if (bendStep && conflicts.all { (key, point) -> sharedShoulder(key, point, otherRoute, otherProfile) }) continue
+                            if (bendStep) return@candidate null // This repair never changes a foreign centreline.
                             val index = otherRoute.windowed(beforeSection.size).indexOfFirst {
                                 it == beforeSection || it == beforeSection.asReversed()
                             }
@@ -1766,7 +1821,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                         // A shared shoulder is safe only when every exact retained owner agrees after replacement.
                         if (altered.any { (key, point) -> finalProfiles.any { (id, profile) ->
                                 profile[key]?.y?.let { y -> y != point.y } == true &&
-                                    !(descending && sharedShoulder(key, point, finalAccess.routes.getValue(id), profile))
+                                    !(bendStep && sharedShoulder(key, point, finalAccess.routes.getValue(id), profile))
                             } }) return@candidate null
                         val retained = finalAccess.standing(city, source.id, accessContext)
                         if (altered.any { (key, point) -> retained[key]?.let { it.y - 1 != point.y } == true }) return@candidate null
@@ -1820,11 +1875,16 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                 }
             }
 
-            val hall = access.hallApproach(city)
-            val hallColumns = hall?.columns.orEmpty()
-            val forkTargets = if (restrictTo == null) CivsRoadFork.targets(city, access, accessContext, routeProfiles,
-                hallColumns.keys + roadColumns + ambiguous + held, ::excluded) else emptyList()
-            val forkColumns = forkTargets.mapTo(hashSetOf()) { civsTerrainKey(it.floor.x, it.floor.z) }
+            val forkPlan = if (forks.none { civsTerrainKey(it.floor.x, it.floor.z) in held }) forks
+                else CivsRoadFork.targets(city, access, accessContext, routeProfiles,
+                    hallColumns.keys + roadColumns + ambiguous + held, ::excluded)
+            val forkColumns = forkPlan.mapTo(hashSetOf()) { civsTerrainKey(it.floor.x, it.floor.z) }
+            val forkTargets = if (city.constructionQueue.isNullOrEmpty()) forkPlan else emptyList()
+            // The higher shoulder of a crossing no longer descends into the old notch.
+            for (target in forkPlan) {
+                val key = civsTerrainKey(target.floor.x, target.floor.z)
+                if (key in crossingColumns) floors[key] = target.floor
+            }
             for ((key, floor) in hallColumns) floors[key] = floor
             val hallTargets = hall?.surfaces.orEmpty().mapNotNull { (floor, after) ->
                 if (restrictTo != null && civsTerrainKey(floor.x, floor.z) !in restrictTo) return@mapNotNull null
@@ -1843,13 +1903,16 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                         route, emptyList()).also { it.validated(city) }
                 }
             }.distinctBy { it.floor }
+            val preparedCaps = access.sharedRoadCaptures.mapValues { (id, capture) ->
+                capture.preparedFor(access.routes[id].orEmpty())
+            }
             val targets = candidates.mapNotNull { (key, candidate) ->
                 if (key in hallColumns || key in forkColumns) return@mapNotNull null
                 val (source, floor) = candidate
                 val yard = forecourts[source.id]
                 val route = access.routes[source.id].takeIf { source.type != BuildingType.ROAD }
-                val capturedCentre = !source.type.isInfrastructure && access.sharedRoadCaptures[source.id]?.preparedCentres?.contains(floor) == true &&
-                    floor.copy(y = floor.y + 1) in route.orEmpty()
+                val captured = !source.type.isInfrastructure && route != null && floor in preparedCaps[source.id].orEmpty()
+                val capturedCentre = captured && key in centreColumns && floor.copy(y = floor.y + 1) in route.orEmpty()
                 // An optional regrade can be impossible over a cavity. The paid existing
                 // centre keeps its own finish until a builder actually commits that regrade.
                 if (restrictTo != null && key !in restrictTo || key in ambiguous || key in held && !capturedCentre ||
@@ -1863,15 +1926,19 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                 // ROAD transit is a profile, not an ordered route. Preserve its captured facing or landing.
                 val saved = authoredFinishes[key].takeIf { source.type == BuildingType.ROAD }
                 val authored = saved?.replace("minecraft:cobblestone_stairs[", "minecraft:${CivsSettlementLayout.wood(city.style)}_stairs[")
-                if (authored != null && !authoredStep(floor, authored, profile, city.style) &&
-                    !(landing(authored) && authored == CivsSettlementLayout.pathPavement(floor, profile, city.style, atTurn = true)))
-                    return@mapNotNull null
-                val finish = authored ?: yard?.get(floor) ?: entrance?.surface(floor, city.style) ?: if (route == null)
+                val finish = when {
+                    authored == null -> null
+                    authoredStep(floor, authored, profile, city.style) -> authored
+                    landing(authored) && authored == CivsSettlementLayout.legacyLanding(floor, profile, city.style) -> "minecraft:dirt_path"
+                    else -> return@mapNotNull null
+                } ?: yard?.get(floor) ?: entrance?.surface(floor, city.style) ?: if (route == null)
                     CivsSettlementLayout.pathPavement(floor, profile, city.style, legacyStairAtTurn = source.type == BuildingType.ROAD)
                 else apronCorner(source, route, floor, profile, city.style)
-                    ?: approachFinish(floor, profile, route) ?: return@mapNotNull null
+                    ?: approachFinish(floor, profile, route, crossingColumns) ?: return@mapNotNull null
                 val junction = retainedJunctions.firstOrNull { key in it.columns() && it.owners.any { owner -> owner.source == source } }
-                val prepared = capturedCentre && junction == null && (finish == "minecraft:dirt_path" || stair.matches(finish))
+                val prepared = captured && junction == null && (capturedCentre ||
+                    key !in centreColumns && routeProfiles[source.id]?.get(key) == floor && yard?.containsKey(floor) != true) &&
+                    (finish == "minecraft:dirt_path" || stair.matches(finish))
                 if (key in held && !prepared) return@mapNotNull null
                 CivRoadUpkeep(city.id, city.worldId, city.owner, source.id, source, floor, finish,
                     route?.toList(), neighbours.toList(), authoredAfter = if (prepared) "minecraft:coarse_dirt" else saved,

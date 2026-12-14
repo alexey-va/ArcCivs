@@ -52,9 +52,9 @@ class CivsRoadWaitingBatchTest : FunSpec({
         }
     }
 
-    test("one builder pays a captured repair while the 188th house row lacks one spruce log") {
+    for (lane in 0..1) test("one builder pays a captured repair in lane $lane while the 188th house row lacks one spruce log") {
         serviceScenario { service ->
-            val h = WaitingHouse(service = service)
+            val h = WaitingHouse(service = service, lane = lane)
             val worker = h.city.workers.first()
             citizenPlan(h.city, worker)?.idleReason shouldBe "waiting-materials"
             h.observe()
@@ -271,7 +271,7 @@ class CivsRoadWaitingBatchTest : FunSpec({
 })
 
 private class WaitingHouse(bags: List<Int> = listOf(4, 1, 3), registerSurface: ((UUID, CivPosition) -> Unit)? = null,
-    service: ServiceScenario? = null) {
+    service: ServiceScenario? = null, lane: Int = 0) {
     private val base = roadAdmissionCity().let { if (service == null) it else it.copy(worldId = service.world.uid) }
     private val route = (0..4).map { CivPosition(0, 64, it) }
     private val source = base.buildings.last().copy(type = BuildingType.HOUSE, transit = null, entrance = route.last(),
@@ -288,7 +288,7 @@ private class WaitingHouse(bags: List<Int> = listOf(4, 1, 3), registerSurface: (
         val worker = base.workers.single().copy(id = UUID(0, 40L + index), name = "Builder ${index + 1}")
         CivsEquipment.replace(worker, List(CivsEquipment.SLOTS) { if (it == CivsEquipment.BAG) CivResidentItem("COBBLESTONE", amount) else null })
     }))
-    private val floor = route[1].copy(y = 63)
+    private val floor = route[1].copy(x = lane, y = 63)
     private val terrain = CivTerraformPlan(source.bounds, listOf(CivPlanBlock(floor, "minecraft:dirt", "minecraft:coarse_dirt")), route, 63, 0, 0)
     private val paid = CivPlacementPlan(source.id, city.id, city.worldId, source, emptyList(), capturedSha256 = "a".repeat(64), terrain = terrain)
     val housePlan = CivPlacementPlan(order.id, city.id, city.worldId, building, emptyList(),

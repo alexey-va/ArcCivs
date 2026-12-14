@@ -40,6 +40,7 @@ internal abstract class CivsWorldScan<T>(
     protected lateinit var world: World
     protected val seen = HashSet<CivPosition>()
     private val seenTerrain = HashSet<CivPosition>()
+    private var farmPlatform: CivsAutonomousTerraform.FarmPlatform? = null
     private val treeSupports = HashMap<Long, CivPosition>()
     private var treeProbe: CivPosition? = null
     private var treeProbeDepth = 0
@@ -239,6 +240,22 @@ internal abstract class CivsWorldScan<T>(
         return false
     }
 
+    protected fun captureTerraformCell(column: CivTerraformColumn, y: Int, available: Boolean = true): CivTerraformCell {
+        val position = CivPosition(column.x, y, column.z)
+        val block = read(position)
+        val data = block.blockData
+        val cover = building.type == BuildingType.TOWN_HALL && column.platformShoulderFrom != null &&
+            column.groundY < column.floorY && y == column.floorY + 1 && CivsAutonomousTerraform.hallCover(data.asString)
+        val after = if (cover) Material.AIR else column.shoulderChange(y)?.let { parse(it).material }
+        val safe = !column.retainsClearance && available && naturalTerraform(block) && ownerCanModify(block, after) &&
+            (after == null || platformEdgeNeighborhood(block, after, inspectCutTop = false)) && try {
+            checkTerrainOwnership(position); true
+        } catch (_: CivsRejection) { false }
+        return CivTerraformCell(position, data.asString, safe,
+            !CivsTerrainPolicy.naturalLeaves(data) && (column.preserve || !block.type.hasGravity()) &&
+                (if (column.preserve) routeTerraformSupport(block) else fullTerraformSupport(block)), passableTerraform(block))
+    }
+
     /** Missing optional witnesses veto the shoulder without loading their chunks. */
     protected fun platformEdgeNeighborhood(block: Block, after: Material, inspectCutTop: Boolean): Boolean {
         val p = CivPosition(block.x, block.y, block.z)
@@ -252,7 +269,8 @@ internal abstract class CivsWorldScan<T>(
             if (neighbor.isLiquid || (data as? Waterlogged)?.isWaterlogged == true || type in PLATFORM_EDGE_AQUATIC) return false
             if (!after.isAir || face == BlockFace.DOWN) continue
             if (face == BlockFace.UP) {
-                if (inspectCutTop || type !in CivsTerrainPolicy.PLATFORM_EDGE_GROUND) return false
+                if (inspectCutTop || type !in CivsTerrainPolicy.PLATFORM_EDGE_GROUND &&
+                    !(building.type == BuildingType.TOWN_HALL && CivsAutonomousTerraform.hallCover(data.asString))) return false
             } else if (!type.isOccluding && data !is Chest && type !in PLATFORM_EDGE_GROUNDED_COVER) return false
         }
         return true
@@ -268,10 +286,16 @@ internal abstract class CivsWorldScan<T>(
         requireCivs(terrain.bounds.contains(cell.position.x, cell.position.y, cell.position.z) &&
             seenTerrain.add(cell.position) && (cell.position != building.control ||
                 cell.after == "minecraft:air" && retargetSource != null), "invalid-plan")
-        if (cell.position in terrain.platformEdgeCells.orEmpty())
-            requireCivs(CivsAutonomousTerraform.validPlatformEdgeCell(building, cell), "invalid-plan")
+        val edge = cell.position in terrain.platformEdgeCells.orEmpty()
+        if (edge) {
+            if (building.type == BuildingType.FARM && farmPlatform == null) farmPlatform = CivsAutonomousTerraform.farmPlatform(building)
+            requireCivs(CivsAutonomousTerraform.validPlatformEdgeCell(building, cell, terrain.route.isEmpty(), farmPlatform), "invalid-plan")
+        }
         val source = terrain.route.firstOrNull()
-        if (source == null) {
+        if (source == null && edge) {
+            requireCivs(currentCity()?.let { civsFoundingHall(it, building) } == true && terrain.groundY == building.anchor.y,
+                "invalid-plan")
+        } else if (source == null) {
             val p = cell.position
             val footprint = CivsAutonomousGeometry.horizontalContains(building.bounds, p)
             val entrance = p.x == building.entrance.x && p.z == building.entrance.z

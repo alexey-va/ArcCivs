@@ -99,7 +99,7 @@ internal sealed class CivsPlacementScan<T>(
             platformEdgeCells = terrain.platformEdgeCells?.toSet())
         private val paidGateFloors = terraform?.paidGateFloors.orEmpty().toSet()
         private val paidGateCells = civsPaidGateFloorCells(building, terraform?.paidGateFloors.orEmpty())
-        private val terrainOverlay = terraform?.blocks.orEmpty().associateBy { it.position }
+        private val terrainOverlay = terraform?.blocks.orEmpty().associateByTo(HashMap()) { it.position }
         private val requiredGrass = terraform?.requiredGrass.orEmpty().toSet()
         private val terrainBlocks = ArrayList<CivPlanBlock>()
         private val waterColumns = civsWaterFoundationColumns(building, terraform?.waterFoundations.orEmpty(), terraform?.blocks.orEmpty())
@@ -281,13 +281,17 @@ internal sealed class CivsPlacementScan<T>(
                             if (!platformEdgeNeighborhood(block, after.material, inspectCutTop = top !in plan.platformEdgeCells.orEmpty()))
                                 rejectAt("platform-edge-obstructed", block)
                             val support = cell.position.copy(y = cell.position.y - 1)
-                            if (block.type.isAir && support !in plan.platformEdgeCells.orEmpty() && !platformEdgeSupport(block))
+                            if ((block.type.isAir || !after.material.isAir && CivsAutonomousTerraform.hallCover(current)) &&
+                                support !in plan.platformEdgeCells.orEmpty() && !platformEdgeSupport(block))
                                 rejectAt("platform-edge-support", block)
                         }
                         terrainBlocks += cell
                     } else {
                         // Ordinary terrain acceptance may refresh a permitted natural before image.
-                        terrainBlocks += cell.copy(before = current, after = after.asString)
+                        val accepted = cell.copy(before = current, after = after.asString)
+                        terrainBlocks += accepted
+                        if (plan.route.isEmpty() && !plan.platformEdgeCells.isNullOrEmpty() && cell != accepted)
+                            terrainOverlay[cell.position] = accepted
                     }
                     return
                 }
@@ -301,6 +305,11 @@ internal sealed class CivsPlacementScan<T>(
                 checkPreservedControl()
                 loweredWallStep?.let { validateWallApproach(requireNotNull(terraform), requireNotNull(wallApproach), it) }
                 requireCivs(blocks.isNotEmpty(), "invalid-plan")
+                terraform?.let { plan ->
+                    if (plan.route.isEmpty() && !plan.platformEdgeCells.isNullOrEmpty())
+                        requireCivs(CivsAutonomousTerraform.linkedHallEdges(building, plan.platformEdgeCells, terrainOverlay),
+                            "invalid-plan")
+                }
                 val captured = CivPlacementPlan(UUID.randomUUID(), cityId, worldId, building, blocks.toList(),
                     terrain = terraform?.copy(blocks = terrainBlocks.toList()), adminPlacement = adminPlacement)
                 civsValidateWaterFoundations(captured)

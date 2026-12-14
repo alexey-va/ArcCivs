@@ -57,9 +57,17 @@ internal data class CivSharedRoadCapture(val source: CivBuilding, val capture: C
             (it.before == CivsEntrancePath.GRASS || it.before == "minecraft:grass_block" ||
                 it.before == "minecraft:grass_block[snowy=true]") }.mapTo(hashSetOf()) { it.position }
     }
-    val preparedCentres by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        val centres = route.mapTo(hashSetOf()) { it.copy(y = it.y - 1) }
-        pavement.filter { it.after == "minecraft:coarse_dirt" && it.position in centres }.mapTo(hashSetOf()) { it.position }
+    // The retained projection already excludes unchanged cells, buried fill and other columns.
+    private val preparedCaps by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        pavement.asSequence().filter { it.after == "minecraft:coarse_dirt" }.mapTo(hashSetOf()) { it.position }
+    }
+
+    /** A later regrade may retain an original centre. Its new shoulders need their own work. */
+    fun preparedFor(current: List<CivPosition>): Set<CivPosition> {
+        if (current == route) return preparedCaps
+        val centres = current.toHashSet()
+        return route.asSequence().filter { it in centres }.map { it.copy(y = it.y - 1) }
+            .filterTo(hashSetOf()) { it in preparedCaps }
     }
 }
 

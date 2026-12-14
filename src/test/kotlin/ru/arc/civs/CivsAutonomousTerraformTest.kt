@@ -15,6 +15,32 @@ import org.bukkit.Bukkit
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.arc.civs.CivsAutonomousTerraform.Node
 
+class CivsRoadForkDraftTest : FunSpec({
+    test("an upper T junction keeps the full paid lower roadbed level until the three treads are funded") {
+        val base = terraceCity()
+        val lower = (0..11).map { CivPosition(0, 65, it) } + CivPosition(-1, 65, 11) +
+            (-2 downTo -16).map { CivPosition(it, 66, 11) }
+        val builder = terraceBuilder(base, ground = 65, distance = 21)
+        val upper = (0 downTo -2).map { CivPosition(it, 65, 0) } +
+            (1..15).map { CivPosition(-2, if (it == 1) 65 else 66, it) } +
+            CivPosition(-1, 66, 15) + (15..21).map { CivPosition(0, 66, it) }
+        val paid = builder.copy(id = UUID(0, 507), type = BuildingType.FORESTER, phase = BuildingPhase.ACTIVE,
+            rotation = 270, control = null, anchor = lower.last().copy(y = 65), entrance = lower.last(),
+            bounds = CivBox(CivPosition(-28, 62, 5), CivPosition(-17, 74, 17)))
+        val city = base.copy(buildings = base.buildings + paid)
+        val plan = CivPlacementPlan(paid.id, city.id, city.worldId, paid, emptyList(), capturedSha256 = "a".repeat(64),
+            terrain = CivTerraformPlan(paid.bounds, emptyList(), lower, 65, 0, 0))
+        val surface = terraceSurface { x, z -> if (x <= -2 && z > 1 || z >= 15) 65 else 64 }
+        val draft = CivsAutonomousTerraform.draft(city, CivTerraformOption(builder, 0), surface,
+            CivAutonomousAccess.from(city, listOf(plan)), reservedRoute = upper)
+        draft.route shouldBe upper
+        val changes = CivsAutonomousTerraform.materialize(draft, terraceCapture(draft, surface)).blocks
+        changes.filter { it.position.x == -1 && it.position.z in 10..12 } shouldBe emptyList()
+        draft.columns.single { it.x == -2 && it.z == 11 }.preserve shouldBe true
+        draft.columns.single { it.x == -1 && it.z == 9 }.groundY shouldBe 65
+    }
+})
+
 class CivsAutonomousTerraformTest : FunSpec({
     test("road columns retain insertion order and choose the lower shoulder across a turn at zero") {
         val route = listOf(CivPosition(-1, 65, 0), CivPosition(0, 65, 0), CivPosition(0, 64, 1))
@@ -77,11 +103,14 @@ class CivsAutonomousTerraformTest : FunSpec({
         val shoulders = prepared.columns.filter { it.platformShoulderFrom != null }
         prepared shouldBe draft()
         prepared.route shouldBe route
-        (shoulders.size in 1..96) shouldBe true
+        // A three-block drop needs two steps plus at most one extra shelf around this 13x13 pad.
+        (shoulders.size in 1..(19 * 19 - 13 * 13)) shouldBe true
         shoulders.all { it.groundY - it.floorY in 1..2 && it.supportY == it.floorY } shouldBe true
         shoulders.none { civsTerrainKey(it.x, it.z) in CivsAutonomousTerraform.roadProfile(route) } shouldBe true
         shoulders.none { it.x in -8..-7 && it.z == 24 } shouldBe true
-        shoulders.none { it.x == 8 && it.z in setOf(19, 31) } shouldBe true
+        shoulders.filter { it.x == 8 && it.z in setOf(19, 31) }.size shouldBe 2
+        shoulders.single { it.x == 7 && it.z == 32 }.groundY shouldBe 66
+        shoulders.single { it.x == 9 && it.z == 24 }.groundY shouldBe 65
         val inner = shoulders.single { it.x == 7 && it.z == 24 }
         val outer = shoulders.single { it.x == 8 && it.z == 24 }
         inner.groundY shouldBe 66
@@ -100,7 +129,7 @@ class CivsAutonomousTerraformTest : FunSpec({
 
         val oneDenied = cells + (innerTop to cells.getValue(innerTop).copy(safe = false))
         val fallback = CivsAutonomousTerraform.materialize(prepared, oneDenied)
-        fallback.blocks shouldBe terrain.blocks.filterNot { it.position.x in 7..8 && it.position.z == 24 }
+        fallback.blocks shouldBe terrain.blocks.filterNot { it.position.x in 7..9 && it.position.z == 24 }
         val shoulderKeys = shoulders.mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }
         val denied = cells.mapValues { (point, cell) ->
             if (civsTerrainKey(point.x, point.z) in shoulderKeys) cell.copy(safe = false) else cell

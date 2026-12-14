@@ -1,0 +1,179 @@
+import json
+import unittest
+
+from audit_settlement_terrain import audit
+
+
+def block(x, y, z, name="dirt_path", **props):
+    return dict(x=x, y=y, z=z, name=name, properties=props)
+
+
+def features(blocks, **options):
+    return audit([{"blocks": blocks}], **options)["findings"]
+
+
+def rim_layout():
+    building = dict(type="TOWN_HALL", phase="ACTIVE", anchor={"y": 8},
+                    actual_bounds={"min": {"x": -2, "z": 0}, "max": {"x": 1, "z": 1}})
+    columns = [dict(x=x, z=z, loaded=True, natural=True, ground_y=y, dirt_path=False)
+               for z, row in enumerate([[10, 11, 10, 8], [8]*4, [8]*4, [6, 4, 6, 7]], -1)
+               for x, y in enumerate(row, -2)]
+    return dict(buildings=[building], surface=dict(columns=columns), city=dict(name="private"))
+
+
+class TerrainAuditTest(unittest.TestCase):
+    def test_notch_at_join_with_one_open_side_and_solid_floor(self):
+        sides = [block(-1, 8, 0), block(1, 7, 0), block(0, 8, -1), block(0, 8, 1)]
+        low = block(0, 7, 0)
+        notch, = features(sides + [low])
+        self.assertEqual((notch["kind"], notch["at"], len(notch["higher_neighbours"])),
+                         ("road_notch", [0, 7, 0], 3))
+        for top in [block(0, 8, 0), block(0, 8, 0, "oak_stairs", facing="west")]:
+            self.assertEqual(features(sides + [low, top]), [])
+
+    def test_an_old_tread_behind_the_notch_does_not_hide_the_two_high_shoulders(self):
+        # Auto1, relative to (12256, 66, 9658). The builder paved one cell too far west.
+        for facing, (dx, dz) in {"west": (-1, 0), "south": (0, 1)}.items():
+            old = block(dx, 8, dz, "spruce_stairs", facing=facing)
+            path = [block(0, 7, 0, "coarse_dirt"), block(-dx, 7, -dz, "coarse_dirt")]
+            edges = [block(dz, 8, dx, "coarse_dirt"), block(-dz, 8, -dx, "coarse_dirt")]
+            notch, = features(path + edges + [old])
+            self.assertEqual((notch["kind"], notch["at"], notch["stair"]),
+                             ("stair_notch", [0, 7, 0], [dx, 8, dz]))
+            self.assertEqual(features(path + edges[:1] + [old]), [])
+            self.assertEqual(features(path + edges + [block(dx, 8, dz, "spruce_stairs")]), [])
+            self.assertEqual(features(path + edges + [old, block(0, 8, 0, "spruce_stairs", facing=facing)]), [])
+
+    def test_missing_air_clipped_roof_or_park_are_not_holes(self):
+        sides = [block(-1, 8, 0), block(1, 8, 0), block(0, 8, -1), block(0, 8, 1)]
+        for center in ([], [block(0, 7, 0, "grass_block")], [block(0, 7, 0, "air")],
+                       [block(0, 7, 0), block(0, 8, 0, "oak_planks")]):
+            self.assertEqual(features(sides + center), [])
+        low = block(0, 7, 0)
+        partial = dict(blocks=sides + [low], origin=dict(y=4.2), yRadius=4)
+        out = audit([partial, dict(blocks=sides), dict(blocks=[low])])
+        self.assertEqual(out["findings"], [])
+        self.assertEqual(out["scans"][0]["clipped_columns"], 4)
+        self.assertTrue(all(scan["notch_checks"] == 0 for scan in out["scans"]))
+
+    def test_vertical_joins_are_grouped_without_spanning_unknown_columns(self):
+        pair = [block(x, 8 + x*2, z) for x in (0, 1) for z in range(-4, 5)]
+        edge, = features(pair)
+        self.assertEqual((edge["kind"], edge["length"], edge["max_step"]), ("road_ledge", 9, 2))
+        self.assertEqual(edge["end"], [0, 8, 4])
+        self.assertEqual([f["length"] for f in features([b for b in pair if b["z"] != 0])], [4, 4])
+        crossing = [block(x, 9+x, z, "oak_stairs", facing="east") for x in (0, 1) for z in range(-4, 5)]
+        self.assertEqual(features(crossing), [])
+
+    def test_offset_stairs_and_solid_wooden_landing_not_a_bridge(self):
+        first = block(1, 9, 0, "oak_stairs", facing="east")
+        second = block(0, 9, 1, "oak_stairs", facing="east")
+        path = [block(-2, 8, 1), block(0, 8, 0), block(1, 9, 1)]
+        wood = block(-1, 8, 1, "oak_planks")
+        before = features(path + [first, second, wood, block(-1, 7, 1, "dirt")])
+        self.assertCountEqual([f["kind"] for f in before], ["plank_landing", "offset_stairs"])
+        self.assertEqual(features(path[:-1] + [first, second]), [])
+        after = [first, block(1, 9, 1, "oak_stairs", facing="east"), block(-1, 8, 1), block(0, 8, 1)]
+        self.assertEqual(features(path[:-1] + after), [])
+        for support in [[], [block(-1, 7, 1, "water")], [block(-1, 7, 1, "oak_planks")]]:
+            self.assertEqual(features(path + [second, wood] + support), [])
+        other = block(1, 9, 0, "oak_stairs", facing="south")
+        self.assertEqual(features(path + [second, other]), [])
+        del second["properties"]
+        report = audit([dict(blocks=path + [first, second])])
+        self.assertEqual(report["findings"], [])
+        self.assertEqual(report["scans"][0]["stairs_without_facing"], 1)
+
+    def test_staged_finish_and_route_override_do_not_expose_private_fields(self):
+        road = [block(-8, 6, 0, "coarse_dirt"), block(-7, 6, 0)]
+        routes = {"village-a": {"owner": {"route": [[83, 7, 74]], "override": {"route": [[-8, 7, 0]]}}},
+                  "village-b": {"owner": {"route": [[2, 7, 5]]}}}
+        with self.assertRaises(ValueError):
+            features(road, routes=routes)
+        self.assertEqual(features(road, routes=routes, city="village-b"), [])
+        report = audit([dict(terrain={"blocks": road, "messages": ["private"]})],
+                       routes=routes, city="village-a")
+        seam, = report["findings"]
+        self.assertEqual((seam["kind"], seam["evidence"]), ("unfinished_seam", "construction_stage"))
+        for hidden in ["private", "owner", "village-a", "village-b"]:
+            self.assertNotIn(hidden, json.dumps(report))
+        self.assertEqual(features(road + [block(-8, 7, 0)]), [])
+
+    def test_raw_and_compact_native_layout_identify_both_cut_and_exposure(self):
+        layout = rim_layout()
+        report = audit([], layout)
+        cut, drop = [f for f in report["findings"] if f["kind"] in {"platform_cut", "platform_drop"}]
+        self.assertEqual((cut["kind"], cut["face"], cut["length"], cut["max_step"]),
+                         ("platform_cut", "north", 3, 3))
+        self.assertEqual((drop["kind"], drop["face"], drop["at"], drop["max_step"]),
+                         ("platform_drop", "south", [-1, 8, 1], 4))
+        self.assertNotIn("private", json.dumps(report))
+        keys = ["ground_y", "natural", "dirt_path"]
+        rows = [[b[k] for k in keys] for b in layout["surface"]["columns"]]
+        layout["surface"] = dict(bounds=dict(min_x=-2, max_x=1, min_z=-1, max_z=2),
+                                 rows=rows, keys=keys, coverage=dict(unloaded=0))
+        self.assertEqual(audit([], layout), report)
+        for row in rows:
+            row[0] = min(9, max(7, row[0]))
+        self.assertEqual(audit([], layout)["findings"], [])
+        layout["surface"]["coverage"]["unloaded"] = 1
+        with self.assertRaises(ValueError):
+            audit([], layout)
+
+    def test_both_rays_are_smooth_but_the_diagonal_corner_is_open(self):
+        layout = rim_layout()
+        columns = layout["surface"]["columns"]
+        for b in columns:
+            b["ground_y"] = 7 if b["z"] == 2 else 8
+        columns.extend(dict(x=-3, z=z, loaded=True, natural=True, ground_y=y, dirt_path=False)
+                       for z, y in [(0, 7), (1, 7), (2, 4)])
+        corner, = audit([], layout)["findings"]
+        self.assertEqual((corner["kind"], corner["at"], corner["max_step"]),
+                         ("platform_corner", [-3, 4, 2], 3))
+        self.assertCountEqual(corner["sides"], [[-3, 7, 1], [-2, 7, 2]])
+        columns[-1]["loaded"] = False
+        unobserved = audit([], layout)
+        self.assertEqual((unobserved["corner_checks"], unobserved["findings"]), (0, []))
+        columns[-1].update(loaded=True, ground_y=6)
+        rounded = audit([], layout)
+        self.assertEqual((rounded["corner_checks"], rounded["findings"]), (1, []))
+        # A patch of just the first diagonal can leave two new notches one step farther out.
+        columns.extend(dict(x=x, z=z, loaded=True, natural=True, ground_y=y, dirt_path=False)
+                       for x, z, y in [(-4, 1, 6), (-2, 3, 6), (-4, 2, 4), (-3, 3, 4)])
+        self.assertCountEqual([f["at"] for f in audit([], layout)["findings"]], [[-4, 4, 2], [-3, 4, 3]])
+        for b in columns[-2:]:
+            b["ground_y"] = 5
+        self.assertEqual(audit([], layout)["findings"], [])
+
+    def test_edge_seam_one_row_beyond_rim_allows_variable_terrace_width(self):
+        layout = rim_layout()
+        columns = layout["surface"]["columns"]
+        for b in columns:
+            b["ground_y"] = (7 if b["z"] == 2 and b["x"] < 0 else 8)
+        columns.extend(dict(x=x, z=3, loaded=True, natural=True, ground_y=y, dirt_path=False)
+                       for x, y in [(-2, 6), (-1, 6), (0, 8), (1, 7)])
+        seam, = audit([], layout)["findings"]
+        self.assertEqual((seam["kind"], seam["face"], seam["at"], seam["adjacent"]),
+                         ("platform_seam", "south", [-1, 6, 3], [0, 8, 3]))
+        intermediate = next(b for b in columns if (b["x"], b["z"]) == (-1, 2))
+        intermediate["loaded"] = False
+        self.assertEqual(audit([], layout)["findings"], [])
+        intermediate["loaded"] = True
+        columns[-3]["ground_y"] = 7
+        self.assertEqual(audit([], layout)["findings"], [])
+
+    def test_non_active_building_water_and_missing_columns_are_not_edge_evidence(self):
+        layout = rim_layout()
+        layout["buildings"][0]["phase"] = "SITE"
+        self.assertEqual(audit([], layout)["findings"], [])
+        layout["buildings"][0]["phase"] = "ACTIVE"
+        for b in layout["surface"]["columns"]:
+            if b["z"] == -1:
+                b["water_top_y"] = 11
+            if b["z"] == 2:
+                b["loaded"] = False
+        self.assertEqual(audit([], layout)["findings"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -302,7 +302,23 @@ internal class CivsCitizenMotion(
             }
             if (route.path == null) motion.endpoint?.let { route.path = CitizenPathSnapshot(motion.nodeCount, it, false) }
             // The first terminal no-path can keep its current intent and start from the rim.
-            if (route.completion == null && motion.failure == "no-path" && collisions.recoverDryPit(actor, city, now)) continue
+            if (route.completion == null && motion.failure == "no-path") {
+                if (collisions.recoverDryPit(actor, city, now)) continue
+                val order = city.construction
+                if (order != null && actor.plan.type == BuildingType.BUILDER_HUT && actor.plan.token.constructionId == order.id &&
+                    route.idleAnchor == null && (route.authored == actor.plan.storage || route.authored == actor.plan.workplace) &&
+                    actor.traversal == null && actor.workerId !in runtime.pendingHarm && route.bodyBlockedSince == null &&
+                    route.nativeCollisionTicks == 0 && actor.collisionResident == null) {
+                    val standing = workRuntime.constructionWorkplace(city, order.id)
+                    val exit = standing?.let { motion.builderCanopyDescent(npc.location, it) }
+                    if (exit != null) {
+                        route.motion = exit
+                        route.path = null
+                        route.motionReady(runtime.navigationTick, now)
+                        continue
+                    }
+                }
+            }
             if ((motion.failure != null || route.completion != null || route.timedOut(now)) &&
                 routes.recoverNavigation(actor, route.target, now, timedOnly = true)) continue
             if (motion.failure != null) {

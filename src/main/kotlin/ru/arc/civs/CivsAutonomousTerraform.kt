@@ -179,19 +179,199 @@ internal object CivsAutonomousTerraform {
     internal const val MAX_PLATFORM_EDGE_CELLS = MAX_PLATFORM_SHOULDER_COLUMNS * (MAX_PLATFORM_SHOULDER_CHANGE + 1)
     private val platformGround = CivsTerrainPolicy.PLATFORM_EDGE_GROUND.mapTo(hashSetOf()) { "minecraft:${it.name.lowercase()}" }
 
-    internal fun validPlatformEdgeCell(building: CivBuilding, cell: CivPlanBlock): Boolean {
-        val p = cell.position
-        val bounds = building.bounds
+    /** Grading includes the side field, but the committed blueprint contains only the farm building.
+     * Reconstruct that extra rim only from a matching catalogue frame. Never trust a journal's terrain box. */
+    internal class FarmPlatform(building: CivBuilding) {
+        private val field = CivsWorksiteLayouts.fieldBounds(building)
+        private val expansion = CivsFarmFields.bounds(building)
+        val parcel = field?.let { beds ->
+            val site = CivsWorksiteLayouts.site(building) ?: return@let null
+            if (building.level != 1 || site["schematicId"]?.asString != building.schematicId ||
+                site["level"]?.asInt != building.level || site["type"]?.asString != BuildingType.FARM.name) return@let null
+            val frame = site.getAsJsonObject("schematicBounds") ?: return@let null
+            val body = CivsWorksiteLayouts.worldBounds(building, CivsWorksiteLayouts.vector(frame["min"]),
+                CivsWorksiteLayouts.vector(frame["max"]))
+            if (body == building.bounds) CivsAutonomousGeometry.union(body, beds) else null
+        }
+
+        fun protects(p: CivPosition): Boolean = near(field, p) || near(expansion, p)
+        private fun near(box: CivBox?, p: CivPosition) = box != null &&
+            p.x.toLong() in box.min.x - 1L..box.max.x + 1L && p.z.toLong() in box.min.z - 1L..box.max.z + 1L
+    }
+
+    internal fun farmPlatform(building: CivBuilding) =
+        if (building.type == BuildingType.FARM) FarmPlatform(building) else null
+
+    private fun legacyEdgeDistance(bounds: CivBox, p: CivPosition): Long {
         val dx = maxOf(bounds.min.x.toLong() - p.x, p.x.toLong() - bounds.max.x, 0)
         val dz = maxOf(bounds.min.z.toLong() - p.z, p.z.toLong() - bounds.max.z, 0)
-        if (dx + dz !in 1..MAX_PLATFORM_SHOULDER_CHANGE.toLong() || dx != 0L && dz != 0L ||
-            p.x == building.entrance.x && p.z == building.entrance.z || cell.before == cell.after) return false
+        return if (dx != 0L && dz != 0L || dx + dz > MAX_PLATFORM_SHOULDER_CHANGE) 0L else dx + dz
+    }
+
+    internal fun validPlatformEdgeCell(building: CivBuilding, cell: CivPlanBlock, roadless: Boolean,
+        farm: FarmPlatform? = farmPlatform(building)): Boolean {
+        val p = cell.position
+        if (p.x == building.entrance.x && p.z == building.entrance.z || cell.before == cell.after ||
+            farm?.protects(p) == true) return false
+        val direct = legacyEdgeDistance(building.bounds, p)
+        if (roadless) {
+            if (building.type != BuildingType.TOWN_HALL || building.level != 1 || building.phase != BuildingPhase.CONSTRUCTING)
+                return false
+            val front = CivsAutonomousGeometry.frontage(building)
+            val x = p.x.toLong() - building.entrance.x
+            val z = p.z.toLong() - building.entrance.z
+            if (x * front.x + z * front.z in 0L..3L && abs(x * front.z - z * front.x) <= 1) return false
+        }
+        if (roadless || direct == 0L) {
+            val bounds = farm?.parcel ?: building.bounds
+            val distance = CivsSlopeContour.distance(bounds, p.x, p.z)
+            if (distance !in 1..MAX_PLATFORM_SHOULDER_CHANGE) return false
+            val cut = p.y > building.anchor.y
+            val old = cell.before.substringBefore('[')
+            fun atGrade(step: Long): Boolean {
+                val depth = abs(p.y.toLong() - building.anchor.y) - step
+                return if (cut) {
+                    if (depth == 0L) old in platformGround && cell.after == "minecraft:grass_block[snowy=false]"
+                    else cell.after == "minecraft:air" && (depth in 1L..MAX_PLATFORM_SHOULDER_CHANGE.toLong() && old in platformGround ||
+                        roadless && depth in 2L..MAX_PLATFORM_SHOULDER_CHANGE + 1L && hallCover(cell.before))
+                } else (air(cell.before) || roadless && hallCover(cell.before)) &&
+                    (if (depth == 0L) cell.after == "minecraft:grass_block[snowy=false]"
+                     else depth in 1L until MAX_PLATFORM_SHOULDER_CHANGE.toLong() && cell.after == "minecraft:dirt")
+            }
+            if (atGrade(distance.toLong())) return true
+            // A saved straight slope may predate the extra shelf. Its corners were never writable.
+            val previous = legacyEdgeDistance(bounds, p)
+            return previous > 0L && previous != distance.toLong() && atGrade(previous)
+        }
         val old = cell.before.substringBefore('[')
         return when (cell.after) {
             "minecraft:air" -> old in platformGround
             "minecraft:dirt" -> air(cell.before)
             "minecraft:grass_block[snowy=false]" -> air(cell.before) || old in platformGround
             else -> false
+        }
+    }
+
+    internal fun hallCover(state: String) = state == "minecraft:short_grass" || state == "minecraft:fern"
+
+    private fun signedHallRim(cell: CivPlanBlock, cut: Boolean) =
+        if (cut) air(cell.after) && cell.before.substringBefore('[') in platformGround
+        else cell.after == "minecraft:dirt" && (air(cell.before) || hallCover(cell.before))
+
+    /** A roadless shoulder must still belong to a two-layer foundation change after capture
+     * refreshes the rim's before images, and after reloading the saved plan. No world reads. */
+    internal fun linkedHallEdges(building: CivBuilding, edges: Set<CivPosition>,
+        blocks: Map<CivPosition, CivPlanBlock>): Boolean {
+        val bounds = building.bounds
+        val grade = building.anchor.y
+        val directions = hashMapOf<Long, Boolean>()
+        for (p in edges) {
+            val cut = p.y > grade
+            val previous = directions.putIfAbsent(civsTerrainKey(p.x, p.z), cut)
+            if (previous != null && previous != cut || directions.size > MAX_PLATFORM_SHOULDER_COLUMNS) return false
+        }
+        // The inverse of eachPlatformBand. East and west own ties. Each step strictly reduces
+        // horizontal distance, so checking each immediate parent also proves the whole chain.
+        for ((key, cut) in directions) {
+            val x = (key shr 32).toInt()
+            val z = key.toInt()
+            val dx = x - x.coerceIn(bounds.min.x, bounds.max.x)
+            val dz = z - z.coerceIn(bounds.min.z, bounds.max.z)
+            if (dx == 0 && dz == 0) return false
+            val eastWest = abs(dx) >= abs(dz)
+            val px = if (eastWest) x - dx.coerceIn(-1, 1) else x
+            val pz = if (eastWest) z else z - dz.coerceIn(-1, 1)
+            if (px !in bounds.min.x..bounds.max.x || pz !in bounds.min.z..bounds.max.z) {
+                if (directions[civsTerrainKey(px, pz)] != cut) return false
+            } else for (dy in (if (cut) 1..2 else -1..0)) {
+                val cell = blocks[CivPosition(px, grade + dy, pz)] ?: return false
+                if (!signedHallRim(cell, cut)) return false
+            }
+        }
+        return true
+    }
+
+    /** Visit each band once, with its supporting neighbour already visited. The east/west
+     * strips own the diagonal ties, so a corner attaches to the preceding north/south strip. */
+    private inline fun eachPlatformBand(bounds: CivBox, visit: (Int, Int, Int, Int, Int) -> Unit) {
+        for (r in 1..CivsSlopeContour.REACH) {
+            for (x in bounds.min.x - r + 1..bounds.max.x + r - 1) {
+                val north = bounds.min.z - r
+                val south = bounds.max.z + r
+                visit(x, north, x, north + 1, CivsSlopeContour.distance(bounds, x, north))
+                visit(x, south, x, south - 1, CivsSlopeContour.distance(bounds, x, south))
+            }
+            for (z in bounds.min.z - r..bounds.max.z + r) {
+                val west = bounds.min.x - r
+                val east = bounds.max.x + r
+                visit(west, z, west + 1, z, CivsSlopeContour.distance(bounds, west, z))
+                visit(east, z, east - 1, z, CivsSlopeContour.distance(bounds, east, z))
+            }
+        }
+    }
+
+    /** A founding hall has no incoming route. Only survey the disturbed rim, then prove each
+     * candidate in the same native queue as the foundation. The outer height is a probe limit. */
+    fun hallShoulders(city: Settlement, building: CivBuilding, surface: CivTerrainSurface,
+        access: CivAutonomousAccess): List<CivTerraformColumn> {
+        val plan = city.autonomy?.plan
+        // A deferred order's terrain is neither a retained street nor part of the hall survey.
+        // Do not load its full journal or infer an unclaimed corridor from an incomplete view.
+        if (!city.deferredConstruction.isNullOrEmpty() || city.buildings.any { other ->
+                other.id != building.id && !other.type.isInfrastructure && other.type in CivsAutonomy.plotTypes &&
+                    other.id !in access.routes && other.id.toString() !in plan?.routes.orEmpty()
+            }) return emptyList()
+        val claimed = buildSet {
+            fun reserve(p: CivPosition) { add(civsTerrainKey(p.x, p.z)) }
+            addAll(access.roadColumns(city))
+            addAll(access.standing(city, building.id).keys)
+            for (other in city.buildings) CivsAutonomousGeometry.approach(other).forEach(::reserve)
+            for (plot in plan?.plots.orEmpty()) CivsAutonomousGeometry.approach(plot.building).forEach(::reserve)
+            city.inventory?.containers.orEmpty().forEach(::reserve)
+            for (job in city.forestryJobs.orEmpty().values) {
+                reserve(job.root)
+                job.roots.forEach(::reserve)
+                for (cell in job.cells) reserve(job.position(cell))
+            }
+            for (route in plan?.routes.orEmpty().values) addAll(roadProfile(route).keys)
+            for (route in access.routes.values + plan?.routes.orEmpty().values) addAll(CivsRoadTerraces.banks(route).keys)
+        }
+        val obstacles = buildList {
+            for (other in civsProtectedBuildings(city)) if (other.id != building.id) {
+                add(CivsAutonomousGeometry.futureBounds(city, other))
+                if (other.type == BuildingType.FARM) {
+                    for (field in listOfNotNull(CivsWorksiteLayouts.fieldBounds(other), CivsFarmFields.bounds(other)))
+                        add(CivBox(field.min.copy(x = field.min.x - 1, z = field.min.z - 1),
+                            field.max.copy(x = field.max.x + 1, z = field.max.z + 1)))
+                }
+            }
+            for (plot in plan?.plots.orEmpty()) if (plot.building.id != building.id) add(plot.envelope)
+            addAll(plan?.walls.orEmpty())
+            addAll(plan?.gates.orEmpty())
+            addAll(access.reservedFortificationPorts)
+        }
+        val bounds = building.bounds
+        val grade = building.anchor.y
+        val selected = hashMapOf<Long, CivPosition>()
+        return buildList {
+            eachPlatformBand(bounds) { x, z, px, pz, distance ->
+                if (size >= MAX_PLATFORM_SHOULDER_COLUMNS) return@buildList
+                if (distance > MAX_PLATFORM_SHOULDER_CHANGE || !city.contains(x, z) ||
+                    civsTerrainKey(x, z) in claimed) return@eachPlatformBand
+                val parent = selected[civsTerrainKey(px, pz)] ?: CivPosition(px, grade, pz)
+                val origin = if (parent.y == grade) {
+                    if (!CivsAutonomousGeometry.horizontalContains(bounds, parent)) return@eachPlatformBand
+                    val rim = surface.at(px, pz) ?: return@eachPlatformBand
+                    if (!rim.loaded || !rim.natural || abs(rim.groundY - grade) < 2) return@eachPlatformBand
+                    rim.groundY
+                } else parent.y
+                val slope = (origin - grade).coerceIn(-1, 1)
+                val p = CivPosition(x, grade + slope * distance, z)
+                if (obstacles.any { CivsAutonomousGeometry.horizontalContains(it, p) }) return@eachPlatformBand
+                val limit = p.y + slope * MAX_PLATFORM_SHOULDER_CHANGE
+                add(CivTerraformColumn(x, z, p.y, limit, limit, supportY = minOf(p.y, limit), platformShoulderFrom = parent))
+                selected[civsTerrainKey(x, z)] = p
+            }
         }
     }
     private const val PARALLEL_ROAD_COST = 40
@@ -493,6 +673,7 @@ internal object CivsAutonomousTerraform {
         }
         val centerline = route.associateBy { civsTerrainKey(it.x, it.z) }
         val profile = roadProfile(route)
+        val crossingRoadbed = CivsRoadFork.retainedRoadbed(city, building, access, route)
         fun add(x: Int, z: Int, ground: Int, floor: Int, preserve: Boolean = false, visibleFillLimit: Int? = null) {
             if (!city.contains(x, z) || obstacles.any { CivsAutonomousGeometry.horizontalContains(it, CivPosition(x, ground, z)) })
                 throw CivsRejection("building-overlap")
@@ -543,7 +724,7 @@ internal object CivsAutonomousTerraform {
                 val x = point.x + dx; val z = point.z + dz
                 val key = civsTerrainKey(x, z)
                 if (key in centerline || key in columns || key in standing || key in reservedShoulders || key in protectedRoads ||
-                    CivsAutonomousGeometry.horizontalContains(building.bounds, CivPosition(x, ground, z)) ||
+                    key in crossingRoadbed || CivsAutonomousGeometry.horizontalContains(building.bounds, CivPosition(x, ground, z)) ||
                     routeObstacles.any { CivsAutonomousGeometry.horizontalContains(it, CivPosition(x, ground, z)) }) continue
                 // Unavailable shoulder terrain does not invalidate a safe centre corridor. It is
                 // left untouched; native body/step validation remains authoritative.
@@ -554,7 +735,7 @@ internal object CivsAutonomousTerraform {
             }
         }
         for ((key, bank) in CivsRoadTerraces.banks(route)) {
-            if (key in columns || key in standing || key in reservedShoulders || key in protectedRoads ||
+            if (key in columns || key in standing || key in reservedShoulders || key in protectedRoads || key in crossingRoadbed ||
                 !city.contains(bank.x, bank.z) || CivsAutonomousGeometry.horizontalContains(building.bounds, bank) ||
                 routeObstacles.any { CivsAutonomousGeometry.horizontalContains(it, bank) }) continue
             val native = surface.at(bank.x, bank.z) ?: continue
@@ -672,48 +853,37 @@ internal object CivsAutonomousTerraform {
             paidGateFloors = gateFloors.values.toList())
     }
 
-    /** Extend an artificial cut or fill by one vertical block per band into proven natural terrain. */
+    /** Extend an artificial cut or fill into proven natural terrain. */
     private fun appendPlatformShoulders(city: Settlement, building: CivBuilding, surface: CivTerrainSurface,
         columns: MutableMap<Long, CivTerraformColumn>, obstacles: List<CivBox>, protectedColumns: Set<Long>, limit: Int) {
         val bounds = building.bounds
-        val fields = if (building.type == BuildingType.FARM)
-            listOfNotNull(CivsWorksiteLayouts.fieldBounds(building), CivsFarmFields.bounds(building)) else emptyList()
+        val farm = farmPlatform(building)
         var added = 0
-        val sides = listOf(0 to -1, 1 to 0, 0 to 1, -1 to 0)
-        for (distance in 1..MAX_PLATFORM_SHOULDER_CHANGE) for ((side, offset) in sides.withIndex()) {
-            val (dx, dz) = offset
-            val span = if (dx == 0) bounds.min.x..bounds.max.x else bounds.min.z..bounds.max.z
-            // Keep the existing taper where a raised shoulder rounds into the sides of the plot.
-            val seed = HashCommon.mix(building.id.mostSignificantBits xor building.id.leastSignificantBits xor side.toLong())
-            val tapered = (span.first + 1 + (seed and 1).toInt())..(span.last - 1 - ((seed ushr 1) and 1).toInt())
-            for (axis in span) {
-                if (added >= limit) return
-                val edgeX = if (dx == 0) axis else if (dx < 0) bounds.min.x else bounds.max.x
-                val edgeZ = if (dz == 0) axis else if (dz < 0) bounds.min.z else bounds.max.z
-                val x = edgeX + dx * distance
-                val z = edgeZ + dz * distance
-                val key = civsTerrainKey(x, z)
-                if (key in columns || key in protectedColumns || !city.contains(x, z)) continue
-                val parent = columns[civsTerrainKey(x - dx, z - dz)] ?: continue
-                if (parent.preserve || (distance > 1 && parent.platformShoulderFrom == null)) continue
-                val native = surface.at(x, z) ?: continue
-                if (!native.loaded || !native.natural || native.waterTopY != null || native.dirtPath) continue
-                val original = if (distance == 1) surface.at(parent.x, parent.z)?.groundY ?: continue else parent.floorY
-                val direction = (parent.groundY - native.groundY).coerceIn(-1, 1)
-                val ground = parent.groundY - direction
-                if ((parent.groundY - original) * direction < (if (distance == 1) 2 else 1) ||
-                    (ground - native.groundY) * direction !in 1..MAX_PLATFORM_SHOULDER_CHANGE ||
-                    direction > 0 && distance > 1 && axis !in tapered) continue
-                val support = minOf(ground, native.groundY)
-                val point = CivPosition(x, ground, z)
-                if (support <= surface.minHeight || maxOf(ground, native.groundY) + 2 >= surface.maxHeight ||
-                    obstacles.any { CivsAutonomousGeometry.horizontalContains(it, point) } ||
-                    fields.any { field -> CivsAutonomousGeometry.overlaps(field, CivBox(point, point), margin = 1) }) continue
-                // Native capture proves two clear cells above the higher floor. Keep any canopy beyond that band.
-                columns[key] = CivTerraformColumn(x, z, ground, native.groundY, native.groundY, supportY = support,
-                    platformShoulderFrom = CivPosition(parent.x, parent.groundY, parent.z))
-                added++
-            }
+        eachPlatformBand(bounds) { x, z, px, pz, distance ->
+            if (added >= limit) return
+            val key = civsTerrainKey(x, z)
+            if (distance > MAX_PLATFORM_SHOULDER_CHANGE || key in columns || key in protectedColumns ||
+                !city.contains(x, z)) return@eachPlatformBand
+            val parent = columns[civsTerrainKey(px, pz)] ?: return@eachPlatformBand
+            val first = parent.platformShoulderFrom == null
+            if (parent.preserve || first && (px !in bounds.min.x..bounds.max.x ||
+                    pz !in bounds.min.z..bounds.max.z)) return@eachPlatformBand
+            val native = surface.at(x, z) ?: return@eachPlatformBand
+            if (!native.loaded || !native.natural || native.waterTopY != null || native.dirtPath) return@eachPlatformBand
+            val original = if (first) surface.at(px, pz)?.groundY ?: return@eachPlatformBand else parent.floorY
+            val direction = (parent.groundY - native.groundY).coerceIn(-1, 1)
+            val ground = building.anchor.y - direction * distance
+            if ((parent.groundY - original) * direction < (if (first) 2 else 1) ||
+                (ground - native.groundY) * direction !in 1..MAX_PLATFORM_SHOULDER_CHANGE) return@eachPlatformBand
+            val support = minOf(ground, native.groundY)
+            val point = CivPosition(x, ground, z)
+            if (support <= surface.minHeight || maxOf(ground, native.groundY) + 2 >= surface.maxHeight ||
+                obstacles.any { CivsAutonomousGeometry.horizontalContains(it, point) } ||
+                farm?.protects(point) == true) return@eachPlatformBand
+            // Native capture proves two clear cells above the higher floor. Keep any canopy beyond that band.
+            columns[key] = CivTerraformColumn(x, z, ground, native.groundY, native.groundY, supportY = support,
+                platformShoulderFrom = CivPosition(px, parent.groundY, pz))
+            added++
         }
     }
 
@@ -813,24 +983,36 @@ internal object CivsAutonomousTerraform {
             }
             val shoulderFrom = column.platformShoulderFrom
             if (shoulderFrom != null) {
-                if (!CivsAutonomousGeometry.horizontalContains(draft.building.bounds, shoulderFrom) &&
-                    civsTerrainKey(shoulderFrom.x, shoulderFrom.z) !in completedShoulders) return@forEach
+                val foundingHall = draft.route.isEmpty() && draft.building.type == BuildingType.TOWN_HALL
                 val difference = ground - column.floorY
                 val cut = difference < 0
+                if (!CivsAutonomousGeometry.horizontalContains(draft.building.bounds, shoulderFrom)) {
+                    if (civsTerrainKey(shoulderFrom.x, shoulderFrom.z) !in completedShoulders) return@forEach
+                } else if (foundingHall) {
+                    // A natural cliff beside an unchanged hall rim is not ours to terraform.
+                    for (dy in (if (cut) 1..2 else -1..0)) {
+                        val rim = result[shoulderFrom.copy(y = shoulderFrom.y + dy)] ?: return@forEach
+                        if (!signedHallRim(rim, cut)) return@forEach
+                    }
+                }
                 val amount = abs(difference)
-                val writes = amount + if (cut) 1 else 0
-                if (amount !in 1..MAX_PLATFORM_SHOULDER_CHANGE || result.size.toLong() + writes > shoulderWriteLimit)
-                    return@forEach
+                if (amount !in 1..MAX_PLATFORM_SHOULDER_CHANGE) return@forEach
                 val bottom = minOf(ground, column.floorY)
                 val top = maxOf(ground, column.floorY)
                 val base = cells[CivPosition(x, bottom, z)] ?: return@forEach
                 val baseType = base.data.substringBefore('[')
                 if (!base.safe || !base.solid || baseType !in platformGround) return@forEach
                 val clearance = (bottom + 1..top + 2).map { y -> cells[CivPosition(x, y, z)] ?: return@forEach }
+                val cover = if (foundingHall) clearance[if (cut) amount else 0].takeIf { hallCover(it.data) } else null
                 if (clearance.any {
-                        !it.safe || if (cut && it.position.y <= top) it.data.substringBefore('[') !in platformGround else !air(it.data)
+                        !it.safe || it != cover && (if (cut && it.position.y <= top)
+                            it.data.substringBefore('[') !in platformGround else !air(it.data))
                     }) return@forEach
+                val writes = amount + (if (!cut) 0 else if (cover == null) 1 else 2)
+                if (result.size.toLong() + writes > shoulderWriteLimit || platformEdgeCells.size + writes > MAX_PLATFORM_EDGE_CELLS)
+                    return@forEach
                 if (cut) {
+                    if (cover != null) changeShoulder(cover, "minecraft:air")
                     for (i in amount - 1 downTo 0) changeShoulder(clearance[i], "minecraft:air")
                     changeShoulder(base, requireNotNull(column.shoulderChange(ground)))
                 } else for (i in 0 until amount) {

@@ -121,9 +121,7 @@ internal class CivsPlatformEdgeMaintenance(
             edgeRequire(source.id == receipt.sourceId && source.proof == receipt.sourceProof &&
                 receipt.cells.none { civsTerrainKey(it.position.x, it.position.z) in source.protected },
                 "platform-edge-source-changed")
-            if (!receipt.window.apron) for (axis in receipt.window.first..receipt.window.last)
-                CivsPlatformEdge.rimEvidence(source, axis, building.anchor.y, receipt.cut)
-            Unit
+            receipt.verifyRims(building, source)
         }
     }
 

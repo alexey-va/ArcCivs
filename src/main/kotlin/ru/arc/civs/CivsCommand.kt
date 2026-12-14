@@ -357,7 +357,8 @@ class CivsCommand(
             val last = if (apron) 1 else args.getOrNull(6)?.toIntOrNull()
             val proof = if (mode == "apply") args.lastOrNull() else null
             val windowSize = args.size - if (mode == "apply") 1 else 0
-            val maxJoinStep = if (windowSize == 8) args[7].toIntOrNull() else 1
+            val contour = windowSize == 8 && args[7] == "contour"
+            val maxJoinStep = if (windowSize == 8 && !contour) args[7].toIntOrNull() else 1
             val validMode = mode in setOf("preview", "apply") && (if (apron) windowSize == 5 else windowSize in 7..8)
             val error = when {
                 sender !is ConsoleCommandSender || !sender.hasPermission("arccivs.use") || !sender.hasPermission("arccivs.admin") -> "not-authorized"
@@ -369,7 +370,8 @@ class CivsCommand(
             fun reply(value: Map<String, Any?>) = sender.sendMessage("ARCCIVS_PLATFORM_EDGE " + Gson().toJson(value))
             if (error != null) reply(mapOf("state" to "failed", "reason" to error))
             else runCatching {
-                val window = CivPlatformEdgeWindow(requireNotNull(face), requireNotNull(first), requireNotNull(last), requireNotNull(maxJoinStep))
+                val window = CivPlatformEdgeWindow(requireNotNull(face), requireNotNull(first), requireNotNull(last),
+                    requireNotNull(maxJoinStep), contour = true.takeIf { contour })
                 repairPlatformEdge(requireNotNull(city), requireNotNull(building), window, proof)
             }.getOrElse { CompletableFuture.failedFuture(it) }.whenCompleteSync(tasks) { value, failure ->
                 if (failure == null && value != null) reply(value)

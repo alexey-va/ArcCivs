@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Find sites worth revisiting in player block-scans and a Civs layout terrain export.
+
+Each scan is independent. A step measures adjacent block Y. Reachability needs a
+walk, and coarse dirt may be a paid job in progress. Coordinates are XYZ, scan
+and building indices start at 1. Never use findings as edit instructions.
+"""
+import argparse
+import json
+from collections import Counter, defaultdict
+from math import floor
+from pathlib import Path
+
+
+PAVEMENT = {"coarse_dirt", "dirt_path"}
+SOIL = {"grass_block", "coarse_dirt", "dirt", "stone", "gravel", "podzol", "rooted_dirt"}
+FACING = {"north": (0, -1), "east": (1, 0), "south": (0, 1), "west": (-1, 0)}
+# Four rises and one possible shelf. Match CivsSlopeContour.REACH.
+SHOULDER = 5
+COVER = {"air", "cave_air", "void_air", "short_grass", "fern", "leaf_litter", "wildflowers",
+         "pink_petals", "dandelion", "poppy", "torch"}
+
+
+def corridor(layout, routes, city):
+    """Scope to the three-wide footprint. A planned Y never replaces a measured Y."""
+    name = layout.get("city", {}).get("name")
+    if city and name and city != name:
+        raise ValueError("city does not match layout")
+    if routes is None:
+        paths = [route["positions"] for route in layout.get("access_routes", [])]
+    else:
+        town = city or name or (next(iter(routes)) if len(routes) == 1 else None)
+        if town not in routes:
+            raise ValueError("select one city from the routes file with --city")
+        paths = [(owner.get("override") or {}).get("route") or owner["route"]
+                 for owner in routes[town].values()]
+    area = set()
+    for path in paths:
+        for p in path:
+            x, z = (p["x"], p["z"]) if isinstance(p, dict) else (p[0], p[2])
+            area.update((x + dx, z + dz) for dx in (-1, 0, 1) for dz in (-1, 0, 1))
+    if routes is not None and not area:
+        raise ValueError("selected city has no measured routes")
+    return area
+
+
+def xyz(block):
+    return [block["x"], block["y"], block["z"]]
+
+
+def runs(pairs, kind, evidence):
+    """Collapse contiguous parallel joins; keep the worst observed pair in each run."""
+    groups = defaultdict(list)
+    for a, b in pairs:
+        dx, dz = b["x"] - a["x"], b["z"] - a["z"]
+        groups[dx, dz, a["x"] if dx else a["z"]].append((a["z"] if dx else a["x"], a, b))
+    for key in sorted(groups):
+        samples = sorted(groups[key], key=lambda item: item[0])
+        first = 0
+        for i in range(len(samples)):
+            if i + 1 < len(samples) and samples[i + 1][0] == samples[i][0] + 1:
+                continue
+            _, a, b = max(samples[first:i + 1], key=lambda s: abs(s[1]["y"] - s[2]["y"]))
+            yield dict(kind=kind, evidence=evidence, at=xyz(a), adjacent=xyz(b),
+                       max_step=abs(a["y"] - b["y"]), length=i - first + 1,
+                       start=xyz(samples[first][1]), end=xyz(samples[i][1]))
+            first = i + 1
+
+
+def roads(scan, area):
+    scan = scan.get("terrain", scan)
+    if scan.get("error"):
+        raise ValueError("unsuccessful block-scan")
+    top, material = {}, {}
+    ceiling = None
+    if "yRadius" in scan:
+        ceiling = floor(scan["origin"]["y"]) + scan["yRadius"]
+    for block in scan["blocks"]:
+        x, y, z = xyz(block)
+        p = x, z
+        if area and p not in area:
+            continue
+        name = block["name"]
+        if name in COVER:
+            continue
+        material[x, y, z] = name
+        if p not in top or top[p]["y"] < y:
+            top[p] = block
+    # Unknown columns and clipped columns are not pits. Never fill gaps using another scan.
+    clipped = {p for p, b in top.items() if ceiling is not None and b["y"] >= ceiling}
+    for p in clipped:
+        del top[p]
+    paved = {p: b for p, b in top.items() if b["name"] in PAVEMENT}
+    stairs = {p: b for p, b in top.items() if b["name"].endswith("_stairs")}
+    findings, ledges, seams = [], [], []
+    checked = 0
+    for (x, z), block in sorted(top.items()):
+        if block["name"] not in PAVEMENT and not (area and block["name"] == "dirt"):
+            continue
+        neighbours = [paved.get((x + dx, z + dz)) for dx, dz in FACING.values()]
+        if all(neighbours):
+            checked += 1
+            high = [q for q in neighbours if q["y"] > block["y"]]
+            if len(high) >= 3:
+                findings.append(dict(kind="road_notch", evidence="blocks", at=xyz(block),
+                                     higher_neighbours=[xyz(q) for q in high]))
+        if block["name"] not in PAVEMENT:
+            continue
+        for side in (paved.get((x + 1, z)), paved.get((x, z + 1))):
+            if side is None:
+                continue
+            if abs(side["y"] - block["y"]) >= 2:
+                ledges.append((block, side))
+            elif side["name"] != block["name"]:
+                seams.append((block, side) if block["name"] == "coarse_dirt" else (side, block))
+    findings.extend(runs(ledges, "road_ledge", "blocks"))
+    findings.extend(runs(seams, "unfinished_seam", "construction_stage"))
+    findings.extend(stair_checks(stairs, top, material, paved, area))
+    unknown = sum((b.get("properties") or {}).get("facing") not in FACING for b in stairs.values())
+    coverage = dict(observed_columns=len(top), clipped_columns=len(clipped), notch_checks=checked,
+                    road_tops=dict(Counter(b["name"] for b in paved.values())),
+                    stairs=len(stairs), stairs_without_facing=unknown)
+    return coverage, findings
+
+
+def stair_checks(stairs, top, material, paved, area):
+    straight = {}
+    for p, stair in stairs.items():
+        props = stair.get("properties") or {}
+        if (props.get("shape", "straight") == "straight" and props.get("half", "bottom") == "bottom"
+                and props.get("facing") in FACING):
+            straight[p] = stair["y"], props["facing"]
+    for (x, z), step in sorted(straight.items()):
+        stair = stairs[x, z]
+        height, facing = step
+        dx, dz = FACING[facing]
+        foot = top.get((x - dx, z - dz))
+        # A paid single tread behind the gap is no longer counted as pavement above.
+        if foot and foot["name"] in PAVEMENT and foot["y"] == height - 1:
+            approach = paved.get((x - 2*dx, z - 2*dz))
+            edges = [paved.get((x - dx + sign*dz, z - dz + sign*dx)) for sign in (-1, 1)]
+            if (approach and approach["y"] == foot["y"]
+                    and all(edge and edge["y"] == height for edge in edges)):
+                yield dict(kind="stair_notch", evidence="review", at=xyz(foot), stair=xyz(stair),
+                           higher_neighbours=[xyz(edge) for edge in edges])
+        if (foot and foot["name"].endswith("_planks") and foot["y"] == height - 1
+                and material.get((x - dx, foot["y"] - 1, z - dz)) in SOIL
+                and (x - 2*dx, z - 2*dz) in paved):
+            yield dict(kind="plank_landing", evidence="review", at=xyz(foot), stair=xyz(stair))
+        if not area and not any((x + u, z + v) in paved for u, v in FACING.values()):
+            continue
+        # Compare adjacent lanes once. Both corners of the square must be observed:
+        # a partial scan cannot exclude an aligned step in the same row.
+        sx, sz = abs(dz), abs(dx)
+        across = x + sx, z + sz
+        if across not in top or straight.get(across) == step:
+            continue
+        for sign in (-1, 1):
+            along = x + sign*dx, z + sign*dz
+            diagonal = along[0] + sx, along[1] + sz
+            if along in top and straight.get(along) != step and straight.get(diagonal) == step:
+                yield dict(kind="offset_stairs", evidence="blocks", at=xyz(stair),
+                           adjacent=xyz(stairs[diagonal]), facing=facing)
+
+
+def surface_columns(surface):
+    if "columns" in surface:
+        yield from surface["columns"]
+        return
+    # The compact local projection stores dense rows with X changing fastest.
+    box, keys, rows = surface["bounds"], surface["keys"], surface["rows"]
+    width = box["max_x"] - box["min_x"] + 1
+    if width <= 0 or len(rows) != width * (box["max_z"] - box["min_z"] + 1):
+        raise ValueError("incomplete layout projection")
+    if "loaded" not in keys and surface["coverage"]["unloaded"] != 0:
+        raise ValueError("partial layout needs per-column loaded flags")
+    for i, row in enumerate(rows):
+        if len(row) != len(keys):
+            raise ValueError("missing column fields")
+        yield dict(zip(keys, row), x=box["min_x"] + i % width, z=box["min_z"] + i // width)
+
+
+def corner_checks(ground, x, z, dx, dz, grade):
+    """Only inspect outer diagonals reached from both sides of a continuous terrace."""
+    rim = ground.get((x, z))
+    if not rim or rim["y"] != grade:
+        return
+    smooth = {(0, 0): rim}
+    for depth in range(1, SHOULDER + 1):
+        for i in range(depth + 1):
+            j = depth - i
+            point = ground.get((x + dx*i, z + dz*j))
+            if not point:
+                continue
+            sides = ([smooth.get((i - 1, j))] if i else []) + ([smooth.get((i, j - 1))] if j else [])
+            if not all(sides):
+                continue
+            steps = [s["y"] - point["y"] for s in sides]
+            if max(map(abs, steps)) <= 1:
+                smooth[i, j] = point
+            if i and j:
+                yield point, sides, steps
+
+
+def platforms(layout):
+    ground, findings = {}, []
+    if not layout.get("surface"):
+        raise ValueError("capture a layout with terrain")
+    for row in surface_columns(layout["surface"]):
+        if (row.get("loaded", True) and row["natural"] and not row["dirt_path"]
+                and row.get("water_top_y") is None and row["ground_y"] is not None):
+            x, z = row["x"], row["z"]
+            ground[x, z] = dict(x=x, y=row["ground_y"], z=z)
+    counts = dict(platform_checks=0, platform_join_checks=0, corner_checks=0)
+    for index, building in enumerate(layout["buildings"], 1):
+        if building["phase"] != "ACTIVE" or building["type"] in {"ROAD", "WALL", "GATE", "DECORATION", "QUARRY"}:
+            continue
+        bounds = building["actual_bounds"]
+        lo, hi = bounds["min"], bounds["max"]
+        grade = building["anchor"]["y"]
+        # A corner can have two smooth side profiles but a missing diagonal join.
+        for x, dx in ((lo["x"], -1), (hi["x"], 1)):
+            for z, dz in ((lo["z"], -1), (hi["z"], 1)):
+                for diagonal, sides, steps in corner_checks(ground, x, z, dx, dz, grade):
+                    counts["corner_checks"] += 1
+                    if min(steps) >= 2 or max(steps) <= -2:
+                        findings.append(dict(kind="platform_corner", building_index=index, evidence="layout_review",
+                                             at=xyz(diagonal), sides=[xyz(s) for s in sides],
+                                             max_step=max(map(abs, steps))))
+        for face, (dx, dz) in FACING.items():
+            axis = "x" if dz else "z"
+            edge = hi if dx + dz > 0 else lo
+            cuts, fills, joins, previous = [], [], [], []
+            for i in range(lo[axis], hi[axis] + 1):
+                x, z = (i, edge["z"]) if dz else (edge["x"], i)
+                inside = ground.get((x, z))
+                if not inside or inside["y"] != grade:
+                    previous = []
+                    continue
+                # Follow adjacent rays through the grading band. Stop at
+                # the first cliff or unknown column, without expecting uniform widths.
+                ray = [inside]
+                for d in range(1, SHOULDER + 1):
+                    point = ground.get((x + dx*d, z + dz*d))
+                    if not point:
+                        break
+                    ray.append(point)
+                    if d == 1:
+                        counts["platform_checks"] += 1
+                        if abs(point["y"] - grade) >= 2:
+                            (cuts if point["y"] > grade else fills).append((inside, point))
+                    if abs(point["y"] - ray[-2]["y"]) >= 2:
+                        break
+                for a, b in zip(previous[1:], ray[1:]):
+                    counts["platform_join_checks"] += 1
+                    if abs(a["y"] - b["y"]) >= 2:
+                        joins.append((a, b))
+                        break
+                previous = ray
+            for pairs, kind in ((cuts, "platform_cut"), (fills, "platform_drop"), (joins, "platform_seam")):
+                findings.extend(dict(f, building_index=index, face=face)
+                                for f in runs(pairs, kind, "layout_review"))
+    return counts, findings
+
+
+def audit(scans, layout=None, routes=None, city=None):
+    area = corridor(layout or {}, routes, city)
+    result = {"scope": "route_footprint" if area else "materials_only", "scans": [], "findings": []}
+    for index, scan in enumerate(scans, 1):
+        coverage, features = roads(scan, area)
+        result["scans"].append(coverage)
+        result["findings"].extend(dict(f, scan=index) for f in features)
+    if layout is not None:
+        coverage, edges = platforms(layout)
+        result.update(coverage)
+        result["findings"].extend(edges)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scans", type=Path, nargs="*", help="one block-scan JSON per file, in order")
+    parser.add_argument("--layout", type=Path, help="debug layout with terrain (raw or dense local projection)")
+    parser.add_argument("--routes", type=Path, help="optional city -> owner -> route/override.route (feet XYZ)")
+    parser.add_argument("--city", help="select city in --routes when not supplied by --layout")
+    parser.add_argument("--output", type=Path, help="write JSON here instead of stdout")
+    args = parser.parse_args()
+    if not args.scans and not args.layout:
+        parser.error("provide scans or --layout")
+
+    def read(path):
+        return json.loads(path.read_text(encoding="utf-8")) if path else None
+
+    try:
+        report = audit((read(p) for p in args.scans), read(args.layout), read(args.routes), args.city)
+    except (ValueError, KeyError, TypeError, IndexError) as error:
+        parser.error(f"invalid capture or layout: {error}")
+    output = json.dumps(report, indent=2)
+    if args.output:
+        args.output.write_text(output + "\n", encoding="utf-8")
+    else:
+        print(output)
+
+
+if __name__ == "__main__":
+    main()

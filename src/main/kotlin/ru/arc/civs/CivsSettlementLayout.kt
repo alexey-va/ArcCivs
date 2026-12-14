@@ -424,7 +424,30 @@ internal object CivsSettlementLayout {
                 if (b.rotation % 180 == 0) farm.entrance.z == b.entrance.z else farm.entrance.x == b.entrance.x }
             return (distance + row * 16).coerceAtMost(96)
         }
-        return choices.map { (entry, turns) -> placed(entry, turns) }.distinctBy { it.anchor to it.rotation }.filter { b ->
+        // The board is eleven blocks wide. Prefer a five-block view from the hall.
+        // Across the street it can sit one block closer without narrowing the avenue.
+        // Only these exact plots may use the court. Roads, controls and future plots still win.
+        val square = if (reserveUnbuiltStreets && current.type == BuildingType.PLAN_BOARD &&
+            current.schematicId == CivsPlanBoardBlueprint.SCHEMATIC_ID) {
+            val hall = city.buildings.first { it.type == BuildingType.TOWN_HALL }
+            val turns = hall.rotation / 90
+            buildSet {
+                for (offset in 7..11) for (side in listOf(-1, 1)) for (depth in 6..9) {
+                    if (offset == 7 && depth != 8) continue
+                    val delta = rotate(CivPosition(offset * side, 0, depth), turns)
+                    val face = if (depth < 8) turns else (turns + 2) % 4
+                    add(placed(hall.entrance.copy(x = hall.entrance.x + delta.x, z = hall.entrance.z + delta.z), face))
+                }
+            }
+        } else emptySet()
+        fun backRow(b: CivBuilding) = when {
+            square.isEmpty() -> 0
+            b !in square -> 2
+            b.rotation != frame.rotation -> 1
+            else -> 0
+        }
+        val sites = choices.map { (entry, turns) -> placed(entry, turns) }
+        return (if (square.isEmpty()) sites else square.toList() + sites).distinctBy { it.anchor to it.rotation }.filter { b ->
             val bounds = b.bounds
             (!park || centralPark(city, b)) &&
                 city.contains(bounds.min.x, bounds.min.z) && city.contains(bounds.max.x, bounds.max.z) &&
@@ -433,20 +456,20 @@ internal object CivsSettlementLayout {
                 (if (exterior) !CivsAutonomousGeometry.overlaps(bounds, frame.core, 3) else
                     insideCore(frame, bounds.min, if (frame.fortified) 5 else 4) &&
                         insideCore(frame, bounds.max, if (frame.fortified) 5 else 4) &&
-                        !CivsAutonomousGeometry.overlaps(bounds, frame.court)) &&
+                        (b in square || !CivsAutonomousGeometry.overlaps(bounds, frame.court))) &&
                 freeColumns(bounds) && CivsAutonomousGeometry.approach(b).all { p ->
                     city.contains(p.x, p.z) && occupied.none { contains(it, p) } && frame.wallObstacles.none { contains(it, p) }
                 } &&
                 // Frontage is preferred by ranking. Infill may extend a short
                 // connected lane when every existing street plot is unavailable.
                 CivsRules.workRouteWithinReach(city, b.entrance)
-        }.sortedWith(compareBy<CivBuilding>(::outerBlock)
+        }.sortedWith(compareBy<CivBuilding>(::backRow).thenBy(::outerBlock)
             .thenBy { if (exterior || frontages.isEmpty()) 0 else streetDistance(it) ?: 100 }
             .thenBy(::operatingConflicts).thenBy(::wideBayPenalty).thenBy(::score)
             .thenBy { it.entrance.x }.thenBy { it.entrance.z }.thenBy { it.rotation })
             .asSequence().filter(eligible).take(64).map { CivsAutonomousCandidate(it,
                 !exterior && streetDistance(it) != null, operatingConflicts(it) * 2 + wideBayPenalty(it) +
-                    maxOf(outerBlock(it), longRow(it)),
+                    maxOf(backRow(it), outerBlock(it), longRow(it)),
                 locationCost(it)) }.toList()
     }
 
@@ -987,13 +1010,17 @@ internal object CivsSettlementLayout {
         return downhill
     }
 
-    /** A full intermediate block separates straight stair flights when the continuing exit turns. */
+    /** Old receipts allowed a wooden landing only on a graded turn, in the owner's style. */
+    internal fun legacyLanding(floor: CivPosition, floors: Map<Long, Int>, style: String): String? =
+        if (listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1).any { (dx, dz) ->
+            floors[key(floor.x + dx, floor.z + dz)]?.let { it == floor.y - 1 || it == floor.y + 1 } == true
+        }) "minecraft:${wood(style)}_planks" else null
+
+    /** Continue the path across the level landing between straight stair flights. */
     internal fun pathPavement(floor: CivPosition, floors: Map<Long, Int>, style: String,
         atTurn: Boolean = false, downhill: CivPosition? = null, legacyStairAtTurn: Boolean = false): String {
+        if (!legacyStairAtTurn && atTurn) return "minecraft:dirt_path"
         val directions = listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
-        if (!legacyStairAtTurn && atTurn && directions.any { (dx, dz) ->
-                floors[key(floor.x + dx, floor.z + dz)]?.let { it == floor.y - 1 || it == floor.y + 1 } == true })
-            return "minecraft:${wood(style)}_planks"
         val ordered = downhill?.takeUnless { legacyStairAtTurn }?.let {
             require(abs(it.x.toLong() - floor.x) + abs(it.z.toLong() - floor.z) == 1L && it.y == floor.y - 1)
             require(floors[key(it)] == it.y)
@@ -1005,6 +1032,10 @@ internal object CivsSettlementLayout {
                 floors[key(floor.x + dx, floor.z + dz)]?.let { it in floor.y..floor.y + 1 } == true })
             return "minecraft:dirt_path"
         val (dx, dz) = lower
+        return pathStair(style, dx, dz)
+    }
+
+    internal fun pathStair(style: String, dx: Int, dz: Int): String {
         val facing = when { dx == 1 -> "west"; dx == -1 -> "east"; dz == 1 -> "north"; else -> "south" }
         return "minecraft:${wood(style)}_stairs[facing=$facing,half=bottom,shape=straight,waterlogged=false]"
     }

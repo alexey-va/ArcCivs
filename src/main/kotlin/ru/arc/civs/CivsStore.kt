@@ -1325,8 +1325,11 @@ class CivsStore(
             require(paidGateCells.all { terrain.bounds.contains(it.x, it.y, it.z) })
             require(terrain.groundY in -4095..4095)
             val platformEdges = terrain.platformEdgeCells.orEmpty()
+            val farmPlatform = if (platformEdges.isEmpty()) null else CivsAutonomousTerraform.farmPlatform(building)
             require(platformEdges.size <= CivsAutonomousTerraform.MAX_PLATFORM_EDGE_CELLS &&
-                (platformEdges.isEmpty() || terrain.route.isNotEmpty()))
+                (platformEdges.isEmpty() || terrain.route.isNotEmpty() || building.type == BuildingType.TOWN_HALL &&
+                    building.level == 1 && building.phase == BuildingPhase.CONSTRUCTING &&
+                    plan.capturedSha256 != null && !plan.adminPlacement && terrain.groundY == building.anchor.y))
             val terrainCoordinates = hashSetOf<CivPosition>()
             terrain.blocks.forEach { cell ->
                 requireSafePosition(cell.position)
@@ -1338,8 +1341,9 @@ class CivsStore(
                     terrain.route.isEmpty() && cell.after == "minecraft:air" && cell.position !in coordinates
                 require((cell.position != building.control || hallMarkerCut) && terrainCoordinates.add(cell.position))
                 require(validBoundedText(cell.before, MAX_BLOCK_STATE_CHARS) && validBoundedText(cell.after, MAX_BLOCK_STATE_CHARS))
-                if (cell.position in platformEdges) require(CivsAutonomousTerraform.validPlatformEdgeCell(building, cell))
-                if (terrain.route.isEmpty()) {
+                if (cell.position in platformEdges)
+                    require(CivsAutonomousTerraform.validPlatformEdgeCell(building, cell, terrain.route.isEmpty(), farmPlatform))
+                if (terrain.route.isEmpty() && cell.position !in platformEdges) {
                     val p = cell.position
                     val footprint = p.x in bounds.min.x..bounds.max.x && p.z in bounds.min.z..bounds.max.z
                     val entrance = p.x == building.entrance.x && p.z == building.entrance.z
@@ -1349,6 +1353,8 @@ class CivsStore(
                 }
             }
             require(terrainCoordinates.containsAll(platformEdges))
+            if (terrain.route.isEmpty() && platformEdges.isNotEmpty())
+                require(CivsAutonomousTerraform.linkedHallEdges(building, platformEdges, terrain.blocks.associateBy { it.position }))
             terrain.route.forEach(::requireSafePosition)
             terrain.route.zipWithNext().forEach { (a, b) ->
                 require(kotlin.math.abs(a.x.toLong() - b.x) + kotlin.math.abs(a.z.toLong() - b.z) == 1L &&

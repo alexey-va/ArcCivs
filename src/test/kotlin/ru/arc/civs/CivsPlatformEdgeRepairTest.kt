@@ -20,6 +20,83 @@ import java.util.concurrent.CompletionException
 import java.util.concurrent.Executor
 
 class CivsPlatformEdgeRepairTest : FunSpec({
+    test("an already level unsigned first ray does not hide a retained cut and mixed cuts and fills must be split") {
+        edgeScenario(cut = true) { f ->
+            val terrain = f.source.terrain!!
+            val retained = terrain.blocks.filterNot { it.position.x == -2 }
+            val fill = CivPlanBlock(CivPosition(-2, 68, 4), "minecraft:air", "minecraft:dirt")
+            f.source = f.source.copy(terrain = terrain.copy(blocks = retained + fill))
+            for (y in 69..74) f.put(CivPosition(-2, y, 5), "minecraft:air")
+            f.reason { f.contour(first = -2) } shouldBe "platform-edge-source"
+            f.written shouldBe emptyList()
+            f.source = f.source.copy(terrain = terrain.copy(blocks = retained))
+            val preview = f.contour(first = -2)
+            preview["state"] shouldBe "preview"
+            f.contour(preview["proof"] as String, first = -2)["state"] shouldBe "committed"
+            f.written.single().platformEdge!!.cut shouldBe true
+            f.written.single().worldChanges!!.none { it.position.x == -2 } shouldBe true
+            f.contour(first = -2)["state"] shouldBe "current"
+        }
+    }
+
+    test("two finished banks meet across a three-block corner hole without modifying the hall or paying twice") {
+        edgeScenario { f ->
+            f.installCorner()
+            val corner = CivPosition(-5, 64, 5)
+            f.block(corner) shouldBe CivsEntrancePath.GRASS
+            for (p in listOf(CivPosition(-4, 67, 5), CivPosition(-5, 67, 4))) f.block(p) shouldBe CivsEntrancePath.GRASS
+            val preview = f.contour()
+            preview["state"] shouldBe "preview"
+            f.written shouldBe emptyList()
+            f.contour(preview["proof"] as String)["state"] shouldBe "committed"
+            f.block(corner.copy(y = 67)) shouldBe CivsEntrancePath.GRASS
+            fun top(x: Int, z: Int) = (68 downTo 64).first { y -> f.block(CivPosition(x, y, z)) == CivsEntrancePath.GRASS }
+            for (x in -9..-4) for (z in 4..9) {
+                if (x != -4) (kotlin.math.abs(top(x, z) - top(x + 1, z)) <= 1) shouldBe true
+                if (z != 9) (kotlin.math.abs(top(x, z) - top(x, z + 1)) <= 1) shouldBe true
+            }
+            val receipt = f.written.single().platformEdge!!
+            receipt.cells.none { it.position.z <= 4 } shouldBe true
+            Gson().fromJson(Gson().toJson(receipt), CivPlatformEdgeReceipt::class.java).validated(f.city)
+            f.contour()["state"] shouldBe "current"
+            f.written.size shouldBe 1
+        }
+    }
+
+    test("one retained fill layer covers only one exposed block in its own column") {
+        edgeScenario { f ->
+            f.installCorner()
+            val terrain = f.source.terrain!!
+            f.source = f.source.copy(terrain = terrain.copy(blocks = terrain.blocks.filterNot {
+                it.position == CivPosition(0, 67, 4)
+            }))
+            for (y in 65..67) f.put(CivPosition(0, y, 5), "minecraft:air")
+            f.reason { f.contour() } shouldBe "platform-edge-source"
+            f.written shouldBe emptyList()
+            f.put(CivPosition(0, 65, 5), "minecraft:dirt")
+            f.put(CivPosition(0, 66, 5), CivsEntrancePath.GRASS)
+            val preview = f.contour()
+            f.contour(preview["proof"] as String)["state"] shouldBe "committed"
+            f.written.single().worldChanges!!.filter { it.position.x == 0 }.map { it.position } shouldBe
+                listOf(CivPosition(0, 67, 5))
+        }
+    }
+
+    test("a corner never extends a bank into an unverified perpendicular drop or across a protected site") {
+        edgeScenario { f ->
+            f.installCorner()
+            for (y in 65..67) f.put(CivPosition(-5, y, 4), "minecraft:air")
+            f.reason { f.contour() } shouldBe "platform-edge-no-join"
+            f.written shouldBe emptyList()
+        }
+        edgeScenario { f ->
+            f.installCorner()
+            f.put(CivPosition(-5, 65, 5), "minecraft:diamond_block")
+            f.reason { f.contour() } shouldBe "platform-edge-clearance"
+            f.written shouldBe emptyList()
+        }
+    }
+
     test("a raised side apron is shortened once without moving the doorstep or the street") {
         edgeScenario { f ->
             f.installApron()
@@ -435,6 +512,29 @@ private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
 
     fun apron(proof: String? = null) = await(repair.request(city.id, adjacentHouse().id,
         CivPlatformEdgeWindow(CivPlatformEdgeFace.APRON, -1, 1), proof))
+
+    fun contour(proof: String? = null, first: Int = -4) = await(repair.request(city.id, hall.id,
+        CivPlatformEdgeWindow(CivPlatformEdgeFace.SOUTH, first, first + 4, contour = true), proof))
+
+    fun installCorner() {
+        val terrain = source.terrain!!
+        val extension = (-4..-3).flatMap { x -> (67..68).map { y ->
+            CivPlanBlock(CivPosition(x, y, 4), if (y == 67) "minecraft:short_grass" else "minecraft:air", "minecraft:dirt")
+        } }
+        source = source.copy(terrain = terrain.copy(blocks = terrain.blocks + extension, fillCount = terrain.fillCount + extension.size))
+        for (x in -10..0) for (z in 4..11) {
+            val top = when {
+                z == 4 -> maxOf(64, 68 + minOf(0, x + 4))
+                x < -4 -> 64
+                else -> maxOf(64, 68 - CivsSlopeContour.distance(hall.bounds, x, z))
+            }
+            for (y in 64..68) put(CivPosition(x, y, z), when {
+                y < top -> "minecraft:dirt"
+                y == top -> CivsEntrancePath.GRASS
+                else -> "minecraft:air"
+            })
+        }
+    }
 
     fun reserveAdjacentSite() {
         val house = adjacentHouse().copy(bounds = CivBox(CivPosition(0, 65, 5), CivPosition(1, 70, 7)),

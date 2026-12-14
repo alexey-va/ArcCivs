@@ -5,7 +5,7 @@ import kotlin.math.abs
 import kotlin.math.floor
 
 /** One live hook joins the low column to the adjacent cap. Both directions use the same corner and anchor. */
-internal class CitizenWallGrapple(start: CitizenPoint, end: CitizenPoint) {
+internal class CitizenWallGrapple(start: CitizenPoint, end: CitizenPoint, val canopyDescent: Boolean = false) {
     val low = if (start.y < end.y) start else end
     private val high = if (start.y < end.y) end else start
     val anchor = citizenGrappleAnchor(low, high)
@@ -33,10 +33,16 @@ internal class CitizenWallGrapple(start: CitizenPoint, end: CitizenPoint) {
         if (abs(dx) + abs(dz) != 1 || abs(high.x - low.x - dx) > .000001 ||
             abs(high.z - low.z - dz) > .000001 || citizenStepHeightAllowed(low.y, high.y) || high.y - low.y > CITIZEN_GRAPPLE_MAX_RISE ||
             bottomRow < world.minHeight || capRow >= world.maxHeight || !citizenChunkReady(world, wallX shr 4, wallZ shr 4)) return false
+        if (canopyDescent && (!descending || capRow - bottomRow < 2)) return false
         fun face(row: Int): Boolean {
             val position = CivPosition(wallX, row, wallZ)
             if (!permitted(position)) return false
             val block = world.getBlockAt(wallX, row, wallZ)
+            // A builder may lower from a mushroom lip across the single air cell below its face.
+            if (canopyDescent) {
+                if (row == bottomRow) return block.type.isAir
+                if (!citizenMushroomCap(block.type)) return false
+            }
             if (block.isLiquid || citizenRouteOpenable(block.blockData) != null || citizenCampfireLit(block)) return false
             val top = if (row == capRow) high.y - row else 1.0
             return block.collisionShape.boundingBoxes.any { box ->

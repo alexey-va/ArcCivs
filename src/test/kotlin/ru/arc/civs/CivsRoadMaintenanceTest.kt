@@ -66,6 +66,254 @@ class CivsFlatSideEntranceTest : FunSpec({
     }
 })
 
+class CivsRoadBendTest : FunSpec({
+    // Auto3 at (12974, 9354). The hut protects the south edge, leaving two walking lanes.
+    val route = listOf(79, 79, 79, 78, 77, 77, 77, 77, 77, 77, 78, 79, 79)
+        .mapIndexed { i, y -> CivPosition(i - 12, y, -12) } +
+        (-11..0).map { CivPosition(0, 79, it) } + (1..7).map { CivPosition(it, 80, 0) }
+    val base = upkeepCity()
+    val hut = base.buildings[1].copy(rotation = 180, anchor = route.last().copy(y = 79), entrance = route.last(),
+        bounds = CivBox(CivPosition(1, 75, 1), CivPosition(13, 91, 13)))
+    val town = base.copy(style = "medievaloak", buildings = listOf(base.buildings.first(), hut))
+    val plan = upkeepApproach(town, hut, route)
+
+    fun pay(city: Settlement, world: CivsWorksiteWorldFixture, native: CivsRoadWorld, target: CivRoadUpkeep): Settlement {
+        val worker = city.workers.single()
+        val captured = requireNotNull(native.captureRoadUpkeep(city, worker, target)) { "${target.floor} -> ${target.after}" }
+        val job = captured.copy(inputs = CivsRoadMaintenance.inputs(city, captured))
+        if (target.forkPartner != null) {
+            job.changes.single().position shouldBe target.floor
+            job.changes.single().after shouldBe target.after
+        }
+        val next = CivsRoadMaintenance.complete(city, job, 3_000)
+        val receipt = CivRoadUpkeepReceipt(worker, city.stock, job, 3_000)
+        Gson().fromJson(Gson().toJson(receipt), CivRoadUpkeepReceipt::class.java).validated(next)
+        for (change in job.changes.asReversed()) {
+            val p = change.position
+            val block = world.getBlockAt(p.x, p.y, p.z)
+            block.blockData.asString shouldBe change.before
+            block.setBlockData(Bukkit.createBlockData(change.after), false)
+            native.validateRoadUpkeep(city, job)
+        }
+        return Gson().fromJson(Gson().toJson(next), Settlement::class.java)
+    }
+
+    test("the two open lanes climb together on the straight beyond the Auto3 turn") {
+        val targets = CivsRoadMaintenance.prepare(town, listOf(plan)).targets
+        val repair = targets.singleOrNull { it.routeOverride != null && it.floor == CivPosition(1, 78, 0) }
+        val paid = town.copy(roadRouteOverrides = repair?.overrides())
+        val final = CivsRoadMaintenance.prepare(paid, listOf(plan), proposeCuts = false).targets
+            .filter { it.floor.z in -1..0 && it.floor.x in 0..3 }
+        final.filter { "_stairs[" in it.after }.map { it.floor }.toSet() shouldBe
+            setOf(CivPosition(2, 79, -1), CivPosition(2, 79, 0))
+        final.filter { "_stairs[" in it.after }.map { it.after }.distinct() shouldBe
+            listOf("minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]")
+        final.filter { it.floor.x != 2 }.map { it.after }.distinct() shouldBe listOf("minecraft:dirt_path")
+        requireNotNull(repair).routeOverride!!.changed() shouldBe listOf(25)
+    }
+
+    test("the old plank patch at the lower turn becomes a path") {
+        CivsRoadMaintenance.prepare(town, listOf(plan), proposeCuts = false).targets
+            .single { it.floor == CivPosition(0, 78, 0) }.after shouldBe "minecraft:dirt_path"
+    }
+
+    test("Auto1 fills the middle notch first and can resume the same solid row after a single paid tread") {
+        MockBukkitTestRuntime.open().use { paper ->
+            val world = CivsWorksiteWorldFixture("auto1-step", ground = Material.AIR, collisionForData = { data ->
+                if (CivsRoadMaintenance.surface(data.asString) || data.material == Material.GRASS_BLOCK)
+                    roadUpkeepBoxes(data).map { it.at(CivPosition(0, 0, 0)) } else null
+            }).also(paper.server::addWorld)
+            for (x in -1..1) for (z in -1..1) world.loadChunk(x, z)
+            // Origin (12257, 9658). Both paid streets meet on the upper lane at (12255, 9658).
+            val lower = (-11..0).map { z -> CivPosition(0, if (z == -11) 69 else if (z < -8) 68 else 67, z) } +
+                listOf(CivPosition(-1, 67, 0), CivPosition(-2, 68, 0), CivPosition(-3, 68, 0)) +
+                (-3 downTo -21).map { CivPosition(it, 68, 1) }
+            val upper = (0 downTo -2).map { CivPosition(it, 69, -11) } + CivPosition(-2, 69, -10) +
+                (-9..1).map { CivPosition(-2, 68, it) } + (-3 downTo -5).map { CivPosition(it, 68, 1) } +
+                (2..10).map { CivPosition(-5, 69, it) }
+            val builder = hut.copy(entrance = lower.last(), anchor = lower.last().copy(y = 67), rotation = 270,
+                bounds = CivBox(CivPosition(-33, 65, -5), CivPosition(-22, 80, 7)))
+            val quarry = base.buildings.last().copy(type = BuildingType.QUARRY, transit = null, rotation = 180,
+                schematicId = "fixture/quarry", entrance = upper.last(), anchor = upper.last().copy(y = 68),
+                bounds = CivBox(CivPosition(-15, 65, 11), CivPosition(5, 80, 31)))
+            val original = upper.mapIndexed { i, p -> if (i in 19..20) p.copy(y = p.y + 1) else p }
+            val saved = CivRoadRouteOverride(original, upper)
+            val worker = CivsEquipment.replace(town.workers.single(),
+                MutableList<CivResidentItem?>(CivsEquipment.SLOTS) { null }.also { it[CivsEquipment.BAG] = CivResidentItem("COBBLESTONE", 7) })
+            var city = base.copy(worldId = world.uid, style = "nordic", inventory = CivInventory(CivStorageMode.PHYSICAL), stock = Stock(),
+                workers = listOf(worker), buildings = listOf(base.buildings.first(), builder, quarry),
+                roadRouteOverrides = mapOf(quarry.id.toString() to saved))
+            val plans = listOf(upkeepApproach(city, builder, lower).copy(capturedSha256 = "a".repeat(64)),
+                upkeepApproach(city, quarry, original).copy(capturedSha256 = "b".repeat(64)))
+            val native = CivsRoadWorld(paper.createSimplePlugin("Auto1Step"), { listOf(city) }, { _, _, _ -> true }, { false })
+            fun at(p: CivPosition) = world.getBlockAt(p.x, p.y, p.z)
+            for (x in -4..1) for (z in -3..2) {
+                for (y in 63..65) world.getBlockAt(x, y, z).type = Material.DIRT
+                world.getBlockAt(x, 66, z).type = if (x < -1) Material.DIRT else Material.COARSE_DIRT
+                if (x < -1 || x == -1 && z != 0) world.getBlockAt(x, 67, z).type = Material.COARSE_DIRT
+            }
+            val south = "minecraft:spruce_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]"
+            for (x in -7..-3) for (z in 0..6) {
+                val y = if (z >= 3 || z == 2 && x in -6..-5) 68 else 67
+                for (ground in 63 until y) world.getBlockAt(x, ground, z).type =
+                    if (z == 2 && ground == 67) Material.COARSE_DIRT else Material.DIRT
+                val top = when {
+                    x == -5 && z == 2 || x in setOf(-6, -4) && z == 3 -> south
+                    x == -6 && z == 2 || z == 0 -> "minecraft:coarse_dirt"
+                    else -> "minecraft:dirt_path"
+                }
+                world.getBlockAt(x, y, z).blockData = Bukkit.createBlockData(top)
+            }
+            val steps = listOf(0, -1, 1).map { CivPosition(-1, 67, it) }
+            val west = "minecraft:spruce_stairs[facing=west,half=bottom,shape=straight,waterlogged=false]"
+            fun targets() = CivsRoadMaintenance.prepare(city, plans).targets
+            fun flight() = targets().filter { it.forkPartner != null }
+            fun capture(target: CivRoadUpkeep) = native.captureRoadUpkeep(city, city.workers.single(), target)
+            flight().map { it.floor } shouldBe steps
+            flight().map { it.after }.distinct() shouldBe listOf(west)
+            // Auto1 subsequently paid for one old tread behind the gap at (12255, 67, 9658).
+            val previous = CivPosition(-2, 67, 0)
+            at(previous).blockData = Bukkit.createBlockData(west)
+            val displaced = targets().single { it.floor == previous }
+            displaced.after shouldBe "minecraft:dirt_path"
+            city = pay(city, world, native, displaced)
+            at(previous).type shouldBe Material.DIRT_PATH
+            capture(displaced) shouldBe null
+            val obstructed = steps.last().copy(y = 69)
+            at(obstructed).type = Material.STONE
+            flight().all { capture(it) == null } shouldBe true
+            at(obstructed).type = Material.AIR
+            fun verifyBase() {
+                steps.map { at(it.copy(y = 66)).type }.distinct() shouldBe listOf(Material.COARSE_DIRT)
+                steps.drop(1).all { !at(it).type.isAir } shouldBe true
+            }
+            verifyBase()
+            capture(flight().last()) shouldBe null
+            for ((i, step) in steps.withIndex()) {
+                val target = flight()[i]
+                target.floor shouldBe step
+                city = pay(city, world, native, target)
+                verifyBase()
+                at(steps.first()).blockData.asString shouldBe west
+                capture(flight().first()) shouldBe null
+                CivsEquipment.usableCount(city.workers.single(), "COBBLESTONE") shouldBe 5 - i
+            }
+            for (z in -1..1) {
+                val row = listOf(CivPosition(0, 67, z), CivPosition(-1, 68, z), CivPosition(-2, 68, z))
+                (roadHalfStepWalk(world, row) != null && roadHalfStepWalk(world, row.reversed()) != null) shouldBe true
+            }
+            targets().filter { it.floor.x == -1 && it.floor.z in -1..1 }.all { it.after == west && capture(it) == null } shouldBe true
+            targets().none { it.floor.x == -2 && it.floor.z in -1..1 && "_stairs[" in it.after } shouldBe true
+
+            // The quarry already paid for the two-row hump immediately behind the displaced middle tread.
+            val centre = CivPosition(-5, 67, 2)
+            val bend = targets().singleOrNull { it.routeOverride != null && it.floor == centre }
+            bend?.routeOverride?.changed() shouldBe listOf(18, 19, 20)
+            for (p in listOf(centre, centre.copy(x = -6), CivPosition(-5, 68, 3))) {
+                val target = targets().single { it.floor == p }
+                city = pay(city, world, native, target)
+            }
+            for (x in -6..-4) {
+                val row = (1..4).map { z -> CivPosition(x, if (z <= 2) 68 else 69, z) }
+                at(CivPosition(x, 68, 2)).type shouldBe Material.AIR
+                at(CivPosition(x, 68, 3)).blockData.asString shouldBe south
+                (roadHalfStepWalk(world, row) != null && roadHalfStepWalk(world, row.reversed()) != null) shouldBe true
+            }
+            city.roadRouteOverrides!!.getValue(quarry.id.toString()).originalRoute shouldBe original
+            CivsEquipment.usableCount(city.workers.single(), "COBBLESTONE") shouldBe 0
+        }
+    }
+
+    test("repairing the two paid streets leaves a straight stair at the hut and one cross street at the lower bend") {
+        MockBukkitTestRuntime.open().use { paper ->
+            val world = CivsWorksiteWorldFixture("auto3-bend", ground = Material.AIR, collisionForData = { data ->
+                if (CivsRoadMaintenance.surface(data.asString) || data.material == Material.GRASS_BLOCK)
+                    roadUpkeepBoxes(data).map { it.at(CivPosition(0, 0, 0)) } else null
+            }).also(paper.server::addWorld)
+            for (x in -1..1) for (z in -1..1) world.loadChunk(x, z)
+            val low = route.take(10) + (-11..-3).map { CivPosition(-3, 77, it) } + (-4 downTo -8).map { CivPosition(it, 77, -3) }
+            val forester = base.buildings.last().copy(type = BuildingType.FORESTER, transit = null, rotation = 270,
+                schematicId = "fixture/forest", entrance = low.last(), anchor = low.last().copy(y = 76),
+                bounds = CivBox(CivPosition(-16, 75, -7), CivPosition(-9, 86, 1)))
+            val worker = CivsEquipment.replace(town.workers.single(),
+                MutableList<CivResidentItem?>(CivsEquipment.SLOTS) { null }.also { it[CivsEquipment.BAG] = CivResidentItem("COBBLESTONE", 64) })
+            var city = town.copy(worldId = world.uid, inventory = CivInventory(CivStorageMode.PHYSICAL), stock = Stock(),
+                workers = listOf(worker), buildings = town.buildings + forester)
+            val plans = listOf(plan.copy(worldId = world.uid, capturedSha256 = "a".repeat(64)),
+                upkeepApproach(city, forester, low).copy(capturedSha256 = "b".repeat(64)))
+            val before = Gson().toJson(plans)
+            fun at(p: CivPosition) = world.getBlockAt(p.x, p.y, p.z)
+            val east = "minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]"
+            for (x in -7..7) for (z in -9..3) {
+                val y = when {
+                    x < -1 && z <= -2 -> 76
+                    x < -1 -> 77
+                    x >= 2 || x == 1 && z >= 0 -> 79
+                    else -> 78
+                }
+                for (i in 74 until y) world.getBlockAt(x, i, z).type = Material.DIRT
+                val surface = when {
+                    x == 0 && z == 0 -> "minecraft:oak_planks"
+                    x == 1 && z == 0 || x == 2 && z == -1 -> east
+                    x >= 1 && z >= 1 || x >= 2 && z < -1 || x < -1 && z > -2 -> CivsEntrancePath.GRASS
+                    x < -1 || x in setOf(3, 5) && z == 0 -> "minecraft:coarse_dirt"
+                    else -> "minecraft:dirt_path"
+                }
+                world.getBlockAt(x, y, z).blockData = Bukkit.createBlockData(surface)
+            }
+            var denied: CivPosition? = null
+            val native = CivsRoadWorld(paper.createSimplePlugin("Auto3Bend"), { listOf(city) },
+                { _, block, _ -> CivPosition(block.x, block.y, block.z) != denied }, { false })
+            fun targets() = CivsRoadMaintenance.prepare(city, plans).targets
+            fun work(target: CivRoadUpkeep) = native.captureRoadUpkeep(city, city.workers.single(), target)
+            fun pay(target: CivRoadUpkeep) { city = pay(city, world, native, target) }
+            val bend = targets().single { it.floor == CivPosition(1, 78, 0) && it.routeOverride != null }
+            denied = CivPosition(2, 79, -1)
+            work(bend) shouldBe null
+            denied = null
+            pay(bend)
+            val corner = targets().single { it.floor == CivPosition(0, 78, 0) }
+            at(corner.floor).type = Material.SPRUCE_PLANKS
+            work(corner) shouldBe null
+            at(corner.floor).type = Material.OAK_PLANKS
+            val straight = targets().single { it.floor == CivPosition(3, 79, 0) }
+            at(straight.floor).type = Material.OAK_PLANKS
+            work(straight) shouldBe null
+            at(straight.floor).type = Material.COARSE_DIRT
+            for (p in listOf(CivPosition(0, 78, 0), CivPosition(2, 79, 0), CivPosition(3, 79, 0), CivPosition(5, 79, 0)))
+                pay(targets().single { it.floor == p })
+            for (z in -1..0) {
+                val row = (0..5).map { x -> CivPosition(x, if (x < 2) 79 else 80, z) }
+                at(CivPosition(2, 79, z)).blockData.asString shouldBe east
+                (roadHalfStepWalk(world, row) != null && roadHalfStepWalk(world, row.reversed()) != null) shouldBe true
+            }
+            val passage = (-4..-2).flatMap { z -> listOf(CivPosition(-2, 77, z), CivPosition(-1, 78, z)) }
+            fun stairs() = targets().filter { it.forkPartner != null }
+            stairs().map { it.floor }.toSet() shouldBe passage.toSet()
+            val first = stairs().first()
+            val last = passage.last()
+            val support = last.copy(y = last.y - 1)
+            at(support).type = Material.AIR
+            work(first) shouldBe null
+            at(support).type = Material.DIRT
+            denied = last
+            work(first) shouldBe null
+            denied = null
+            for (p in passage) pay(stairs().single { it.floor == p })
+            for (z in -4..-2) {
+                val row = listOf(-3 to 77, -2 to 78, -1 to 79, 0 to 79).map { (x, y) -> CivPosition(x, y, z) }
+                (roadHalfStepWalk(world, row) != null && roadHalfStepWalk(world, row.reversed()) != null) shouldBe true
+            }
+            val retained = CivAutonomousAccess.from(city, plans)
+            retained.routes[forester.id] shouldBe low
+            retained.routes[hut.id] shouldBe route.toMutableList().also { it[25] = CivPosition(1, 79, 0) }
+            stairs().all { CivsRoadFork.current(city, retained, it) && work(it) == null } shouldBe true
+            CivsEquipment.usableCount(city.workers.single(), "COBBLESTONE") shouldBe 53
+            Gson().toJson(plans) shouldBe before
+        }
+    }
+})
+
 class CivsRoadMaintenanceTest : FunSpec({
     test("one preparation validates adopted fallback once for every forecourt and nested standing query") {
         val base = upkeepCity()
@@ -1016,7 +1264,7 @@ class CivsRoadMaintenanceTest : FunSpec({
         CivAutonomousAccess.from(queued, listOf(retained)).routes.getValue(forester.id) shouldBe route
     }
 
-    test("ROAD upkeep retains its exact authored plank landing without inventing an ordered turn") {
+    test("ROAD upkeep continues the path across its signed landing and accepts the old plank receipt") {
         val city = upkeepCity()
         val floor = CivPosition(0, 63, 0)
         val floors = listOf(CivPosition(-1, 62, 0), floor, CivPosition(0, 63, 1))
@@ -1029,9 +1277,10 @@ class CivsRoadMaintenanceTest : FunSpec({
         val plan = CivPlacementPlan(road.id, town.id, town.worldId, road, cells)
         val network = CivsRoadMaintenance.prepare(town, listOf(plan))
         val landing = network.targets.single { it.floor == floor }
-        landing.after shouldBe "minecraft:dark_oak_planks"
+        landing.after shouldBe "minecraft:dirt_path"
         landing.route shouldBe null
         landing.validated(town)
+        landing.copy(after = "minecraft:dark_oak_planks").validated(town)
         shouldThrow<IllegalArgumentException> { landing.copy(authoredAfter = null).validated(town) }
         shouldThrow<IllegalArgumentException> { landing.copy(after = "minecraft:spruce_planks").validated(town) }
         val ordinary = network.targets.single { it.floor == floors.first() }
@@ -1306,7 +1555,7 @@ class CivsRoadMaintenanceTest : FunSpec({
         val plans = listOf(upkeepApproach(city, house, route), upkeepApproach(city, warehouse, warehouseRoute))
         val repair = requireNotNull(CivsRoadMaintenance.turnOverride(city, house, route))
         repair.changed() shouldBe listOf(3)
-        repair.descendingTurn(3..3) shouldBe true
+        repair.bendStep(3..3) shouldBe true
         val workTarget = CivsRoadMaintenance.prepare(city, plans).targets.single { it.routeOverride != null }
         workTarget.floor shouldBe CivPosition(0, 62, 1)
         val worker = city.workers.single()
@@ -1320,7 +1569,7 @@ class CivsRoadMaintenanceTest : FunSpec({
         val network = CivsRoadMaintenance.prepare(after, plans)
         network.targets.none { it.routeOverride != null } shouldBe true
         val targets = network.targets.associateBy { civsTerrainKey(it.floor.x, it.floor.z) }
-        targets.getValue(civsTerrainKey(-1, 2)).after shouldBe "minecraft:dark_oak_planks" // warehouse turn landing
+        targets.getValue(civsTerrainKey(-1, 2)).after shouldBe "minecraft:dirt_path"
         for (x in 0..1) targets.getValue(civsTerrainKey(x, 2)).after shouldBe
             "minecraft:dark_oak_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]"
         targets.getValue(civsTerrainKey(-1, 1)).floor.y shouldBe 62
@@ -1490,7 +1739,8 @@ class CivsRoadMaintenanceTest : FunSpec({
         repair.route[5] shouldBe CivPosition(1, 70, 1)
         val first = CivsRoadMaintenance.prepare(town, listOf(plan)).targets.single { it.routeOverride != null }
         first.floor shouldBe CivPosition(0, 68, 1)
-        first.after shouldBe "minecraft:dark_oak_planks"
+        first.after shouldBe "minecraft:dirt_path"
+        first.copy(after = "minecraft:dark_oak_planks").validated(town)
         val worker = town.workers.single()
         val work = CivWorldWork(worker.id, worker.completedCycles, worker.assignment!!, CivPosition(0, 69, 0),
             listOf(CivPlanBlock(first.floor, "minecraft:dirt", first.after)),
@@ -1518,7 +1768,7 @@ class CivsRoadMaintenanceTest : FunSpec({
         for (point in repair.route) profile.getValue(civsTerrainKey(point.x, point.z)).floor shouldBe point.copy(y = point.y - 1)
         for (x in -1..1) profile.getValue(civsTerrainKey(x, -1)).floor.y shouldBe 67
         val bend = profile.getValue(civsTerrainKey(0, 1))
-        bend.after shouldBe "minecraft:dark_oak_planks"
+        bend.after shouldBe "minecraft:dirt_path"
         val upper = profile.getValue(civsTerrainKey(1, 1))
         upper.floor.y shouldBe 69
         upper.after shouldBe "minecraft:dark_oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]"
@@ -1541,7 +1791,7 @@ class CivsRoadMaintenanceTest : FunSpec({
             (old.neighbours + old.floor).associate { civsTerrainKey(it.x, it.z) to it.y })).validated(town)
         old.copy(after = "minecraft:dark_oak_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]").validated(town)
         shouldThrow<IllegalArgumentException> { upper.copy(after = upper.after.replace("east", "north")).validated(after) }
-        shouldThrow<IllegalArgumentException> { bend.copy(after = bend.after.replace("dark_oak", "spruce")).validated(after) }
+        shouldThrow<IllegalArgumentException> { bend.copy(after = "minecraft:spruce_planks").validated(after) }
 
         MockBukkitTestRuntime.open().use { paper ->
             val world = CivsWorksiteWorldFixture("upkeep-bend", collisionForData = { data ->

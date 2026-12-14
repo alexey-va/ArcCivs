@@ -80,7 +80,7 @@ internal class CivsRoadWorld(
             if (upkeep.requirePreparedCap && before != "minecraft:coarse_dirt") return null
             if (upkeep.wallCleanup?.let { before != it.authored.after } == true) return null
             if (upkeep.forkPartner != null) {
-                if (!CivsRoadFork.replaceable(before)) return null
+                if (!CivsRoadFork.landing(upkeep).replaceable(p, before)) return null
             } else if (hall != null) {
                 if (!hall.fundedBefore(p, before)) return null
             } else if (bank && upkeep.wallCleanup == null && !CivsRoadMaintenance.bankBefore(before) || forecourt && !CivsRoadMaintenance.forecourtSoil(before) ||
@@ -262,7 +262,7 @@ internal class CivsRoadWorld(
         requireCivs(block.state !is TileState && !block.isLiquid &&
             (block.blockData as? Waterlogged)?.isWaterlogged != true, "protected-terrain")
         requireCivs(already || when {
-            upkeep.forkPartner != null -> CivsRoadFork.replaceable(block.blockData.asString)
+            upkeep.forkPartner != null -> CivsRoadFork.landing(upkeep).replaceable(p, block.blockData.asString)
             hall != null -> hall.fundedBefore(p, block.blockData.asString)
             upkeep.wallCleanup != null -> block.blockData.asString == upkeep.wallCleanup.authored.after
             bank -> CivsRoadMaintenance.bankBefore(block.blockData.asString)
@@ -364,18 +364,42 @@ internal class CivsRoadWorld(
             requireCivs(roadHalfStepWalk(world, shared.route, ::collision) != null &&
                 roadHalfStepWalk(world, shared.route.asReversed(), ::collision) != null, "autonomy-no-path")
         }
-        upkeep.forkPartner?.let { side ->
-            val landing = requireNotNull(CivsRoadFork.landing(requireNotNull(upkeep.route), side.route))
+        if (upkeep.forkPartner != null) {
+            val landing = CivsRoadFork.landing(upkeep)
+            if (landing.singleRise && p != landing.floors.first())
+                requireCivs(read(landing.floors.first()).blockData.asString == upkeep.after, "world-changed")
+            val neighbours = if (landing.crossings.isEmpty()) emptyList() else all.filter { it.worldId == city.worldId }
             requireCivs(landing.floors.all { at ->
-                val native = read(at).blockData.asString
+                val tread = read(at)
+                if (landing.crossings.isNotEmpty()) {
+                    requireRoadColumn(city, at, world, neighbours)
+                    requireCivs(canModify(city.owner, tread, after.material), "lands-denied")
+                    for ((dx, dz) in listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1))
+                        requireCivs(roadUpkeepSideSafe(read(at.copy(x = at.x + dx, z = at.z + dz))), "protected-terrain")
+                }
                 val backing = read(at.copy(y = at.y - 1))
-                (native == CivsRoadFork.PATH || CivsRoadFork.replaceable(native)) &&
-                    CivsRoadMaintenance.clearanceGround(backing.blockData.asString) && fullTerraformSupport(backing) &&
-                    (1..2).all { dy -> read(at.copy(y = at.y + dy)).type.isAir }
+                (tread.blockData.asString == upkeep.after || landing.replaceable(at, tread.blockData.asString)) &&
+                    (if (landing.lowerTread(at)) backing.type == Material.DIRT_PATH || backing.type == Material.COARSE_DIRT
+                        else CivsRoadMaintenance.clearanceGround(backing.blockData.asString)) && fullTerraformSupport(backing) &&
+                    (1..if (landing.crossings.isEmpty()) 2 else CivsRoadMaintenance.MAX_CLEARANCE).all { dy ->
+                        read(at.copy(y = at.y + dy)).type.isAir
+                    }
             }, "protected-terrain")
             for (route in listOf(landing.main, landing.branch)) {
                 requireCivs(roadHalfStepWalk(world, route, ::collision) != null &&
                     roadHalfStepWalk(world, route.asReversed(), ::collision) != null, "autonomy-no-path")
+            }
+            // Prove the finished three lanes before paying for the first tread. Only the current
+            // receipt writes a block, and both existing streets must remain passable during work.
+            if (landing.crossings.isNotEmpty()) {
+                val projected = landing.floors.associateWith { at ->
+                    CitizenCollisionSnapshot(false, false, localAfter,
+                        localAfter.map { it.clone().shift(at.x.toDouble(), at.y.toDouble(), at.z.toDouble()) })
+                }
+                fun joined(x: Int, y: Int, z: Int) = projected[CivPosition(x, y, z)] ?: collision(x, y, z)
+                for (row in landing.crossings)
+                    requireCivs(roadHalfStepWalk(world, row, ::joined) != null &&
+                        roadHalfStepWalk(world, row.asReversed(), ::joined) != null, "autonomy-no-path")
             }
         }
         if (hall != null) {
@@ -412,7 +436,7 @@ internal class CivsRoadWorld(
         repair?.runs()?.forEach { run ->
             val section = repair.route.subList(run.first - 1, minOf(repair.route.size, run.last + 2))
             if (section.none { abs(it.x.toLong() - p.x) <= 1L && abs(it.z.toLong() - p.z) <= 1L }) return@forEach
-            if (repair.descendingTurn(run) && upkeep.junction?.let { it.repair == repair && it.run == run.first } == true) {
+            if (repair.bendStep(run) && upkeep.junction?.let { it.repair == repair && it.run == run.first } == true) {
                 // Its complete shared profile was checked above; the old paid stair is journalled cover.
             } else if (repair.hump(run) || repair.terrace(run)) {
                 validateRoadCut(city, upkeep, repair, run, world, all, work.changes)
@@ -448,6 +472,22 @@ internal class CivsRoadWorld(
         }
     }
 
+    private fun requireRoadColumn(city: Settlement, floor: CivPosition, world: World, neighbours: List<Settlement>) {
+        requireCivs(city.contains(floor.x, floor.z) && world.worldBorder.isInside(
+            Location(world, floor.x + .5, floor.y.toDouble(), floor.z + .5)), "outside-border")
+        for (other in neighbours) {
+            requireCivs(other.id == city.id || !other.contains(floor.x, floor.z), "city-overlap")
+            fun column(p: CivPosition) = p.x == floor.x && p.z == floor.z
+            requireCivs(other.inventory?.containers.orEmpty().none(::column) &&
+                other.pendingControls.orEmpty().none { column(it.position) || it.approach.orEmpty().any { c -> column(c.position) } },
+                "building-overlap")
+            requireCivs(civsProtectedBuildings(other).none {
+                CivsAutonomousGeometry.horizontalContains(CivsAutonomousGeometry.futureBounds(other, it), floor) ||
+                    CivsWorksiteLayouts.isField(it, floor.x, floor.z) || it.control?.let(::column) == true
+            }, "building-overlap")
+        }
+    }
+
     /** A shared cut projects the same merged network that subsequent paid column receipts will use. */
     private fun validateRoadJunction(city: Settlement, upkeep: CivRoadUpkeep, junction: CivRoadJunction,
         world: World, settlements: List<Settlement>) {
@@ -463,19 +503,7 @@ internal class CivsRoadWorld(
         }
         for (target in targets) {
             val floor = target.floor
-            requireCivs(city.contains(floor.x, floor.z) && world.worldBorder.isInside(
-                Location(world, floor.x + .5, floor.y.toDouble(), floor.z + .5)), "outside-border")
-            for (other in neighbours) {
-                requireCivs(other.id == city.id || !other.contains(floor.x, floor.z), "city-overlap")
-                fun column(p: CivPosition) = p.x == floor.x && p.z == floor.z
-                requireCivs(other.inventory?.containers.orEmpty().none(::column) &&
-                    other.pendingControls.orEmpty().none { column(it.position) || it.approach.orEmpty().any { c -> column(c.position) } },
-                    "building-overlap")
-                requireCivs(civsProtectedBuildings(other).none {
-                    CivsAutonomousGeometry.horizontalContains(CivsAutonomousGeometry.futureBounds(other, it), floor) ||
-                        CivsWorksiteLayouts.isField(it, floor.x, floor.z) || it.control?.let(::column) == true
-                }, "building-overlap")
-            }
+            requireRoadColumn(city, floor, world, neighbours)
             val block = read(floor)
             val finish = Bukkit.createBlockData(target.after)
             val before = prior[civsTerrainKey(floor.x, floor.z)]?.takeIf { it.floor == floor }?.after
@@ -551,19 +579,7 @@ internal class CivsRoadWorld(
             return seen?.get(p) ?: world.getBlockAt(p.x, p.y, p.z).also { seen?.put(p, it) }
         }
         for (floor in profile.values) {
-            requireCivs(city.contains(floor.x, floor.z) && world.worldBorder.isInside(
-                Location(world, floor.x + .5, floor.y.toDouble(), floor.z + .5)), "outside-border")
-            for (other in neighbours) {
-                requireCivs(other.id == city.id || !other.contains(floor.x, floor.z), "city-overlap")
-                fun column(p: CivPosition) = p.x == floor.x && p.z == floor.z
-                requireCivs(other.inventory?.containers.orEmpty().none(::column) &&
-                    other.pendingControls.orEmpty().none { column(it.position) || it.approach.orEmpty().any { c -> column(c.position) } },
-                    "building-overlap")
-                requireCivs(civsProtectedBuildings(other).none {
-                    CivsAutonomousGeometry.horizontalContains(CivsAutonomousGeometry.futureBounds(other, it), floor) ||
-                        CivsWorksiteLayouts.isField(it, floor.x, floor.z) || it.control?.let(::column) == true
-                }, "building-overlap")
-            }
+            requireRoadColumn(city, floor, world, neighbours)
             val block = read(floor)
             val finish = Bukkit.createBlockData(CivsSettlementLayout.pathPavement(floor, levels, city.style,
                 atTurn = floor in turns, downhill = CivsSettlementLayout.routeDownhill(floor, repair.route)))

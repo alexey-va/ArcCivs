@@ -336,13 +336,13 @@ internal class CivsCitizenLife(
             return true
         }
         if (now < actor.lifeRetryAt) return false
-        val fallback = city.buildings.firstOrNull { it.type == BuildingType.TOWN_HALL }?.id
         var visit = actor.mealVisit
         if (visit == null) {
+            if (CivsResidents.hunger(worker) > 14) return false
+            val fallback = city.buildings.firstOrNull { it.type == BuildingType.TOWN_HALL }?.id
             val at = actor.npc.location
-            if (!citizenPacketSupported(world, at.point()) || !citizenPacketBodyClear(world, at.point(), false)) return false
-            val source = if (actor.foodPickupSource == null && now >= actor.supplyRetryAt &&
-                now >= actor.mealVenueRetryAt && CivsResidents.hunger(worker) <= 14)
+            if (!citizenWalkingSupported(world, at.point()) || !citizenPacketBodyClear(world, at.point(), false)) return false
+            val source = if (actor.foodPickupSource == null && now >= actor.supplyRetryAt && now >= actor.mealVenueRetryAt)
                 tavernFoodSource(city, worker)?.takeIf { it.contestedPortions == null ||
                     residentFoods.carried(city, worker) == null } else null
             val tavern = source?.buildingId?.let(city::building)?.takeIf { building ->
@@ -459,9 +459,16 @@ internal class CivsCitizenLife(
         actor.attacker != null -> "combat"
         actor.npc.world.time in 12_000L..23_000L -> "night"
         actor.mealVisit?.seatedFrom != null -> mealSeatUnavailable(actor)
-        requireSupport && !citizenPacketSupported(actor.npc.world, actor.npc.location.point()) -> "unsupported"
+        requireSupport && !actor.supportedForLife() -> "unsupported"
         !citizenPacketBodyClear(actor.npc.world, actor.npc.location.point(), false) -> "body-blocked"
         else -> null
+    }
+
+    // A carried meal can start where a stride stopped with the heel on a stair tread.
+    private fun CitizenActor.supportedForLife(): Boolean {
+        val feet = npc.location.point()
+        return if (mealVisit?.standing != null) citizenWalkingSupported(npc.world, feet)
+        else citizenPacketSupported(npc.world, feet)
     }
 
     fun residentLifePending(actor: CitizenActor): Boolean = lifeRequests.pending(actor.workerId, actor.instanceId)
@@ -620,7 +627,7 @@ internal data class CitizenMealVisit(var plan: CivResidentMeal, val target: CivP
     /** A carried meal stays at the observed fractional feet; its integer cell is not a new route target. */
     val standing: CitizenPoint? = null) {
     fun available(world: World): Boolean = standing?.let {
-        citizenPacketSupported(world, it) && citizenPacketBodyClear(world, it, false) && citizenPacketCampfireClear(world, it)
+        citizenWalkingSupported(world, it) && citizenPacketBodyClear(world, it, false) && citizenPacketCampfireClear(world, it)
     } ?: (citizenStandable(world, target) && seat?.let { citizenDiningSeatClear(world, it) } != false)
 
     fun atTarget(at: Location): Boolean = standing?.let { at.point() == it }
