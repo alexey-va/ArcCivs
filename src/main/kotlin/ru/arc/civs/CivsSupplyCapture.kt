@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import java.util.Collections
 import java.util.UUID
 
 /** Owner-only acceptance metadata; unrelated settlement revisions are deliberately excluded. */
@@ -475,8 +476,8 @@ internal class CivsSupplyCapture(
             entries.getOrPut(position) { type to mutableListOf() }.second += buildingId
         } }
         city.inventory?.takeIf { it.mode == CivStorageMode.PHYSICAL }?.containers.orEmpty()
-            .forEach { position -> entries.putIfAbsent(position, null to mutableListOf()) }
-        extraPositions.forEach { position -> entries.putIfAbsent(position, "BARREL" to mutableListOf()) }
+            .forEach { position -> entries.getOrPut(position) { null to mutableListOf() } }
+        extraPositions.forEach { position -> entries.getOrPut(position) { "BARREL" to mutableListOf() } }
     }.entries.iterator()
     var result: CivSupplyCaptureResult? = null
         private set
@@ -505,21 +506,26 @@ internal class CivsSupplyCapture(
             }
             if (containers.hasNext()) return false
         }
+        // The cursor is exhausted. These private totals are never updated or reused after
+        // publication, and dispatch still takes its own detached copy for the worker.
         result = CivSupplyCaptureResult(city.id, keys.mapValues { (buildingId, key) ->
             val sum = totals.getValue(buildingId)
             val virtual = key.mode == CivStorageMode.VIRTUAL
-            val stock = if (virtual) key.virtualStock else sum.stock.toMap()
+            val stock = if (virtual) key.virtualStock else published(sum.stock)
             val capacity = if (virtual) CivSupplyCapacity(0, emptyMap(),
                 (27L * 64L * key.level - stock.values.sum()).coerceAtLeast(0))
-                else CivSupplyCapacity(sum.emptySlots, sum.partialRoom.toMap(), outputEmptySlots =
+                else CivSupplyCapacity(sum.emptySlots, published(sum.partialRoom), outputEmptySlots =
                     sum.outputEmptySlots.takeIf { productionOutputHeadroom(city.building(buildingId)?.type) > 0 })
             CivSupplyCapturedStore(stock, capacity, finish(key, sum.contents),
                 sum.contents.values.sumOf { it?.slots?.size ?: 0 }, sum.contents.size, sum.contents.values.count { it == null })
-        }, plainStock.toMap().takeIf { keys.values.all { it.mode == CivStorageMode.PHYSICAL } },
+        }, if (keys.values.all { it.mode == CivStorageMode.PHYSICAL }) published(plainStock) else null,
             minOf(startedAtMillis, oldestReadAt(plainPositions) ?: startedAtMillis),
             completeAtStart && plainHoldersAvailable && coverage() && plainRevisionAtStart == plainRevision(), plainRevisionAtStart,
             sharedBread.orEmpty())
             .also(publish)
         return true
     }
+
+    private fun published(totals: Map<String, Long>): Map<String, Long> =
+        if (totals.isEmpty()) emptyMap() else Collections.unmodifiableMap(totals)
 }

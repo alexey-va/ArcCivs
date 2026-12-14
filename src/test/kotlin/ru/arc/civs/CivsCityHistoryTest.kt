@@ -22,6 +22,40 @@ import java.util.logging.LogRecord
 import java.util.logging.Logger
 
 class CivsCityHistoryTest : FunSpec({
+    test("an already opened settlement history recreates missing directories and never appends through a link") {
+        val folder = Files.createTempDirectory("civs-history-recreate")
+        val root = folder.resolve("logs")
+        val city = UUID.randomUUID()
+        val stream = root.resolve("settlements/$city")
+        val latest = stream.resolve("latest.log")
+        val executor = BoundedAsyncExecutor("ArcCivs-history-recreate-test", 1, 1024, true)
+        val warnings = CopyOnWriteArrayList<String>()
+        val history = CivsCityHistory(root, warnings::add, executor = executor)
+        try {
+            fun record(event: String) {
+                history.record(Level.INFO, city, "ARC_CIVS event=$event")
+                executor.submit { Unit }.get(5, SECONDS)
+            }
+            record("initial")
+            Files.move(stream, folder.resolve("first"))
+            record("recreated")
+            Files.readString(latest) shouldContain "event=recreated"
+            val untouched = folder.resolve("kept.log")
+            Files.writeString(untouched, "keep")
+            Files.move(latest, folder.resolve("second.log"))
+            Files.createSymbolicLink(latest, untouched)
+            record("unavailable")
+            Files.readString(untouched) shouldBe "keep"
+            warnings.isNotEmpty() shouldBe true
+            Files.delete(latest)
+            record("recovered")
+            val lines = Files.readString(latest)
+            lines shouldContain "event=city_history_gap"
+            lines shouldContain "io_failures=1"
+            lines shouldContain "event=recovered"
+        } finally { history.closeAsync().get(5, SECONDS); folder.toFile().deleteRecursively() }
+    }
+
     test("typed city events stay out of global INFO and warnings have one global and one city copy") {
         val folder = Files.createTempDirectory("civs-history-routing")
         val records = CopyOnWriteArrayList<LogRecord>()

@@ -15,6 +15,15 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
 class CivsSupplyDispatcherTest : FunSpec({
+    test("a detached dispatch keeps the admitted construction buffer when the owner edits its map") {
+        val source = supplyFixture()
+        val buffered = linkedMapOf("COBBLESTONE" to 12L, "DIRT" to 4L)
+        val store = source.stores.getValue(SUPPLY_WAREHOUSE).copy(bufferedStock = buffered)
+        val captured = source.copy(stores = source.stores + (store.id to store)).detached()
+        buffered.clear()
+        captured.stores.getValue(store.id).bufferedStock shouldBe mapOf("COBBLESTONE" to 12L, "DIRT" to 4L)
+    }
+
     test("construction inputs may use a hall producer's output headroom") {
         val original = supplyFixture()
         val warehouse = original.stores.getValue(SUPPLY_WAREHOUSE).copy(stock = mapOf("COBBLESTONE" to 2L))

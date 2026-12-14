@@ -145,8 +145,9 @@ internal fun CivInventory.updatePart(owner: CivConstructionStorageOwner, before:
 }
 
 internal fun CivInventory.bufferStock(buildingId: UUID): Map<String, Long> {
+    val group = constructionBuffers?.get(buildingId.toString()) ?: return emptyMap()
     val totals = mutableMapOf<String, Long>()
-    constructionBuffers?.get(buildingId.toString())?.parts.orEmpty().forEach { part ->
+    group.parts.forEach { part ->
         part.plain.forEach { (material, count) -> totals.merge(material, count, Math::addExact) }
     }
     return totals

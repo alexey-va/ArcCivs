@@ -30,6 +30,36 @@ import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
 import java.util.UUID
 
 class CivsSupplyCaptureTest : FunSpec({
+    test("captured and omitted workplaces use the same material minima and incoming counts") {
+        supplyCaptureScenario { h ->
+            val producer = h.producer
+            val other = producer.copy(id = UUID(0, 248), type = BuildingType.FARM)
+            val city = h.city.copy(buildings = h.city.buildings + other,
+                workers = h.city.workers + CivWorker(UUID(0, 249), "Farmer", other.id))
+            val reserves = mapOf(producer.id to mapOf("IRON_PICKAXE" to 3L, "DIRT" to 12L),
+                other.id to mapOf("BONE_MEAL" to 23L))
+            val key = h.capture().stores.getValue(producer.id).key
+            val holder = CivSupplyCapturedContainer("BARREL", listOf(CivSupplyCapturedSlot("DIRT", 7, true, 64)))
+            var reads = 0
+            val capture = CivsSupplyCapture(city, mapOf(producer.id to key),
+                { _, _, _ -> reads++; holder }, { k, _ -> k })
+            val plan = CivsSupplyPlanning(city, capture, emptyMap(), { null }, { false }, workReserves = reserves)
+            var ready: CivSupplySnapshot? = null
+            repeat(10) { if (ready == null) ready = plan.step() }
+            val snapshot = requireNotNull(ready)
+            val planned = snapshot.stores.getValue(producer.id)
+            val observed = requireNotNull(capture.result).stores.getValue(producer.id)
+            reads shouldBe key.positions.size
+            planned.stock shouldBe mapOf("DIRT" to 7L)
+            planned.desiredStock["IRON_PICKAXE"] shouldBe 3L
+            snapshot.requests shouldBe CivsLogistics.requests(city, reserves) { snapshot.stores[it]?.stock.orEmpty() }
+            snapshot.requests.single { it.buildingId == other.id && it.material == "BONE_MEAL" }.needed shouldBe 23L
+            capture.step() shouldBe true
+            planned.stock shouldBe observed.stock
+            reads shouldBe key.positions.size
+        }
+    }
+
     test("quarry review follows its real crew and complete supply generation without revisiting containers") {
         supplyCaptureScenario { h ->
             val outside = CivPosition(3, 64, 0)

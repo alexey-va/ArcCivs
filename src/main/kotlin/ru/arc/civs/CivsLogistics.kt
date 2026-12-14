@@ -104,11 +104,20 @@ object CivsLogistics {
         requests(city, emptyMap(), stock)
 
     internal fun requests(city: Settlement, workReserves: Map<UUID, Map<String, Long>>,
-        stock: (UUID) -> Map<String, Long>): List<CivSupplyRequest> {
+        stock: (UUID) -> Map<String, Long>): List<CivSupplyRequest> = requests(city, workReserves, emptyMap(), stock)
+
+    internal fun plannedRequests(city: Settlement, workReserves: Map<UUID, Map<String, Long>>,
+        stores: Map<UUID, CivSupplyStore>): List<CivSupplyRequest> =
+        requests(city, workReserves, stores) { stores[it]?.stock.orEmpty() }
+
+    private fun requests(city: Settlement, workReserves: Map<UUID, Map<String, Long>>,
+        stores: Map<UUID, CivSupplyStore>, stock: (UUID) -> Map<String, Long>): List<CivSupplyRequest> {
         if (city.inventory == null || city.pendingDeletion != null) return emptyList()
         val carried = city.workers.mapNotNull(CivWorker::cargo)
         val destinations = carried.associate { it.id to destination(city, it)?.id }
-        fun incoming(id: UUID, material: String) = carried.filter { destinations[it.id] == id && it.material == material }.sumOf(CivCargo::amount)
+        fun incoming(id: UUID, material: String) = carried.sumOf {
+            if (destinations[it.id] == id && it.material == material) it.amount else 0L
+        }
         val requests = mutableListOf<CivSupplyRequest>()
         fun request(buildingId: UUID, required: Map<String, Long>, construction: Boolean) {
             val local = stock(buildingId)
@@ -136,8 +145,11 @@ object CivsLogistics {
                 }
             }
         }
-        city.buildings.filter { it.phase == BuildingPhase.ACTIVE && it.control != null && !CivsRules.isBuilder(city, it) }.forEach { building ->
-            val required = withMinimumStock(desiredStock(city, building), workReserves[building.id])
+        for (building in city.buildings) {
+            if (building.phase != BuildingPhase.ACTIVE || building.control == null || CivsRules.isBuilder(city, building)) continue
+            // Only builder huts include a construction bill. For every other workplace
+            // the store already holds the exact minimum from this planning pass.
+            val required = stores[building.id]?.desiredStock ?: withMinimumStock(desiredStock(city, building), workReserves[building.id])
             if (required.isNotEmpty()) request(building.id, required, false)
         }
         return requests
@@ -171,6 +183,14 @@ object CivsLogistics {
     private fun withMinimumStock(stock: Map<String, Long>, reserve: Map<String, Long>?): Map<String, Long> {
         if (reserve.isNullOrEmpty()) return stock
         return stock.toMutableMap().also { merged -> reserve.forEach { (material, count) -> merged.merge(material, count, Math::max) } }
+    }
+
+    internal fun storeReserve(city: Settlement, building: CivBuilding, stock: Map<String, Long>,
+        work: Map<String, Long>?, constructionNeed: Map<String, Long>?): Map<String, Long> {
+        val required = withMinimumStock(desiredStock(city, building), work)
+        if (!CivsRules.isBuilder(city, building)) return required
+        // An unknown paid bill protects all observed items from export.
+        return withMinimumStock(required, constructionBufferReserve(city, building.id, constructionNeed) ?: stock)
     }
 
     /** A physical construction buffer keeps the unpaid bill, not merely its next missing row.

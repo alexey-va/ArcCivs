@@ -79,31 +79,28 @@ internal class CivsSupplyPlanning(
     fun step(): CivSupplySnapshot? {
         if (stores == null) {
             if (!capture.step()) return null
-            stores = requireNotNull(capture.result).stores.mapNotNull { (id, observed) ->
-                val building = city.building(id)?.takeIf { it.control != null } ?: return@mapNotNull null
+            val observations = requireNotNull(capture.result).stores
+            val planned = LinkedHashMap<UUID, CivSupplyStore>(observations.size)
+            for ((id, observed) in observations) {
+                val building = city.building(id)?.takeIf { it.control != null } ?: continue
                 val stock = city.inventory?.sourceStock(id, observed.stock) ?: observed.stock
                 val buffered = city.inventory?.bufferStock(id).orEmpty()
-                val reserved = CivsLogistics.desiredStock(city, building).toMutableMap()
-                workReserves[id]?.forEach { (material, count) -> reserved.merge(material, count, Math::max) }
-                // Unknown paid bills protect every observed plain item rather than authorizing surplus.
-                (CivsLogistics.constructionBufferReserve(city, id, constructionNeed) ?: stock).forEach { (material, count) ->
-                    reserved.merge(material, count, Math::max)
-                }
-                id to CivSupplyStore(id, building.entrance, requireNotNull(building.control), stock,
-                    reserved.toMap(),
+                val reserved = CivsLogistics.storeReserve(city, building, stock, workReserves[id], constructionNeed)
+                planned[id] = CivSupplyStore(id, building.entrance, requireNotNull(building.control), stock, reserved,
                     CivsProduction.material(building).takeIf { building.phase == BuildingPhase.ACTIVE && !CivsRules.isBuilder(city, building) },
                     observed.capacity, building.type,
                     redistributionDepot = city.autonomy?.paused == false && city.inventory?.mode == CivStorageMode.PHYSICAL &&
                         building.phase == BuildingPhase.ACTIVE && building.type in setOf(BuildingType.WAREHOUSE, BuildingType.TOWN_HALL) &&
                         observed.unavailable == 0 && observed.containers in 1..64 && observed.key.upgradingOrder == null,
                     bufferedStock = buffered, alternateOutputs = CivsLogistics.alternateProducerOutputs(city, building))
-            }.toMap()
+            }
+            stores = planned
             if (city.autonomy?.paused == true) {
                 val observation = CivSupplyObservation(civSupplyInputs(city), requireNotNull(capture.result), itemReceipt)
                 return CivSupplySnapshot(city.id, observation, requireNotNull(stores), emptyList(), emptyList(),
                     emptyList(), emptyMap(), emptyMap(), observationOnly = true)
             }
-            requests = CivsLogistics.requests(city, workReserves) { stores?.get(it)?.stock.orEmpty() }
+            requests = CivsLogistics.plannedRequests(city, workReserves, planned)
             // The universe also includes arbitrary plain excess such as gravel and dirt.
             val names = requests.mapTo(linkedSetOf(), CivSupplyRequest::material)
             stores.orEmpty().values.forEach { names += it.stock.keys }

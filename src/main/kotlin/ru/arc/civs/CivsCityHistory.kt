@@ -4,9 +4,11 @@ import ru.arc.core.BoundedAsyncExecutor
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption.APPEND
 import java.nio.file.StandardOpenOption.CREATE
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 import java.time.Clock
 import java.time.Instant
@@ -128,10 +130,12 @@ internal class CivsCityHistory(
         val latest = stream.resolve("latest.log")
         val day = at.atZone(UTC).toLocalDate()
         val bytes = "$at ${level.name} $line\n".toByteArray(Charsets.UTF_8)
-        if (Files.exists(latest, NOFOLLOW_LINKS)) {
-            require(Files.isRegularFile(latest, NOFOLLOW_LINKS)) { "History latest is not a regular file" }
-            val size = Files.size(latest)
-            val date = date(latest)
+        val attributes = try { Files.readAttributes(latest, BasicFileAttributes::class.java, NOFOLLOW_LINKS) }
+            catch (_: NoSuchFileException) { null }
+        if (attributes != null) {
+            require(attributes.isRegularFile) { "History latest is not a regular file" }
+            val size = attributes.size()
+            val date = attributes.lastModifiedTime().toInstant().atZone(UTC).toLocalDate()
             if (date != day || size > 0 && size + bytes.size > maximumBytes) rotate(stream, latest, date, day)
         }
         Files.write(latest, bytes, CREATE, APPEND, NOFOLLOW_LINKS)
@@ -191,6 +195,7 @@ internal class CivsCityHistory(
     }
 
     private fun directory(path: Path) {
+        if (Files.isDirectory(path, NOFOLLOW_LINKS)) return
         try { Files.createDirectory(path) } catch (_: FileAlreadyExistsException) {
             require(Files.isDirectory(path, NOFOLLOW_LINKS)) { "History stream is not a directory" }
         }

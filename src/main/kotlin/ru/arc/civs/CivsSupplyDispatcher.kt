@@ -74,7 +74,7 @@ internal data class CivSupplySnapshot(val cityId: UUID, val inputKey: Any,
     val observationOnly: Boolean = false, val urgentMeals: Boolean = false) {
     internal fun detached() = copy(inputKey = Unit,
         stores = stores.mapValues { (_, value) -> value.copy(stock = value.stock.toMap(), desiredStock = value.desiredStock.toMap(),
-            alternateOutputs = value.alternateOutputs.toSet(),
+            bufferedStock = value.bufferedStock.toMap(), alternateOutputs = value.alternateOutputs.toSet(),
             capacity = value.capacity.copy(partialRoom = value.capacity.partialRoom.toMap())) },
         requests = requests.toList(), couriers = couriers.map { it.copy(bagRoom = it.bagRoom.toMap()) },
         workerSources = workerSources.map { it.copy(excess = it.excess.toMap()) }, retained = retained.toMap(),
