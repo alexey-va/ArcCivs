@@ -94,6 +94,12 @@ class CivsRoadStairRowsTest : FunSpec({
                     plannedBuilding = site, materials = mapOf("COBBLESTONE" to 3L, "STONE" to 1L),
                     batches = CivConstructionBatches(n + 2, 16, true, base.style), payment = CivConstructionPayment())
                 var city = base.copy(worldId = world.uid, construction = order, buildings = base.buildings.dropLast(1) + site)
+                val paused = order.copy(phase = ConstructionPhase.PAUSED, failure = "autonomy-foundation")
+                CivsStreetStairs.retryDeck(city, paused) shouldBe true
+                CivsStreetStairs.retryDeck(city.copy(autonomy = null), paused) shouldBe false
+                CivsStreetStairs.retryDeck(city, paused.copy(batches = null)) shouldBe false
+                CivsStreetStairs.retryDeck(city, paused.copy(failure = "lands-denied")) shouldBe false
+                CivsStreetStairs.retryDeck(city, paused.copy(workDone = 0)) shouldBe false
                 fun at(p: CivPosition) = world.getBlockAt(p.x, p.y, p.z)
                 for (x in -1..1) for (z in 0..10) {
                     val y = if (z < 4) 63 else 64
@@ -118,6 +124,23 @@ class CivsRoadStairRowsTest : FunSpec({
                     last.type = Material.BARREL
                     run(false) shouldBe false
                     last.type = Material.COARSE_DIRT
+                    // Recorded bend at the ravine. Two original stone columns
+                    // have air below them, but the row meets a solid far bank.
+                    val supports = row.cells.map { at(it.position.copy(y = it.position.y - 1)) }
+                    val bank = world.getBlockAt(2, 64, 4)
+                    for (dy in 1..5) world.getBlockAt(1, 64 - dy, 4).type = Material.AIR
+                    for (dy in 1..3) world.getBlockAt(0, 64 - dy, 4).type = Material.AIR
+                    bank.type = Material.AIR
+                    run(false) shouldBe false
+                    bank.type = Material.GRASS_BLOCK
+                    supports.first().type = Material.AIR
+                    run(false) shouldBe false
+                    supports.first().type = Material.DIRT
+                    supports[1].type = Material.WATER
+                    run(false) shouldBe false
+                    supports[1].type = Material.BARREL
+                    run(false) shouldBe false
+                    supports[1].type = Material.AIR
                     run(false) shouldBe true
                     row.cells.all { at(it.position).type == Material.COARSE_DIRT } shouldBe true
                     city = CivsRules.payBatch(city, city.owner, order.id, n, CivsStreetStairs.bill)
@@ -135,6 +158,9 @@ class CivsRoadStairRowsTest : FunSpec({
                     placed.clear()
                     run(true) shouldBe true
                     placed.isEmpty() shouldBe true
+                    supports.drop(1).all { it.type.isAir } shouldBe true
+                    bank.type shouldBe Material.GRASS_BLOCK
+                    for (b in supports) b.type = Material.DIRT
                     CivsEquipment.usableCount(city.workers.single(), "COBBLESTONE") shouldBe 61
                     val built = city.copy(buildings = base.buildings, construction = null)
                     val target = CivsRoadMaintenance.prepare(built, listOf(plan)).jobs.single { it.stairRow != null }

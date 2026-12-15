@@ -207,6 +207,13 @@ internal object CivsRoadGrounds {
         }
     }
 
+    internal fun levelLandings(route: List<CivPosition>, first: Int, length: Int, feet: Int): Boolean {
+        val last = first + length - 1
+        for (gap in 2..3) if (route.getOrNull(first - gap)?.y != feet || route.getOrNull(last + gap)?.y != feet)
+            return false
+        return true
+    }
+
     fun proposals(city: Settlement, capture: CivSharedRoadCapture?, current: List<CivPosition>): List<CivRoadRouteOverride> {
         if (city.inventory?.mode != CivStorageMode.PHYSICAL || capture == null || capture.earthworks.isEmpty()) return emptyList()
         val previous = city.roadRouteOverrides?.get(capture.source.id.toString())
@@ -221,11 +228,8 @@ internal object CivsRoadGrounds {
             // A signed hollow under a level deck is not a request to undo the landing
             // of an adjacent flight. Check both ends, including the block behind each
             // future transition. Old paid sections still use their original proof.
-            if (proof.priorWalk == null && proof.walk.first().y < proof.oldFeet) {
-                val last = first + proof.walk.lastIndex
-                for (gap in 2..3) if (current.getOrNull(first - gap)?.y != proof.oldFeet ||
-                    current.getOrNull(last + gap)?.y != proof.oldFeet) return@mapNotNull null
-            }
+            if (proof.priorWalk == null && proof.walk.first().y < proof.oldFeet &&
+                !levelLandings(current, first, proof.walk.size, proof.oldFeet)) return@mapNotNull null
             val next = current.toMutableList()
             proof.walk.forEachIndexed { index, p -> next[first + index] = p }
             if (current == next) return@mapNotNull null

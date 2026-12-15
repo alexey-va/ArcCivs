@@ -301,12 +301,15 @@ internal fun CivInventoryTransaction.playerId(): UUID? = when (operation) {
 
 internal enum class CivNativeItemFence { COLLECTED, RELOCATION, CARGO_DROPOFF, CARGO_PICKUP, TRADE, BUFFER_PICKUP }
 
-/** The native endpoints whose before/after state fences a durable receipt. */
-/** Only a new, whole change of road height publishes a route and edits several rows
- * in one payment. Ordinary paving and worker progress keep the RAM checkpoint path. */
+/** A multi-row change of grade needs a durable receipt. Ordinary paving and
+ * worker progress keep the RAM checkpoint path. */
 internal fun CivInventoryTransaction.durableRoadGrade(): Boolean =
-    upkeep?.work?.upkeep?.let { it.loweredWalk() != null || it.raisedWalk() != null } == true
+    upkeep?.work?.upkeep?.let { it.wholeGrade() } == true
 
+internal fun CivRoadUpkeep.wholeGrade() =
+    stairRow?.turnFlight == true || stairRow?.retiredGrade != null || loweredWalk() != null || raisedWalk() != null
+
+/** The native endpoints whose before/after state fences a durable receipt. */
 internal fun CivInventoryTransaction.nativeItemFence(): CivNativeItemFence? = when (operation) {
     COLLECTED -> CivNativeItemFence.COLLECTED
     CONTAINER_RELOCATION -> CivNativeItemFence.RELOCATION

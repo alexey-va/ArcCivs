@@ -65,7 +65,7 @@ internal class CivsInventoryJournal(
         val keys = positions.mapTo(linkedSetOf()) { PaperChunkKey(tx.after.worldId, it.x shr 4, it.z shr 4) }
         tx.upkeep?.work?.let { work ->
             val upkeep = requireNotNull(work.upkeep)
-            val repair = upkeep.routeOverride ?: tx.after.roadRouteOverrides?.get(upkeep.source.id.toString())
+            val repair = upkeep.stairRow?.retiredGrade ?: upkeep.routeOverride ?: tx.after.roadRouteOverrides?.get(upkeep.source.id.toString())
             val cut = repair?.let { saved -> saved.runs().map { run -> saved.route.subList(run.first - 1, run.last + 2) }
                 .filter { section -> section.any {
                     kotlin.math.abs(it.x.toLong() - upkeep.floor.x) <= 1 && kotlin.math.abs(it.z.toLong() - upkeep.floor.z) <= 1
@@ -222,6 +222,13 @@ internal class CivsInventoryJournal(
         busy += cityId
         val result = tracked<Settlement>()
         val receipt = tx.upkeep
+        if (receipt != null && cities[cityId]?.let { CivsRoadDeck.obsolete(it, receipt.work) } == true) {
+            storage.unlock(tx.id)
+            busy -= cityId
+            result.completeExceptionally(CivsRejection("stale-worksite"))
+            updateHealth()
+            return result
+        }
         if (receipt?.work?.upkeep?.let { it.stairRow != null || it.forkPartner != null || CivsRoadGrounds.needsProof(tx.after, it) } == true) {
             // Missing ground or shared approaches must reject fresh work before it can block recovery.
             // Hold the sealed city claim across lookup and save. Restarted receipts still recheck the journal.

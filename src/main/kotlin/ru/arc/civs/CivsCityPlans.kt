@@ -297,6 +297,11 @@ internal class CivsCityPlans(
             // A new plan may have claimed one shoulder or changed a crossing since selection.
             require(routes.epoch == retainedEpoch && routes.generation == store.planGeneration(retainedIds(before)))
             require(routes.upkeep.matches(before))
+            if (row.retiredGrade != null) {
+                // Only a freshly projected, unshared, fully retained strip can retire an old grade.
+                require(routes.upkeep.jobs.any { it.stairRow?.retiredGrade != null && it == upkeep })
+                return
+            }
             if (!row.fullDescent && upkeep.measuredDescent() != null) {
                 // A sealed first row from before full descents can no longer be offered
                 // by the scheduler. Recheck its exact wings and original owners just
@@ -306,6 +311,13 @@ internal class CivsCityPlans(
                 return
             }
             require(routes.upkeep.stairRows?.at(upkeep.floor) == upkeep.copy(waitingBatch = null))
+            if (row.turnFlight) {
+                val turn = CivsRoadTurnFlight.checked(upkeep, before.style)
+                val route = requireNotNull(upkeep.route)
+                val capture = requireNotNull(routes.access.sharedRoadCaptures[upkeep.source.id])
+                require(routes.access.routes[upkeep.source.id] == route && capture.preparedFor(route).containsAll(turn.signed))
+                return
+            }
             if (upkeep.routeOverride != null) verifyColumn(routes, upkeep.copy(stairRow = null))
             else for (lane in row.lanes(upkeep)) verifyColumn(routes, lane.copy(waitingBatch = upkeep.waitingBatch))
         }

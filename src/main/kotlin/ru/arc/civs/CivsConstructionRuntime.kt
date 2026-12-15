@@ -171,7 +171,8 @@ internal class CivsConstructionRuntime(
     fun loadLegacyRetries(records: Collection<Settlement>) {
         legacyPlacementRetries.clear()
         legacyPlacementRetries.addAll(records.mapNotNull { city -> city.construction?.takeIf {
-            it.phase == ConstructionPhase.PAUSED && it.failure in setOf("placement-failed", "chunk-unloaded", "chunks-unloaded", "world-unavailable", "world-busy")
+            it.phase == ConstructionPhase.PAUSED && (it.failure in setOf("placement-failed", "chunk-unloaded",
+                "chunks-unloaded", "world-unavailable", "world-busy") || CivsStreetStairs.retryDeck(city, it))
         }?.id })
     }
 
@@ -405,7 +406,8 @@ internal class CivsConstructionRuntime(
             val w = plugin.server.getWorld(city.worldId) ?: continue
             if (!w.isChunkLoaded(b.entrance.x shr 4, b.entrance.z shr 4)) continue
             if (order.phase == ConstructionPhase.PAUSED && order.id in legacyPlacementRetries) {
-                // Older releases persisted temporary world failures as a pause. Try the current row once.
+                // Recheck the current paid batch once. This does not mark a
+                // single step complete or bypass its live placement checks.
                 legacyPlacementRetries -= order.id
                 mutate(city.id) { CivsRules.retryConstruction(it, it.owner, order.id) }
                     .whenComplete { _, failure -> if (failure != null) log("resume legacy construction ${order.id}", failure, city.id) }

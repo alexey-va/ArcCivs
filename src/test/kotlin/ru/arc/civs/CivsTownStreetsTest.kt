@@ -195,6 +195,37 @@ class CivsTownStreetsTest : FunSpec({
         return CivsAutonomousTerraform.materialize(draft, cells)
     }
 
+    test("a new road includes shallow voids below the original roof in its paid terrain plan") {
+        val surface = ground { _, _ -> 64 }
+        val draft = build(first(), surface)
+        val gaps = mapOf(CivPosition(0, 64, 8) to 3, CivPosition(1, 64, 8) to 5)
+        val cells = buildMap {
+            for (c in draft.columns) for (y in c.supportY..maxOf(c.groundY, c.surfaceY) + 2) {
+                val p = CivPosition(c.x, y, c.z)
+                val depth = gaps[p.copy(y = 64)] ?: 0
+                val open = y > 64 || 64 - y in 1..depth
+                put(p, CivTerraformCell(p, if (open) "minecraft:air" else "minecraft:stone", true, !open, open))
+            }
+        }
+        val road = CivsAutonomousTerraform.materialize(draft, cells).blocks
+        val edit = road.associateBy { it.position }
+        for ((p, depth) in gaps) {
+            edit[p]?.after shouldBe CivsStreetStairs.BED
+            for (i in 1..depth) {
+                val fill = requireNotNull(edit[p.copy(y = p.y - i)])
+                fill.before shouldBe "minecraft:air"
+                fill.after shouldBe if (i <= 2) "minecraft:dirt" else "minecraft:stone"
+                (road.indexOf(fill) < road.indexOf(edit[p])) shouldBe true
+            }
+            edit[p.copy(y = p.y - depth - 1)] shouldBe null
+        }
+        // A protected cavern never becomes a reason to excavate or replace a player's block.
+        val under = CivPosition(1, 62, 8)
+        val protected = cells + (under to CivTerraformCell(under, "minecraft:barrel", false, false, false))
+        val retained = CivsAutonomousTerraform.materialize(draft, protected).blocks
+        retained.none { it.position.x == 1 && it.position.z == 8 && it.position.y < 64 } shouldBe true
+    }
+
     test("a thin snow layer cannot leave a two-block grass bank beside the landing") {
         val surface = ground { x, z -> if (abs(x) >= 2 && z in 6..10) 62 else 64 }
         val draft = build(first(), surface)

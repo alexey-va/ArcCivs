@@ -742,14 +742,29 @@ class CivsWorld(
             validateContext()
             checkPreservedControl()
             val after = parse(row.cells[1].after)
-            val beds = row.cells.map { cell ->
+            var supported = 0
+            val beds = row.cells.mapIndexed { lane, cell ->
                 val p = cell.position
                 checkTerrainOwnership(p)
                 val bed = read(p)
                 val data = bed.blockData.asString
                 if (data != cell.before && !(canAdvance != null && data == cell.after)) rejectAt("world-changed", bed)
                 if (!ownerCanModify(bed, after.material)) rejectAt("lands-denied", bed)
-                if (!fullTerraformSupport(read(p.copy(y = p.y - 1)))) rejectAt("autonomy-foundation", bed)
+                val bearing = read(p.copy(y = p.y - 1))
+                if (!bearing.type.hasGravity() && fullTerraformSupport(bearing) &&
+                    (civsFixedTerrainFloor(bearing.type) || naturalTerraform(bearing))) supported++
+                else {
+                    // A legacy signed deck may cross a short dry void. Keep its
+                    // exact three top cells and require anchorage at both edges.
+                    // Never write a fourth cell or invent a support in the cave.
+                    if (!bearing.type.isAir) rejectAt("autonomy-foundation", bed)
+                    if (lane != 1) {
+                        val middle = row.cells[1].position
+                        val bank = read(p.copy(x = p.x + (p.x - middle.x), z = p.z + (p.z - middle.z)))
+                        if (!naturalTerraform(bank) || bank.type.hasGravity() ||
+                            !fullTerraformSupport(bank)) rejectAt("autonomy-foundation", bed)
+                    }
+                }
                 for (dy in 1..2) if (!read(p.copy(y = p.y + dy)).type.isAir) rejectAt("world-changed", bed)
                 for (face in HORIZONTAL_FACES) {
                     val side = read(p.copy(x = p.x + face.modX, z = p.z + face.modZ))
@@ -757,6 +772,7 @@ class CivsWorld(
                 }
                 bed
             }
+            if (supported == 0) rejectAt("autonomy-foundation", beds[1])
             if (canAdvance != null) {
                 // All three cells must be safe before any change. Never leave a notch for a missing stair.
                 val changed = ArrayList<CivPlanBlock>(3)

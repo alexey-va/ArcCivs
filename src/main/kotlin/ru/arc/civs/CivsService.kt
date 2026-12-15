@@ -974,7 +974,7 @@ class CivsService(
         tx.upkeep?.let { receipt ->
             val work = receipt.work
             val upkeep = requireNotNull(work.upkeep)
-            if (upkeep.routeOverride != null) {
+            if (upkeep.routeOverride != null || upkeep.stairRow?.retiredGrade != null) {
                 val gradeLoad = roadMaintenance.awaitGradeNetwork(tx.after)
                 cityPlans.loadAutonomousAccess(tx.after).whenCompleteSync(tasks) { _, failure ->
                     roadMaintenance.gradeNetworkCompleted(tx.cityId, gradeLoad)
@@ -984,7 +984,7 @@ class CivsService(
                 }
             } else roadMaintenance.upkeepRetired(tx.after, upkeep)
             val surfaceChange = work.changes.firstOrNull { it.position == upkeep.floor }
-            val wholeGrade = upkeep.raisedWalk() != null || upkeep.loweredWalk() != null
+            val wholeGrade = upkeep.wholeGrade()
             var surfaces = 0
             var foundation = 0
             for (change in work.changes) {
@@ -1009,6 +1009,8 @@ class CivsService(
                 "surface_changed" to (surfaces > 0),
                 "stair_row_width" to upkeep.stairRow?.let { it.wings.size + 1 },
                 "surfaces_changed" to surfaces,
+                "turn_repaired" to upkeep.stairRow?.turnFlight?.takeIf { it },
+                "deck_restored" to true.takeIf { upkeep.stairRow?.retiredGrade != null },
                 "cleared_cover" to work.changes.size - surfaces - foundation,
                 "foundation_blocks" to foundation,
                 "stone_spent" to receipt.stockBefore.stone - tx.after.stock.stone,

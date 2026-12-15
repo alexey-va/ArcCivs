@@ -1,8 +1,9 @@
 package ru.arc.civs
 
 /** One payment for the entire cross-section. The centre is the ordinary target. */
-data class CivRoadStairRow(val wings: List<CivRoadUpkeep>, val fullDescent: Boolean = false) {
-    internal fun detached() = copy(wings = wings.map { it.detached() })
+data class CivRoadStairRow(val wings: List<CivRoadUpkeep>, val fullDescent: Boolean = false,
+    val turnFlight: Boolean = false, val retiredGrade: CivRoadRouteOverride? = null) {
+    internal fun detached() = copy(wings = wings.map { it.detached() }, retiredGrade = retiredGrade?.detached())
 
     internal fun lanes(centre: CivRoadUpkeep): List<CivRoadUpkeep> =
         if (wings.size == 2) listOf(wings[0], centre.copy(stairRow = null), wings[1])
@@ -10,6 +11,10 @@ data class CivRoadStairRow(val wings: List<CivRoadUpkeep>, val fullDescent: Bool
 
     internal fun validate(city: Settlement, centre: CivRoadUpkeep) {
         require(city.inventory?.mode == CivStorageMode.PHYSICAL && centre.stairRow === this)
+        if (retiredGrade != null) {
+            CivsRoadDeck.checked(city, centre)
+            return
+        }
         if (centre.routeOverride != null) {
             // Only the centre can publish the override. Its wings are projections
             // of that very same signed section, never additional route changes.
@@ -20,7 +25,8 @@ data class CivRoadStairRow(val wings: List<CivRoadUpkeep>, val fullDescent: Bool
             return
         }
         require(!fullDescent)
-        require(CivsRoadStairRows.aligned(centre, wings))
+        if (turnFlight) CivsRoadTurnFlight.checked(centre, city.style)
+        else require(CivsRoadStairRows.aligned(centre, wings))
         for (wing in wings) {
             require(wing.stairRow == null && wing.routeOverride == null && wing.waitingBatch == null && wing.queueAllows(city))
             wing.validated(city)
@@ -29,6 +35,8 @@ data class CivRoadStairRow(val wings: List<CivRoadUpkeep>, val fullDescent: Bool
 
     /** Partition by column, never by list order. A resumed lane can already be finished. */
     internal fun validateChanges(city: Settlement, centre: CivRoadUpkeep, changes: List<CivPlanBlock>) {
+        if (retiredGrade != null) return CivsRoadDeck.checked(city, centre).validateChanges(changes)
+        if (turnFlight) return CivsRoadTurnFlight.checked(centre, city.style).validateChanges(changes)
         centre.raisedWalk()?.let { walk ->
             require(changes == walk.raisedChanges(city.style))
             return
@@ -130,13 +138,17 @@ internal fun CivRoadGround.raisedChanges(style: String): List<CivPlanBlock> {
 }
 
 /** Compiled once, on the retained-plan executor. A missing wing never becomes a one-block job. */
-internal class CivsRoadStairRows private constructor(private val byFloor: Map<CivPosition, CivRoadUpkeep>) {
+internal class CivsRoadStairRows private constructor(private val byFloor: Map<CivPosition, CivRoadUpkeep>,
+    private val hasTurns: Boolean) {
     fun at(floor: CivPosition) = byFloor[floor]
 
     fun reportable(target: CivRoadUpkeep) = !requiresRow(target) || byFloor.containsKey(target.floor)
 
     fun job(target: CivRoadUpkeep): CivRoadUpkeep? {
-        if (!requiresRow(target)) return target
+        if (!requiresRow(target)) {
+            if (hasTurns && byFloor[target.floor]?.stairRow?.turnFlight == true) return null
+            return target
+        }
         return byFloor[target.floor]?.takeIf { it.floor == target.floor }
     }
 
@@ -218,11 +230,12 @@ internal class CivsRoadStairRows private constructor(private val byFloor: Map<Ci
             return CivRoadStairRow(listOf(wing(-1) ?: return null, wing(1) ?: return null), fullDescent)
         }
 
-        fun compile(targets: List<CivRoadUpkeep>): CivsRoadStairRows? {
+        fun compile(targets: List<CivRoadUpkeep>, turns: Map<CivPosition, CivRoadUpkeep> = emptyMap()): CivsRoadStairRows? {
             val treads = targets.filter(::requiresRow)
             if (treads.isEmpty()) return null
             val candidates = treads.filter { it.routeOverride == null }.associateBy { it.floor }
             val byFloor = hashMapOf<CivPosition, CivRoadUpkeep>()
+            byFloor.putAll(turns)
             for (c in treads) {
                 if (c.routeOverride != null) {
                     val row = opening(c) ?: continue
@@ -236,7 +249,7 @@ internal class CivsRoadStairRows private constructor(private val byFloor: Map<Ci
                 byFloor[c.floor] = job
                 for (wing in wings) byFloor[wing.floor] = job
             }
-            return CivsRoadStairRows(byFloor)
+            return CivsRoadStairRows(byFloor, turns.isNotEmpty())
         }
     }
 }

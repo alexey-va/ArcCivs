@@ -7,6 +7,14 @@ internal object CivsStreetStairs {
     const val BED = "minecraft:coarse_dirt"
     val bill = mapOf("COBBLESTONE" to 3L)
 
+    /** One boot-time retry of a pre-existing, signed autonomous street order.
+     * Manual pauses and unrelated building or water foundations stay paused. */
+    fun retryDeck(city: Settlement, order: CivConstruction): Boolean =
+        order.failure == "autonomy-foundation" && order.phase == ConstructionPhase.PAUSED &&
+            order.workDone in 1 until order.workRequired && order.batches?.stairStyle == city.style &&
+            order.payment != null && city.autonomy?.paused == false &&
+            order.plannedBuilding?.let { it.level == 1 && !it.type.isInfrastructure } == true
+
     data class Row(val batch: Int, val high: Int, val indices: List<Int>, val cells: List<CivPlanBlock>) {
         fun matches(plan: CivPlacementPlan, style: String): Boolean {
             val terrain = plan.terrain ?: return false

@@ -1116,9 +1116,14 @@ internal object CivsAutonomousTerraform {
                 for (y in ground..ground + 2) column.checkRetainedClearance(at(x, y, z))
                 return@forEach
             }
-            val support = (column.floorY downTo column.supportY).firstOrNull { y ->
+            val roof = (column.floorY downTo column.supportY).firstOrNull { y ->
                 cells[CivPosition(x, y, z)]?.let { it.solid && it.data.substringBefore('[') !in FALLING_GROUND } == true
             } ?: throw CivsRejection("autonomy-foundation")
+            // A natural overhang can be only one block thick. Use the existing
+            // capture to include short dry gaps in the normal bottom-up fill.
+            // Do not chase a cave, touch a container or request another scan.
+            val support = if (roof == ground && civsTerrainKey(x, z) in routeColumns)
+                roadBearing(column, cells) ?: roof else roof
             val base = at(x, support, z)
             if (!base.safe && !(draft.route.isEmpty() && base.supportSafe) &&
                 base.data != "minecraft:bedrock" && base.position != draft.building.control)
@@ -1164,6 +1169,18 @@ internal object CivsAutonomousTerraform {
             draft.requiredGrass.takeIf { it.isNotEmpty() }?.toList(),
             draft.paidGateFloors.takeIf { it.isNotEmpty() }?.toList(),
             platformEdgeCells = platformEdgeCells.takeIf { it.isNotEmpty() })
+    }
+
+    /** The cap is already solid. Only fill an observed gap of one to six air blocks over a stable base. */
+    private fun roadBearing(column: CivTerraformColumn, cells: Map<CivPosition, CivTerraformCell>): Int? {
+        val top = column.groundY
+        for (y in top - 1 downTo maxOf(top - 7, column.supportY)) {
+            val cell = cells[CivPosition(column.x, y, column.z)] ?: return null
+            if (!cell.safe) return null
+            if (cell.solid) return y.takeIf { y < top - 1 && cell.data.substringBefore('[') !in FALLING_GROUND }
+            if (!air(cell.data)) return null
+        }
+        return null
     }
 
     /** Three-wide road surface. Equal-distance shoulders use the lower grade, never a raised curb. */
@@ -1677,7 +1694,7 @@ internal object CivsAutonomousTerraform {
                 distances.containsKey(civsTerrainKey(x, z)) && (-1..1).any { allowed(x, start.y + it, z) }
             }) return finish(null, "route-disconnected")
         }
-        val ancestorColumns = LongOpenHashSet()
+        val strip = CivsStreetStrip()
         while (open.isNotEmpty() && expanded < MAXIMUM_ROUTE_NODES) {
             val current = open.remove()
             if (costs.getInt(current.node) != current.cost) continue
@@ -1700,9 +1717,13 @@ internal object CivsAutonomousTerraform {
                         reversed += cursor.node
                     }
                     val points = reversed.asReversed().map { CivPosition(it.x, it.y + 1, it.z) } + tail
-                    if (points.size <= MAXIMUM_ROUTE_LENGTH && points.map { civsTerrainKey(it.x, it.z) }.distinct().size == points.size)
-                        return finish(if (building.type.isInfrastructure) points else
-                            followGround(points, prepared, streets, fullWidth, ::allowed), "found")
+                    if (points.size <= MAXIMUM_ROUTE_LENGTH && points.map { civsTerrainKey(it.x, it.z) }.distinct().size == points.size) {
+                        val fitted = if (building.type.isInfrastructure) points else
+                            followGround(points, prepared, streets, fullWidth, ::allowed)
+                        if (!fullWidth || fitted === points && tail.isEmpty() || strip.fits(fitted))
+                            return finish(fitted, "found")
+                        if (tail.isEmpty() || fitted !== points && strip.fits(points)) return finish(points, "found")
+                    }
                     if (finishApproach.isEmpty()) return finish(null, "route-length-or-repeat")
                 }
             }
@@ -1753,15 +1774,24 @@ internal object CivsAutonomousTerraform {
                 // climb by zigzagging through the same two columns at successively higher levels.
                 // Closed ancestors cannot be reparented; refresh once per expansion, reusing only the allocation.
                 if (!ancestorsReady) {
-                    ancestorColumns.clear()
+                    strip.clear()
                     var ancestor: Open? = current
                     while (ancestor != null) {
-                        ancestorColumns.add(civsTerrainKey(ancestor.node.x, ancestor.node.z))
+                        val at = ancestor.node
+                        strip.centre(at.x, at.y, at.z)
+                        if (fullWidth && (at.climbed || at.descended)) {
+                            val prior = requireNotNull(ancestor.parent).node
+                            strip.row(at.x, at.y, at.z, at.x - prior.x, at.z - prior.z)
+                            if (!prior.climbed && !prior.descended)
+                                strip.row(prior.x, prior.y, prior.z, at.x - prior.x, at.z - prior.z)
+                        }
                         ancestor = ancestor.parent
                     }
                     ancestorsReady = true
                 }
-                if (ancestorColumns.contains(column)) continue
+                if (!strip.acceptsCentre(x, y, z, column)) continue
+                if (fullWidth && rise != 0 && (!strip.acceptsRow(x, y, z, dx, dz) ||
+                    !n.climbed && !n.descended && !strip.acceptsRow(n.x, n.y, n.z, dx, dz))) continue
                 costs.put(candidate, cost)
                 open += Open(candidate, cost, cost + distance(candidate), ordinal++, current)
                 peakQueue = maxOf(peakQueue, open.size)

@@ -9,7 +9,7 @@ import kotlin.math.sign
 data class CivHallBranch(val owner: UUID, val plan: UUID, val routeSha256: String, val prefix: List<CivPosition>)
 data class CivHallApproach(val founding: CivPerimeterCapture, val branches: List<CivHallBranch>,
     val crossings: List<CivHallBranch>? = null, val sharedLanding: Boolean = false,
-    val streetLanding: Boolean? = null) {
+    val streetLanding: Boolean? = null, val sideStairs: Boolean = false) {
     internal fun detached() = copy(branches = branches.map { it.copy(prefix = it.prefix.toList()) },
         crossings = crossings?.map { it.copy(prefix = it.prefix.toList()) })
 }
@@ -198,9 +198,12 @@ internal class CivsTownHallApproach private constructor(
             val d=depth(at)
             val side=lane(at)-axis
             val walk=downSpine(d).toMutableList()
+            // The approach can join this point, but only the side street owns
+            // its first downhill row. Older receipts keep their captured finish.
+            val descends = witness.sideStairs && route[sideStreet + 1].y < at.y
             for (i in 1..abs(side)) {
                 val s=axis+i*side.sign
-                if (i>=2) pending.finishAt(s,d,at.y-1)
+                if (i >= 2 && !(descends && i == abs(side))) pending.finishAt(s,d,at.y-1)
                 walk.add(point(s,at.y,d))
             }
             return walk
@@ -611,7 +614,7 @@ internal class CivsTownHallApproach private constructor(
                 }
             }
             val ordinary = CivHallApproach(CivPerimeterCapture(founding.id, sha), branches, sharedLanding = true,
-                streetLanding = true.takeIf { avenue })
+                streetLanding = true.takeIf { avenue }, sideStairs = true)
             val grade by lazy(LazyThreadSafetyMode.NONE) { from(city,hall,ordinary) }
             val crossings = routes.mapNotNull { (id, route) ->
                 val source = city.building(id) ?: return@mapNotNull null
