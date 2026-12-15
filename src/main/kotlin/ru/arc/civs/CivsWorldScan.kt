@@ -244,8 +244,9 @@ internal abstract class CivsWorldScan<T>(
         val position = CivPosition(column.x, y, column.z)
         val block = read(position)
         val data = block.blockData
-        val cover = building.type == BuildingType.TOWN_HALL && column.platformShoulderFrom != null &&
-            column.groundY < column.floorY && y == column.floorY + 1 && CivsAutonomousTerraform.hallCover(data.asString)
+        val cover = (column.streetEdge != null && column.groundY <= column.floorY ||
+            building.type == BuildingType.TOWN_HALL && column.platformShoulderFrom != null && column.groundY < column.floorY) &&
+            y == column.floorY + 1 && CivsAutonomousTerraform.hallCover(data.asString)
         val after = if (cover) Material.AIR else column.shoulderChange(y)?.let { parse(it).material }
         val safe = !column.retainsClearance && available && naturalTerraform(block) && ownerCanModify(block, after) &&
             (after == null || platformEdgeNeighborhood(block, after, inspectCutTop = false)) && try {
@@ -270,7 +271,7 @@ internal abstract class CivsWorldScan<T>(
             if (!after.isAir || face == BlockFace.DOWN) continue
             if (face == BlockFace.UP) {
                 if (inspectCutTop || type !in CivsTerrainPolicy.PLATFORM_EDGE_GROUND &&
-                    !(building.type == BuildingType.TOWN_HALL && CivsAutonomousTerraform.hallCover(data.asString))) return false
+                    !CivsAutonomousTerraform.hallCover(data.asString)) return false
             } else if (!type.isOccluding && data !is Chest && type !in PLATFORM_EDGE_GROUNDED_COVER) return false
         }
         return true
@@ -289,7 +290,8 @@ internal abstract class CivsWorldScan<T>(
         val edge = cell.position in terrain.platformEdgeCells.orEmpty()
         if (edge) {
             if (building.type == BuildingType.FARM && farmPlatform == null) farmPlatform = CivsAutonomousTerraform.farmPlatform(building)
-            requireCivs(CivsAutonomousTerraform.validPlatformEdgeCell(building, cell, terrain.route.isEmpty(), farmPlatform), "invalid-plan")
+            requireCivs(CivsAutonomousTerraform.validPlatformEdgeCell(building, cell, terrain.route.isEmpty(), farmPlatform,
+                terrain.route), "invalid-plan")
         }
         val source = terrain.route.firstOrNull()
         if (source == null && edge) {

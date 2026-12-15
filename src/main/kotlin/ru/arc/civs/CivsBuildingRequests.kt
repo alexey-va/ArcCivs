@@ -630,6 +630,8 @@ internal class CivsBuildingRequests(
             else controlInstallations.prepare(city.id, city.worldId, city.owner, building).takeIf { !it.approach.isNullOrEmpty() }
         val result = authority.tracked<Settlement>()
         val deferred = city.deferredConstruction.orEmpty()
+        val earlyRows = replacement == null && plan.terrain != null && city.autonomy?.plan != null &&
+            city.inventory?.mode == CivStorageMode.PHYSICAL && construction.supportsStreetRows()
         // Read one immutable reservation at a time. Neither native reads nor full-plan comparisons run on Main.
         val compatible = deferred.fold(CompletableFuture.completedFuture(Unit)) { previous, order ->
             previous.thenCompose { store.loadPlan(order.id) }.thenApplyAsync({ held ->
@@ -639,17 +641,26 @@ internal class CivsBuildingRequests(
             }, executor)
         }
         compatible.thenApplyAsync({
-            val materials = CivsMaterials.required(plan)
             val terrainBatches = civsTerraformBatches(plan)
+            val terrain = plan.terrain
+            val street = if (earlyRows && terrain != null &&
+                city.autonomy?.plan?.routes?.get(building.id.toString()) == terrain.route)
+                CivsStreetStairs.batches(plan, city.style, terrainBatches.size) else emptyList()
+            val required = CivsMaterials.required(plan)
+            val materials = if (street.isEmpty()) required else required +
+                ("COBBLESTONE" to Math.addExact(required["COBBLESTONE"] ?: 0L, 3L * street.size))
             val automaticPreparation = terrainBatches.size.takeIf { it > 0 && plan.terrain?.route?.isEmpty() == true }
-            val batches = CivConstructionBatches(terrainBatches.size + civsMaterialBatches(plan, atomicPairs = true).size, 16, atomicPairs = true)
+            val batches = CivConstructionBatches(terrainBatches.size + street.size +
+                civsMaterialBatches(plan, atomicPairs = true).size, 16, atomicPairs = true,
+                stairStyle = city.style.takeIf { street.isNotEmpty() })
             CivConstruction(plan.id, building.id, building.level, batches.total, 0,
                 if (automaticPreparation != null) ConstructionPhase.READY_TO_PLACE else ConstructionPhase.CONSTRUCTING,
                 if (CivsAutonomy.legacyStock(city) && !CivsPlanBoardBlueprint.refit(city.building(building.id), building))
                     CivsAutonomy.cost(building.type, building.level, materials) else Stock(),
                 plannedBuilding = building, batches = batches, materials = materials,
                 payment = if (CivsAutonomy.legacyStock(city)) null else CivConstructionPayment(),
-                blocksRequired = plan.blocks.count { it.before != it.after } + plan.terrain?.blocks.orEmpty().count { it.before != it.after },
+                blocksRequired = plan.blocks.count { it.before != it.after } + terrain?.blocks.orEmpty().count { it.before != it.after } +
+                    3 * street.size,
                 blocksPlaced = 0, preparationWorkplace = terrainBatches.firstOrNull()?.workplace ?: plan.terrain?.route?.lastOrNull(),
                 automaticPreparationBatches = automaticPreparation) to plan.blocks.filter(::civsStorageChangingCell)
         }, executor).thenCompose { prepared ->

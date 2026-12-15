@@ -184,7 +184,8 @@ internal class TerraformCapture(access: CivsWorld, city: Settlement, private val
         val top = if (clearanceOnly) column.groundY else maxOf(column.surfaceY, column.groundY)
         val high = minOf(world.maxHeight - 1, top + 2)
         requireCivs(low <= high, "outside-world")
-        if (column.platformShoulderFrom != null && !world.isChunkLoaded(column.x shr 4, column.z shr 4)) {
+        if ((column.platformShoulderFrom != null || column.streetEdge != null) &&
+            !world.isChunkLoaded(column.x shr 4, column.z shr 4)) {
             columnIndex++; y = null
             return
         }

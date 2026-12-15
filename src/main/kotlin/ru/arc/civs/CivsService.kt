@@ -984,14 +984,32 @@ class CivsService(
                 }
             } else roadMaintenance.upkeepRetired(tx.after, upkeep)
             val surfaceChange = work.changes.firstOrNull { it.position == upkeep.floor }
-            if (upkeep.after != CivsEntrancePath.GRASS) footTraffic.registerSurface(tx.cityId, upkeep.floor)
+            val raised = upkeep.raisedWalk() != null
+            var surfaces = 0
+            var foundation = 0
+            for (change in work.changes) {
+                if (raised) {
+                    if (change.after == "minecraft:cobblestone") foundation++
+                    else {
+                        surfaces++
+                        footTraffic.registerSurface(tx.cityId, change.position)
+                    }
+                } else if (change.position.y == upkeep.floor.y) surfaces++
+                else if (change.position.y < upkeep.floor.y) foundation++
+            }
+            if (!raised && upkeep.after != CivsEntrancePath.GRASS) {
+                footTraffic.registerSurface(tx.cityId, upkeep.floor)
+                upkeep.stairRow?.wings?.forEach { footTraffic.registerSurface(tx.cityId, it.floor) }
+            }
             CivsDiagnostics.event("road_upkeep_committed", "city" to tx.cityId, "worker" to work.workerId,
                 "cycle" to work.cycle, "transaction" to tx.id, "revision" to tx.after.revision,
                 "source_building" to upkeep.source.id, "floor" to upkeep.floor,
                 "before" to surfaceChange?.before, "after" to upkeep.after,
-                "surface_changed" to (surfaceChange != null),
-                "cleared_cover" to work.changes.count { it.position.y > upkeep.floor.y },
-                "foundation_blocks" to work.changes.count { it.position.y < upkeep.floor.y },
+                "surface_changed" to (surfaces > 0),
+                "stair_row_width" to upkeep.stairRow?.let { it.wings.size + 1 },
+                "surfaces_changed" to surfaces,
+                "cleared_cover" to work.changes.size - surfaces - foundation,
+                "foundation_blocks" to foundation,
                 "stone_spent" to receipt.stockBefore.stone - tx.after.stock.stone,
                 "native_cobblestone_spent" to (work.inputs["COBBLESTONE"] ?: 0L),
                 "recovery_path" to recoveryPath)

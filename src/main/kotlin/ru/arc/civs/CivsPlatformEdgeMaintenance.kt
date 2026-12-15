@@ -170,7 +170,10 @@ internal class CivsPlatformEdgeMaintenance(
             for (profile in receipt.profiles) for ((index, floor) in profile.withIndex()) {
                 if (floor !in changes) {
                     val block = read(floor)
-                    edgeRequire(receipt.window.apron && index == 0 && block.blockData.asString == CivsRetiredApron.PATH ||
+                    // A dry retained tread may describe the read-only street edge. The native
+                    // base of each filled column is checked separately and must be solid soil.
+                    edgeRequire(receipt.window.hallVerge && index == 0 && CivsTerrainPolicy.routeTerraformSupport(block) ||
+                        receipt.window.apron && index == 0 && block.blockData.asString == CivsRetiredApron.PATH ||
                         CivsTerrainPolicy.fullTerraformSupport(block) && !block.type.hasGravity(),
                         "platform-edge-support", floor)
                 }
@@ -192,10 +195,13 @@ internal class CivsPlatformEdgeMaintenance(
                     edgeRequire(CivsPlatformEdge.safeRoot(block.blockData.asString) && !block.isLiquid &&
                         (block.blockData as? Waterlogged)?.isWaterlogged != true, "platform-edge-tree", above)
                 } else {
-                    val basePoint = p.copy(y = low - 1)
-                    val base = read(basePoint)
-                    edgeRequire(base.type in CivsTerrainPolicy.TERRAFORM_GROUND && !base.type.hasGravity() &&
-                        CivsTerrainPolicy.fullTerraformSupport(base), "platform-edge-support", basePoint)
+                    val depth = if (receipt.window.hallVerge) 2 else 1
+                    for (dy in 1..depth) {
+                        val basePoint = p.copy(y = low - dy)
+                        val base = read(basePoint)
+                        edgeRequire(base.type in CivsTerrainPolicy.TERRAFORM_GROUND && !base.type.hasGravity() &&
+                            CivsTerrainPolicy.fullTerraformSupport(base), "platform-edge-support", basePoint)
+                    }
                 }
                 val pending = column.any { read(it.position).blockData.asString != it.after }
                 if (!pending) continue

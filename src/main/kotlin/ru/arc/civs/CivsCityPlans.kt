@@ -270,7 +270,7 @@ internal class CivsCityPlans(
     fun verifyHallCaptures(tx: CivInventoryTransaction): CompletableFuture<Unit> {
         val upkeep = requireNotNull(tx.upkeep?.work?.upkeep)
         val before = requireNotNull(tx.upkeep).before(tx.after)
-        fun verify(routes: RetainedRoutes) {
+        fun verifyColumn(routes: RetainedRoutes, upkeep: CivRoadUpkeep) {
             val access = routes.access
             val ground = CivsRoadGrounds.needsProof(before, upkeep)
             if (ground) require(CivsRoadGrounds.current(before, access, upkeep))
@@ -287,10 +287,18 @@ internal class CivsCityPlans(
                 upkeep.wallCleanup?.let { cleanup ->
                     require(cleanup.authored in requireNotNull(access.sharedRoadCaptures[upkeep.source.id]).pavement)
                 }
-            } else if (!ground || upkeep.hall != null) {
+            } else if (upkeep.hall != null) {
                 val proof = requireNotNull(upkeep.hall)
                 require(access.hallApproach(before, proof)?.surfaces?.get(upkeep.floor) == upkeep.after)
-            }
+            } else require(ground || tx.upkeep?.work?.upkeep?.stairRow != null)
+        }
+        fun verify(routes: RetainedRoutes) {
+            val row = upkeep.stairRow ?: return verifyColumn(routes, upkeep)
+            // A new plan may have claimed one shoulder or changed a crossing since selection.
+            require(routes.epoch == retainedEpoch && routes.generation == store.planGeneration(retainedIds(before)))
+            require(routes.upkeep.matches(before) && routes.upkeep.stairRows?.at(upkeep.floor) == upkeep.copy(waitingBatch = null))
+            if (upkeep.routeOverride != null) verifyColumn(routes, upkeep.copy(stairRow = null))
+            else for (lane in row.lanes(upkeep)) verifyColumn(routes, lane.copy(waitingBatch = upkeep.waitingBatch))
         }
         val generation = store.planGeneration(retainedSources[before.id]?.ids.orEmpty())
         val cached = retainedRoutes[before.id]?.takeIf { it.matchesAccess(before, generation, retainedEpoch) }

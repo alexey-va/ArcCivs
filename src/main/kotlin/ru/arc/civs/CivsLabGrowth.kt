@@ -53,7 +53,7 @@ internal class CivsLabGrowth(private val clock: () -> Long) {
 
         fun placementTicks(city: Settlement?, order: CivConstruction, plan: CivPlacementPlan, batch: CivBuildBatch?,
             active: (Settlement) -> Boolean): Int {
-            if (city == null || batch == null || batch.terrainStart != null || plan.adminPlacement)
+            if (city == null || batch == null || batch.preparation || plan.adminPlacement)
                 return ORDINARY_PLACEMENT_TICKS
             val current = city.construction ?: return ORDINARY_PLACEMENT_TICKS
             return if (current.phase == ConstructionPhase.PLACING && current.workDone == order.workDone &&

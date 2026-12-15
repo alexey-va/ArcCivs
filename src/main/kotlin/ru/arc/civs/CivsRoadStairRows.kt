@@ -1,0 +1,176 @@
+package ru.arc.civs
+
+/** One payment for the entire cross-section. The centre is the ordinary target. */
+data class CivRoadStairRow(val wings: List<CivRoadUpkeep>) {
+    internal fun detached() = CivRoadStairRow(wings.map { it.detached() })
+
+    internal fun lanes(centre: CivRoadUpkeep): List<CivRoadUpkeep> =
+        if (wings.size == 2) listOf(wings[0], centre.copy(stairRow = null), wings[1])
+        else listOf(centre.copy(stairRow = null), wings.single())
+
+    internal fun validate(city: Settlement, centre: CivRoadUpkeep) {
+        require(city.inventory?.mode == CivStorageMode.PHYSICAL && centre.stairRow === this)
+        require(CivsRoadStairRows.aligned(centre, wings))
+        if (centre.routeOverride != null) {
+            // Only the centre can publish the override. Its wings are projections
+            // of that very same signed section, never additional route changes.
+            require(this == CivsRoadStairRows.opening(centre.copy(stairRow = null)))
+            return
+        }
+        for (wing in wings) {
+            require(wing.stairRow == null && wing.routeOverride == null && wing.waitingBatch == null && wing.queueAllows(city))
+            wing.validated(city)
+        }
+    }
+
+    /** Partition by column, never by list order. A resumed lane can already be finished. */
+    internal fun validateChanges(city: Settlement, centre: CivRoadUpkeep, changes: List<CivPlanBlock>) {
+        centre.raisedWalk()?.let { walk ->
+            require(changes == walk.raisedChanges(city.style))
+            return
+        }
+        require(changes.size in 1..3 * (CivsAutonomousTerraform.MAXIMUM_CHANGE + CivsRoadMaintenance.MAX_CLEARANCE))
+        var seen = 0
+        for (lane in lanes(centre)) {
+            val part = lane.columnChanges(changes)
+            if (part.isNotEmpty()) CivsRoadMaintenance.validateChanges(city, lane, part)
+            seen += part.size
+        }
+        require(seen == changes.size)
+    }
+}
+
+internal fun CivRoadUpkeep.columnChanges(changes: List<CivPlanBlock>) =
+    changes.filter { it.position.x == floor.x && it.position.z == floor.z }
+
+/** An isolated first upward row would block all three lanes of an existing
+ * level road. Only a short, fully witnessed lift can open in one payment.
+ * The ordinary road and previously started repairs keep their existing grade. */
+private const val MAX_RAISED_ROWS = 8
+
+internal fun CivRoadUpkeep.raisedWalk(): CivRoadGround? = if (stairRow == null) null else
+    routeOverride?.restored?.lastOrNull()?.takeIf { it.priorWalk == null && it.walk.first().y > it.oldFeet }
+
+internal fun CivRoadGround.raisedChanges(style: String): List<CivPlanBlock> {
+    require(walk.size in CivsRoadGrounds.MIN_CHANGED..MAX_RAISED_ROWS && priorWalk == null)
+    val dx = walk[1].x - walk[0].x
+    val dz = walk[1].z - walk[0].z
+    // At most eight signed rows. Apply lane by lane so two routes stay clear
+    // even while replaying the individual before-images of a paid receipt.
+    return buildList {
+        for (side in -1..1) for ((i, feet) in walk.withIndex()) {
+            require(feet.y - oldFeet in 1..CivsRoadTerraces.MAX_DEPTH)
+            val surface = when {
+                (walk.getOrNull(i - 1)?.y ?: oldFeet) < feet.y -> CivsSettlementLayout.pathStair(style, -dx, -dz)
+                (walk.getOrNull(i + 1)?.y ?: oldFeet) < feet.y -> CivsSettlementLayout.pathStair(style, dx, dz)
+                else -> "minecraft:dirt_path"
+            }
+            for (y in oldFeet until feet.y) {
+                val at = CivPosition(feet.x + side * dz, y, feet.z - side * dx)
+                add(CivPlanBlock(at, "minecraft:air", if (y == feet.y - 1) surface else "minecraft:cobblestone"))
+            }
+        }
+    }
+}
+
+/** Compiled once, on the retained-plan executor. A missing wing never becomes a one-block job. */
+internal class CivsRoadStairRows private constructor(private val byFloor: Map<CivPosition, CivRoadUpkeep>) {
+    fun at(floor: CivPosition) = byFloor[floor]
+
+    fun reportable(target: CivRoadUpkeep) = !isTread(target) || byFloor.containsKey(target.floor)
+
+    fun job(target: CivRoadUpkeep): CivRoadUpkeep? {
+        if (!isTread(target)) return target
+        return byFloor[target.floor]?.takeIf { it.floor == target.floor }
+    }
+
+    companion object {
+        private fun isTread(target: CivRoadUpkeep): Boolean {
+            if (target.verge != null || target.wallCleanup != null || "_stairs[" !in target.after) return false
+            // Some authored ROAD strips have always been exactly one block wide.
+            // Their accepted bounds, never a missing target, establish that width.
+            if (target.source.type == BuildingType.ROAD && target.authoredAfter != null) {
+                val box = target.source.bounds
+                val across = side(target, 1) ?: return true
+                if (if (across.x == target.floor.x) box.min.z == box.max.z else box.min.x == box.max.x) return false
+            }
+            return true
+        }
+
+        private fun side(centre: CivRoadUpkeep, delta: Int): CivPosition? {
+            val p = centre.floor
+            return when (centre.after.substringAfter("[facing=").substringBefore(',')) {
+                "north", "south" -> p.copy(x = p.x + delta)
+                "east", "west" -> p.copy(z = p.z + delta)
+                else -> null
+            }
+        }
+
+        fun aligned(c: CivRoadUpkeep, wings: List<CivRoadUpkeep>): Boolean {
+            if (!isTread(c) || !c.after.endsWith(",half=bottom,shape=straight,waterlogged=false]") ||
+                wings.any { !isTread(it) || it.after != c.after || it.hall != c.hall || it.forkPartner != c.forkPartner }) return false
+            val left = side(c, -1) ?: return false
+            val right = side(c, 1) ?: return false
+            if (wings.size == 1) {
+                // A retained access can run flush with its own building. A missing
+                // witness, a blocked block or a future reservation cannot narrow a road.
+                val wing = wings.single()
+                val wall = when (wing.floor) { left -> right; right -> left; else -> return false }
+                if (c.source.type.isInfrastructure || c.hall != null || c.forkPartner != null || c.routeOverride != null ||
+                    wing.source != c.source || wing.route != c.route || !c.source.bounds.contains(wall.x, wall.y, wall.z)) return false
+            } else if (wings.size != 2 || wings[0].floor != left || wings[1].floor != right) return false
+            if (c.hall != null || c.forkPartner != null || c.source.type == BuildingType.ROAD)
+                return wings.all { it.source == c.source }
+            return c.route?.contains(c.floor.copy(y = c.floor.y + 1)) == true
+        }
+
+        /** New terrain is not in the old target list. Require a full shoulder and
+         * a lower landing on both sides of the very first change of grade. */
+        fun opening(c: CivRoadUpkeep): CivRoadStairRow? {
+            val repair = c.routeOverride ?: return null
+            if (c.junction != null || c.waitingBatch != null || repair.route != c.route) return null
+            repair.restored?.lastOrNull()?.let { proof ->
+                if (proof.priorWalk == null && proof.walk.first().y > proof.oldFeet) {
+                    if (proof.walk.size > MAX_RAISED_ROWS) return null
+                    val feet = c.floor.copy(y = c.floor.y + 1)
+                    if (feet != proof.walk.first() && feet != proof.walk.last()) return null
+                }
+            }
+            val high = c.floor
+            val low = CivsSettlementLayout.routeDownhill(high, repair.route) ?: return null
+            val profile = CivsAutonomousTerraform.roadProfile(repair.route)
+            fun at(x: Int, z: Int) = profile[civsTerrainKey(x, z)]
+            fun wing(offset: Int): CivRoadUpkeep? {
+                val p = side(c, offset) ?: return null
+                val down = low.copy(x = low.x + p.x - high.x, z = low.z + p.z - high.z)
+                if (at(p.x, p.z) != p || at(down.x, down.z) != down ||
+                    CivsSettlementLayout.routeDownhill(p, repair.route) != down) return null
+                val neighbours = listOfNotNull(at(p.x - 1, p.z), at(p.x + 1, p.z), at(p.x, p.z - 1), at(p.x, p.z + 1))
+                    .filter { kotlin.math.abs(it.y - p.y) <= 1 }
+                return c.copy(floor = p, neighbours = neighbours)
+            }
+            return CivRoadStairRow(listOf(wing(-1) ?: return null, wing(1) ?: return null))
+        }
+
+        fun compile(targets: List<CivRoadUpkeep>): CivsRoadStairRows? {
+            val treads = targets.filter(::isTread)
+            if (treads.isEmpty()) return null
+            val candidates = treads.filter { it.routeOverride == null }.associateBy { it.floor }
+            val byFloor = hashMapOf<CivPosition, CivRoadUpkeep>()
+            for (c in treads) {
+                if (c.routeOverride != null) {
+                    val row = opening(c) ?: continue
+                    byFloor[c.floor] = c.copy(stairRow = row)
+                    continue
+                }
+                if (c.floor in byFloor) continue
+                val wings = listOfNotNull(candidates[side(c, -1)], candidates[side(c, 1)])
+                if (wings.any { it.floor in byFloor } || !aligned(c, wings)) continue
+                val job = c.copy(stairRow = CivRoadStairRow(wings))
+                byFloor[c.floor] = job
+                for (wing in wings) byFloor[wing.floor] = job
+            }
+            return CivsRoadStairRows(byFloor)
+        }
+    }
+}

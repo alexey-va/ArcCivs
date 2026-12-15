@@ -20,6 +20,101 @@ import java.util.concurrent.CompletionException
 import java.util.concurrent.Executor
 
 class CivsPlatformEdgeRepairTest : FunSpec({
+    test("a Hall verge meets its signed street and the lower turf without claiming either road") {
+        edgeScenario { f ->
+            f.installHallVerge()
+            val before = f.city
+            val preview = f.verge()
+            preview["state"] shouldBe "preview"
+            preview["changed_cells"] shouldBe 37
+            f.written shouldBe emptyList()
+            f.verge(preview["proof"] as String)["state"] shouldBe "committed"
+            val tx = f.written.single()
+            val cells = requireNotNull(tx.worldChanges)
+            cells.map { it.position.x to it.position.z }.distinct().size shouldBe 14
+            cells.all { it.position.x in 0..4 && it.position.z in 2..5 } shouldBe true
+            for ((x, levels) in listOf(
+                listOf(67, 66, 66, 65, 64), listOf(67, 66, 65, 64, 63), listOf(67, 66, 65, 64, 63),
+                listOf(66, 65, 64, 64, 64), listOf(65, 64, 64, 64, 64)
+            ).withIndex()) for ((i, y) in levels.withIndex()) {
+                f.block(CivPosition(x, y, i + 2)) shouldBe CivsEntrancePath.GRASS
+                f.block(CivPosition(x, y + 1, i + 2)) shouldBe "minecraft:air"
+            }
+            f.block(CivPosition(1, 68, 1)) shouldBe "minecraft:coarse_dirt"
+            f.block(CivPosition(1, 67, 1)) shouldBe "minecraft:air"
+            f.city.copy(revision = before.revision) shouldBe before
+            f.verge()["state"] shouldBe "current"
+            f.written.size shouldBe 1
+        }
+    }
+
+    for ((case, expected) in listOf("unsigned" to "platform-edge-source", "blocked" to "platform-edge-material",
+        "deep" to "platform-edge-no-join", "reserved" to "platform-edge-reserved", "road" to "platform-edge-reserved",
+        "hollow" to "platform-edge-support", "occupied" to "platform-edge-occupied", "lands" to "lands-denied")) {
+        test("the Hall verge refuses an unsafe survey ($case)") { edgeScenario { f ->
+            f.installHallVerge(unsigned = case == "unsigned")
+            when (case) {
+                "blocked" -> f.put(CivPosition(1, 65, 2), "minecraft:oak_planks")
+                "deep" -> {
+                    f.put(CivPosition(1, 62, 2), "minecraft:air")
+                    f.put(CivPosition(1, 61, 2), CivsEntrancePath.GRASS)
+                }
+                "reserved" -> f.reserveVerge()
+                "road" -> f.reserveVergeRoad()
+                "hollow" -> f.put(CivPosition(0, 61, 2), "minecraft:air")
+                "occupied" -> f.occupied = true
+                "lands" -> f.denyLands()
+            }
+            f.reason { f.verge() } shouldBe expected
+            f.written shouldBe emptyList()
+            f.block(CivPosition(0, 67, 2)) shouldBe "minecraft:air"
+        } }
+    }
+
+    test("a legitimate change of paving still invalidates the Hall verge preview") {
+        edgeScenario { f ->
+            f.installHallVerge()
+            val proof = f.verge()["proof"] as String
+            f.put(CivPosition(1, 68, 1), "minecraft:dirt_path")
+            f.reason { f.verge(proof) } shouldBe "platform-edge-stale-preview"
+            f.written shouldBe emptyList()
+        }
+    }
+
+    test("a changed street capture blocks replay before recovering the Hall verge") {
+        edgeScenario { f ->
+            f.installHallVerge()
+            val tx = f.transaction(f.vergeWindow())
+            f.changeStreetCapture()
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.journal.blockedCount shouldBe 1
+            tx.worldChanges!!.forEach { f.block(it.position) shouldBe it.before }
+            f.nativePersists shouldBe emptyList()
+        }
+    }
+
+    test("a partial Hall verge journal recovers only the exact signed ramp") {
+        edgeScenario { f ->
+            f.installHallVerge()
+            val tx = Gson().fromJson(Gson().toJson(f.transaction(f.vergeWindow())), CivInventoryTransaction::class.java).validated()
+            val cells = requireNotNull(tx.worldChanges)
+            val receipt = requireNotNull(tx.platformEdge)
+            shouldThrow<CivsRejection> { receipt.copy(cells = cells.drop(1)).validated(f.city) }
+            cells.take(7).forEach { f.put(it.position, it.after) }
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.city shouldBe tx.after
+            cells.forEach { f.block(it.position) shouldBe it.after }
+            f.journal.pendingCount shouldBe 0
+            f.verge()["state"] shouldBe "current"
+        }
+    }
+
     test("an already level unsigned first ray does not hide a retained cut and mixed cuts and fills must be split") {
         edgeScenario(cut = true) { f ->
             val terrain = f.source.terrain!!
@@ -543,10 +638,73 @@ private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
         replaceCity(city.copy(buildings = city.buildings + house))
     }
 
-    fun transaction(): CivInventoryTransaction {
-        val proof = CivsPlatformEdge.source(city, hall, window, listOf(source))
-        val receipt = requireNotNull(CivsPlatformEdge.plan(city, hall, window, proof,
-            await(access.capturePlatformEdge(city, hall, window))))
+    fun installHallVerge(unsigned: Boolean = false) {
+        val town = hall.copy(anchor = CivPosition(0, 68, 0), rotation = 0, entrance = CivPosition(0, 69, 0),
+            bounds = CivBox(CivPosition(-4, 67, -8), CivPosition(6, 79, -1)), control = CivPosition(1, 69, -1))
+        source = source.copy(building = town.copy(phase = BuildingPhase.CONSTRUCTING),
+            terrain = CivTerraformPlan(town.bounds, emptyList(), emptyList(), 68, 0, 0))
+        val east = adjacentHouse().copy(anchor = CivPosition(8, 66, 0), entrance = CivPosition(7, 67, 0),
+            bounds = CivBox(CivPosition(8, 66, -1), CivPosition(10, 72, 1)))
+        val south = east.copy(id = UUID(78, 8), anchor = CivPosition(-2, 61, 10), rotation = 180,
+            entrance = CivPosition(-2, 62, 9), bounds = CivBox(CivPosition(-3, 61, 10), CivPosition(-1, 67, 12)))
+        fun road(house: CivBuilding, route: List<CivPosition>) {
+            adjacent += CivPlacementPlan(house.id, city.id, city.worldId, house.copy(phase = BuildingPhase.CONSTRUCTING),
+                listOf(CivPlanBlock(house.anchor, "minecraft:air", "minecraft:oak_planks")), "b".repeat(64),
+                CivTerraformPlan(house.bounds, emptyList(), route, house.anchor.y, 0, 0), adminPlacement = unsigned)
+        }
+        road(east, (0..7).map { x -> CivPosition(x, 69 - (x - 2).coerceIn(0, 2), 0) })
+        road(south, listOf(town.entrance, CivPosition(-1, 69, 0)) +
+            (0..9).map { d -> CivPosition(-2, 69 - (d - 1).coerceIn(0, 7), d) })
+        replaceCity(city.copy(center = town.anchor, buildings = listOf(town, east, south)))
+        // A flat crest, two descending treads, a lower hollow and one intact turf shelf.
+        val levels = listOf(
+            listOf(68, 62, 62, 65, 64, 63), listOf(68, 62, 62, 66, 64, 64), listOf(68, 62, 63, 63, 63, 63),
+            listOf(68, 63, 63, 63, 63, 63), listOf(67, 63, 63, 64, 64, 64), listOf(66, 64, 64, 64, 64, 64),
+            listOf(66, 64, 64, 64, 65, 65))
+        for (x in -1..5) for (z in 1..6) {
+            val y = levels[x + 1][z - 1]
+            for (h in 60..71) put(CivPosition(x, h, z), when {
+                h > y -> "minecraft:air"
+                x == 1 && z == 1 && h in 64..67 -> "minecraft:air"
+                h < y -> "minecraft:dirt"
+                z != 1 -> CivsEntrancePath.GRASS
+                x in 2..3 -> CivsSettlementLayout.pathStair(city.style, 1, 0)
+                x == 1 -> "minecraft:coarse_dirt"
+                else -> "minecraft:dirt_path"
+            })
+        }
+        put(CivPosition(0, 63, 2), "minecraft:short_grass")
+    }
+
+    fun reserveVerge() {
+        val site = adjacentHouse().copy(id = UUID(78, 9), bounds = CivBox(CivPosition(1, 61, 3), CivPosition(3, 70, 5)),
+            anchor = CivPosition(1, 62, 4), entrance = CivPosition(0, 63, 4))
+        adjacent += CivPlacementPlan(site.id, city.id, city.worldId, site, emptyList())
+        replaceCity(city.copy(buildings = city.buildings + site))
+    }
+
+    fun reserveVergeRoad() {
+        val site = adjacentHouse().copy(id = UUID(78, 9), phase = BuildingPhase.SITE,
+            bounds = CivBox(CivPosition(8, 64, 3), CivPosition(10, 70, 5)),
+            anchor = CivPosition(8, 64, 4), entrance = CivPosition(7, 65, 4))
+        val route = (0..4).map { CivPosition(0, 69 - it, it) } + (1..7).map { CivPosition(it, 65, 4) }
+        adjacent += CivPlacementPlan(site.id, city.id, city.worldId, site, emptyList(),
+            terrain = CivTerraformPlan(site.bounds, emptyList(), route, 64, 0, 0))
+        replaceCity(city.copy(buildings = city.buildings + site))
+    }
+
+    fun changeStreetCapture() {
+        adjacent[0] = adjacent[0].copy(capturedSha256 = "c".repeat(64))
+    }
+
+    fun vergeWindow() = CivPlatformEdgeWindow(CivPlatformEdgeFace.HALL_VERGE, 0, 4)
+    fun verge(proof: String? = null) = await(repair.request(city.id, hall.id, vergeWindow(), proof))
+
+    fun transaction(window: CivPlatformEdgeWindow = this.window): CivInventoryTransaction {
+        val building = requireNotNull(city.building(hall.id))
+        val proof = CivsPlatformEdge.source(city, building, window, listOf(source) + adjacent)
+        val receipt = requireNotNull(CivsPlatformEdge.plan(city, building, window, proof,
+            await(access.capturePlatformEdge(city, building, window))))
         return CivInventoryTransaction(UUID.randomUUID(), city.id, city.revision, city.copy(revision = city.revision + 1),
             emptyList(), worldChanges = receipt.cells, platformEdge = receipt).validated()
     }

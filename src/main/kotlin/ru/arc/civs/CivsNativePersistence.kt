@@ -97,13 +97,23 @@ internal class CivsNativePersistence(
 
     /** Retire an explicit terrain receipt only after the actual written states survive a cold region read. */
     fun persistPlatformEdge(tx: CivInventoryTransaction): CompletableFuture<Unit> {
+        requireNotNull(tx.platformEdge)
+        return persistBlocks(tx.cityId, tx.id, tx.after.worldId, requireNotNull(tx.worldChanges), "platform-edge")
+    }
+
+    fun persistStreetRow(plan: CivPlacementPlan, row: CivsStreetStairs.Row): CompletableFuture<Unit> {
+        require(row.cells.size == 3)
+        return persistBlocks(plan.cityId, plan.id, plan.worldId, row.cells, "street-row")
+    }
+
+    private fun persistBlocks(city: UUID, receipt: UUID, worldId: UUID, edits: List<CivPlanBlock>,
+        phase: String): CompletableFuture<Unit> {
         check(Bukkit.isPrimaryThread())
         check(!closed)
-        val world = plugin.server.getWorld(tx.after.worldId) ?: throw CivsNativePersistenceRetry("Terrain world is unloaded")
-        requireNotNull(tx.platformEdge)
-        val targets = requireNotNull(tx.worldChanges).groupBy { (it.position.x shr 4) to (it.position.z shr 4) }
+        val world = plugin.server.getWorld(worldId) ?: throw CivsNativePersistenceRetry("Terrain world is unloaded")
+        val targets = edits.groupBy { (it.position.x shr 4) to (it.position.z shr 4) }
             .map { (chunk, cells) -> Target(chunk.first, chunk.second, false, emptyList(), emptyList(), blocks = cells) }
-        return persistTargets(tx.cityId, tx.id, world, targets, "platform-edge")
+        return persistTargets(city, receipt, world, targets, phase)
     }
 
     /** The saved retirement intent remains until this fresh chunk record proves the old tile is absent. */
@@ -160,7 +170,12 @@ internal class CivsNativePersistence(
             operation.leases.asReversed().forEach { lease -> runCatching { lease.close() }.onFailure {
                 if (problem == null) problem = it else problem!!.addSuppressed(it)
             } }
-            CivsDiagnostics.event(if (phase == "platform-edge") "platform_edge_persist" else "resident_item_persist",
+            val event = when (phase) {
+                "platform-edge" -> "platform_edge_persist"
+                "street-row" -> "street_row_persist"
+                else -> "resident_item_persist"
+            }
+            CivsDiagnostics.event(event,
                 "city" to cityId, "receipt" to receiptId,
                 "phase" to phase, "chunks" to chunks.size,
                 "elapsed_ms" to (System.nanoTime() - started) / 1_000_000,

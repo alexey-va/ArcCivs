@@ -1360,7 +1360,8 @@ class CivsStore(
                 require((cell.position != building.control || hallMarkerCut) && terrainCoordinates.add(cell.position))
                 require(validBoundedText(cell.before, MAX_BLOCK_STATE_CHARS) && validBoundedText(cell.after, MAX_BLOCK_STATE_CHARS))
                 if (cell.position in platformEdges)
-                    require(CivsAutonomousTerraform.validPlatformEdgeCell(building, cell, terrain.route.isEmpty(), farmPlatform))
+                    require(CivsAutonomousTerraform.validPlatformEdgeCell(building, cell, terrain.route.isEmpty(), farmPlatform,
+                        terrain.route))
                 if (terrain.route.isEmpty() && cell.position !in platformEdges) {
                     val p = cell.position
                     val footprint = p.x in bounds.min.x..bounds.max.x && p.z in bounds.min.z..bounds.max.z

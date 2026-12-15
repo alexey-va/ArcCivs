@@ -74,7 +74,10 @@ internal class CivsInventoryJournal(
                 CivsTownHallApproach.from(tx.after, upkeep.source, proof)?.crossingChecks(upkeep.floor, work.changes)?.map { it.before + it.after }
             }.orEmpty()
             val sharedWalk = CivsGateSharedApproaches.repair(tx.after, upkeep)?.route.orEmpty()
-            val floors = listOf(upkeep.floor, work.standing) + upkeep.neighbours + cut + walks.flatten() + sharedWalk
+            val sides = upkeep.stairRow?.let { row ->
+                row.wings.flatMap { it.neighbours + it.floor }
+            }.orEmpty()
+            val floors = listOf(upkeep.floor, work.standing) + sides + upkeep.neighbours + cut + walks.flatten() + sharedWalk
             for (floor in floors) for (x in ((floor.x - 2) shr 4)..((floor.x + 2) shr 4))
                 for (z in ((floor.z - 2) shr 4)..((floor.z + 2) shr 4)) keys += PaperChunkKey(tx.after.worldId, x, z)
         }
@@ -219,7 +222,7 @@ internal class CivsInventoryJournal(
         busy += cityId
         val result = tracked<Settlement>()
         val receipt = tx.upkeep
-        if (receipt?.work?.upkeep?.let { it.forkPartner != null || CivsRoadGrounds.needsProof(tx.after, it) } == true) {
+        if (receipt?.work?.upkeep?.let { it.stairRow != null || it.forkPartner != null || CivsRoadGrounds.needsProof(tx.after, it) } == true) {
             // Missing ground or shared approaches must reject fresh work before it can block recovery.
             // Hold the sealed city claim across lookup and save. Restarted receipts still recheck the journal.
             runCatching { verifyHallCaptures(tx) }.getOrElse { CompletableFuture.failedFuture(it) }
@@ -298,7 +301,7 @@ internal class CivsInventoryJournal(
             BUFFER_PICKUP -> store::verifyConstructionReceipt
             CONTAINER_RELOCATION -> if (tx.containerRelocation?.buffer != null) store::verifyConstructionReceipt else null
             UPKEEP -> if (tx.upkeep?.work?.upkeep?.let {
-                    it.hall != null || it.preparedCap || it.forkPartner != null || CivsGateSharedApproaches.repair(tx.after, it) != null ||
+                    it.stairRow != null || it.hall != null || it.preparedCap || it.forkPartner != null || CivsGateSharedApproaches.repair(tx.after, it) != null ||
                         CivsRoadGrounds.needsProof(tx.after, it)
                 } == true) verifyHallCaptures else null
             WAREHOUSE_REFIT -> verifyWarehouseCaptures

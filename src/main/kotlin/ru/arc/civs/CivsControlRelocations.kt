@@ -40,6 +40,11 @@ internal class CivsControlRelocations(
     private val clock: () -> Long,
     private val blocked: (UUID, CivPosition) -> Boolean = { _, _ -> false },
 ) : AutoCloseable {
+    private companion object {
+        const val MAX_PENDING_ROUTES = 8
+        const val MAX_ROUTE_PAUSE_MILLIS = 10_000L
+    }
+
     private val sources = linkedMapOf<CivBuilding, CompletableFuture<List<CivControlCandidate>>>()
     private val awaiting = linkedSetOf<CivBuilding>()
     private val active = mutableMapOf<UUID, CompletableFuture<Settlement>>()
@@ -48,21 +53,32 @@ internal class CivsControlRelocations(
     private var cursor = 0
     private var after = 0L
     private var closed = false
-    private class Proof(val cityId: UUID, val building: CivBuilding, val candidates: List<CivControlCandidate>) {
+    private class Proof(city: Settlement, val building: CivBuilding, val candidates: List<CivControlCandidate>, var checkedAt: Long) {
+        val cityId = city.id
+        private val owner = city.owner
+        private val worldId = city.worldId
         var index = 0
         var route = CivsControlRouteProof(candidates.first().route)
         val candidate get() = candidates[index]
+
+        fun current(city: Settlement) = city.owner == owner && city.worldId == worldId && city.pendingDeletion == null &&
+            city.autonomy != null && city.inventory?.mode == CivStorageMode.PHYSICAL && city.building(building.id) == building &&
+            city.construction?.buildingId != building.id && building.id !in city.constructionQueue.orEmpty() &&
+            city.pendingControls.orEmpty().none { it.buildingId == building.id }
     }
-    private var proof: Proof? = null
+    // At most one short-lived walk per city. A save can interrupt a walk without
+    // throwing away its progress or holding up a different city's maintenance.
+    private val proofs = linkedMapOf<UUID, Proof>()
 
     fun pulse() {
         checkCitizenMainThread()
         val now = clock()
         if (closed) return
-        proof?.let { pending -> prove(pending); return }
+        if (proofs.isEmpty() && now < after) return
+        val cities = cityProvider()
+        if (advanceProof(cities, now)) return
         if (now < after) return
         after = now + 1_000L
-        val cities = cityProvider()
         // Keep completed source work until its exact live building changes or disappears. A fixed
         // FIFO smaller than the settlement set can evict every answer before the next rotation.
         val current = cities.flatMap { it.buildings }.toSet()
@@ -71,7 +87,7 @@ internal class CivsControlRelocations(
         }
         awaiting.retainAll(current)
         failures.keys.retainAll(current.map { it.id }.toSet())
-        val choices = cities.filter { it.id !in active && it.autonomy != null && it.inventory?.mode == CivStorageMode.PHYSICAL &&
+        val choices = cities.filter { it.id !in active && it.id !in proofs && it.autonomy != null && it.inventory?.mode == CivStorageMode.PHYSICAL &&
             it.pendingDeletion == null && available(it) }.flatMap { city ->
             city.buildings.filter { building ->
                 val pending = city.pendingControls.orEmpty().firstOrNull { it.buildingId == building.id }
@@ -88,6 +104,7 @@ internal class CivsControlRelocations(
         }
         if (choices.isEmpty()) return
         val recovering = choices.filter { (city, building) -> city.pendingControls.orEmpty().any { it.buildingId == building.id && it.retire != null } }
+        if (recovering.isEmpty() && proofs.size >= MAX_PENDING_ROUTES) return
         val queue = recovering.ifEmpty { choices }
         // A decode finishing between pulses is consumed promptly. An unfinished decode does not
         // stall other buildings, and already checked sources do not monopolize this priority.
@@ -97,7 +114,7 @@ internal class CivsControlRelocations(
         runCatching {
             val pending = city.pendingControls.orEmpty().firstOrNull { it.buildingId == building.id && it.retire != null }
             if (pending != null) track(city, building, resume(city, building, pending))
-            else select(city, building)?.let { proof = Proof(city.id, building, it) }
+            else select(city, building)?.let { proofs[city.id] = Proof(city, building, it, now) }
         }.onFailure { report(city, building, it) }
     }
 
@@ -109,26 +126,40 @@ internal class CivsControlRelocations(
         }
     }
 
-    private fun prove(pending: Proof) {
-        val city = cityProvider().firstOrNull { it.id == pending.cityId }
-        if (city == null || city.id in active || city.building(pending.building.id) != pending.building || !available(city) ||
-            pending.building.id in city.constructionQueue.orEmpty()) { proof = null; return }
+    private fun advanceProof(cities: Collection<Settlement>, now: Long): Boolean {
+        val iterator = proofs.values.iterator()
+        while (iterator.hasNext()) {
+            val pending = iterator.next()
+            val city = cities.firstOrNull { it.id == pending.cityId }
+            if (city == null || city.id in active || !pending.current(city) ||
+                now - pending.checkedAt !in 0L..MAX_ROUTE_PAUSE_MILLIS) {
+                iterator.remove()
+                continue
+            }
+            if (!available(city)) continue
+            iterator.remove()
+            pending.checkedAt = now
+            prove(city, pending)
+            return true
+        }
+        return false
+    }
+
+    private fun prove(city: Settlement, pending: Proof) {
         runCatching {
             val native = plugin.server.getWorld(city.worldId) ?: throw CivsRejection("world-unavailable")
             when (pending.route.advance(native)) {
-                null -> return
+                null -> proofs[city.id] = pending
                 true -> {
-                    proof = null
-                    reject(!usable(city, pending.building, pending.candidate), "worksite-blocked")
                     track(city, pending.building, move(city, pending.building, pending.candidate))
                 }
                 false -> {
-                    if (++pending.index < pending.candidates.size)
-                        pending.route = CivsControlRouteProof(pending.candidate.route)
-                    else { proof = null; throw CivsRejection("control-interior-route-blocked") }
+                    if (++pending.index == pending.candidates.size) throw CivsRejection("control-interior-route-blocked")
+                    pending.route = CivsControlRouteProof(pending.candidate.route)
+                    proofs[city.id] = pending
                 }
             }
-        }.onFailure { proof = null; report(city, pending.building, it) }
+        }.onFailure { report(city, pending.building, it) }
     }
 
     private fun sourcePoints(building: CivBuilding): List<CivControlCandidate>? {
@@ -157,7 +188,8 @@ internal class CivsControlRelocations(
         val occupied = (native.getBlockAt(old.x, old.y, old.z).state as? Barrel)?.inventory?.isEmpty == false
         // A fresh receiver holds all 27 exact source slots; authored furniture must not crowd it out.
         val legal = points.take(CivsWorkstations.MAXIMUM_POINTS).filter { usable(city, building, it) }
-        return (if (occupied) legal.sortedBy { it.existing } else legal).take(8).takeIf { it.isNotEmpty() }
+        // The source is already bounded. Each route still gets a separate budgeted pulse.
+        return (if (occupied) legal.sortedBy { it.existing } else legal).takeIf { it.isNotEmpty() }
             ?: throw CivsRejection("control-interior-blocked")
     }
 
@@ -316,7 +348,7 @@ internal class CivsControlRelocations(
     override fun close() {
         checkCitizenMainThread()
         closed = true
-        proof = null
+        proofs.clear()
         sources.values.forEach { it.cancel(false) }
         sources.clear()
         awaiting.clear()

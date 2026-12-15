@@ -18,6 +18,7 @@ internal data class CivRetainedPlanSource(
     val paidGateFloors: List<CivPosition>,
     val paidWaterFloors: List<CivPosition>,
     val earthworks: List<CivRoadGround>,
+    val pavedWalks: Set<Long> = emptySet(),
 ) {
     companion object {
         fun from(plan: CivPlacementPlan): CivRetainedPlanSource {
@@ -38,7 +39,12 @@ internal data class CivRetainedPlanSource(
                 if (infrastructure) java.util.List.copyOf(terrain?.waterFoundations.orEmpty()) else emptyList(),
                 if (infrastructure) java.util.List.copyOf(terrain?.paidGateFloors.orEmpty()) else emptyList(),
                 if (infrastructure) java.util.List.copyOf(terrain?.paidWaterFloors.orEmpty()) else emptyList(),
-                CivsRoadGrounds.capture(plan))
+                CivsRoadGrounds.capture(plan),
+                if (infrastructure || route.isNullOrEmpty() || terrain.platformEdgeCells.isNullOrEmpty()) emptySet()
+                else java.util.Set.copyOf(terrain.blocks.asSequence().filter {
+                    it.after == "minecraft:andesite" && it.position in terrain.platformEdgeCells &&
+                        CivsStreetGrading.valid(plan.building, route, it)
+                }.map { civsTerrainKey(it.position.x, it.position.z) }.toSet()))
         }
     }
 }

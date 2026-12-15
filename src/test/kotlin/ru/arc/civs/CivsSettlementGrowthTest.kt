@@ -7,7 +7,7 @@ import io.kotest.matchers.shouldBe
 import java.util.UUID
 
 class CivsSettlementGrowthTest : FunSpec({
-    test("new Caledonia founding starts at a hall-compatible thirty two block quarter without forecasting the maximum town") {
+    test("new Caledonia founding sizes only the first quarter for its square and the fifteen wide builder") {
         val base = growthCity()
         val hall = base.buildings.single()
         val city = CivsAutonomy.found(base.id, base.owner, base.name, base.worldId, base.center, 96,
@@ -17,7 +17,13 @@ class CivsSettlementGrowthTest : FunSpec({
         CivsSettlementGrowth.profile(city) shouldBe listOf(BuildingType.TOWN_HALL, BuildingType.BUILDER_HUT)
         val before = Gson().toJson(city)
         val plan = growthPlan(city)
-        plan.halfWidth shouldBe 32
+        // The hall still starts at 32. The hut needs the next eight-block bay
+        // so its upgrade envelope starts beyond the reserved court.
+        plan.halfWidth shouldBe 40
+        val hut = plan.plots.single { it.building.type == BuildingType.BUILDER_HUT }
+        (hut.envelope.min.z > CivsTownStreets.COURT_END) shouldBe true
+        plan.routes.getValue(hut.building.id.toString()).take(9) shouldBe
+            (0..8).map { hall.entrance.copy(z = hall.entrance.z + it) }
         plan.plots.map { it.building.type }.toSet() shouldBe setOf(BuildingType.TOWN_HALL, BuildingType.BUILDER_HUT)
         plan.plots.size shouldBe 2
         CivsSettlementGrowth.covers(city, plan) shouldBe true

@@ -85,6 +85,10 @@ internal object CivsSnapshotValidation {
                 snapshot(target.type == BuildingType.TOWN_HALL || target.level <= city.level())
                 snapshot(founding || target.type != BuildingType.TOWN_HALL || target.level > 1 || order.batches != null)
                 snapshot(validConstructionPrice(city, order, target))
+                order.batches?.stairStyle?.let { style ->
+                    snapshot(city.autonomy != null && city.style == style && order.payment != null &&
+                        order.batches.atomicPairs == true && target.level == 1 && !target.type.isInfrastructure)
+                }
                 order.preparationWorkplace?.let { point ->
                     snapshot(city.contains(point.x, point.z) && point.y in -4095..4095)
                 }

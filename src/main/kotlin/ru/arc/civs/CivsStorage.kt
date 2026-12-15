@@ -121,6 +121,8 @@ class CivsStorage(private val plugin: Plugin,
     internal var persistPlatformEdgeNative: (CivInventoryTransaction) -> CompletableFuture<Unit> = { tx ->
         nativePersistence.persistPlatformEdge(tx)
     }
+    internal var persistStreetRowNative: (CivPlacementPlan, CivsStreetStairs.Row) -> CompletableFuture<Unit> =
+        { plan, row -> nativePersistence.persistStreetRow(plan, row) }
     internal var persistCollectedNative: (CivInventoryTransaction, Boolean) -> CompletableFuture<Unit> = { tx, before ->
         nativePersistence.persist(tx, before)
     }
@@ -1063,6 +1065,17 @@ class CivsStorage(private val plugin: Plugin,
             val p = cell.position
             reject(lockedWorld[Key(tx.after.worldId, p)] != tx.id, "unlocked-world-cell")
             if (!world.isChunkLoaded(p.x shr 4, p.z shr 4)) throw CivsNativePersistenceRetry("Terrain chunk is unloaded")
+            reject(world.getBlockAt(p.x, p.y, p.z).blockData.asString != cell.after, "world-changed")
+        }
+    }
+
+    internal fun persistStreetRow(plan: CivPlacementPlan, row: CivsStreetStairs.Row): CompletableFuture<Unit> = nativeBarrier({
+        persistStreetRowNative(plan, row)
+    }) {
+        val world = plugin.server.getWorld(plan.worldId) ?: throw CivsNativePersistenceRetry("Street world is unloaded")
+        for (cell in row.cells) {
+            val p = cell.position
+            if (!world.isChunkLoaded(p.x shr 4, p.z shr 4)) throw CivsNativePersistenceRetry("Street chunk is unloaded")
             reject(world.getBlockAt(p.x, p.y, p.z).blockData.asString != cell.after, "world-changed")
         }
     }

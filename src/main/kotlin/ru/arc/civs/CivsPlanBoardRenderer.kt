@@ -46,16 +46,19 @@ class CivsPlanBoardRenderer(
 ) : AutoCloseable {
     private class City(var key: String, var boards: List<CivBuilding>, val worldId: UUID, var news: CivPlanBoardNews) {
         var pending = false
-        var ready: Pair<CivPlanBoardSnapshot, CivPlanBoardLayout>? = null
+        var ready: Ready? = null
         var retryAfter = 0L
         var failureSignature: String? = null
         var failedAttempts = 0L
     }
+    private data class Ready(val snapshot: CivPlanBoardSnapshot, val layout: CivPlanBoardLayout, val kiosk: CivsTownKiosk?)
     private data class MapKey(val layout: String, val anchor: CivPosition, val rotation: Int, val schematic: String)
     private class Drawn(world: World, val scene: PacketDisplayScene<String>) {
         val world = WeakReference(world)
         var key: MapKey? = null
         var mapParts = emptyList<ScenePart<String>>()
+        var site: CivsTownKiosk.Site? = null
+        var waitingForLawn: CivPosition? = null
         var news: CivPlanBoardNews? = null
         var updating = false
     }
@@ -103,10 +106,10 @@ class CivsPlanBoardRenderer(
                 state.key = key; state.retryAfter = 0
             }
             if (observed.isEmpty()) continue
-            state.ready?.let { (data, layout) ->
-                observed.forEach { draw(it, data, layout, news, data.layoutKey != key) }
+            state.ready?.let { ready ->
+                observed.forEach { draw(it, ready, news, ready.snapshot.layoutKey != key) }
             }
-            if (state.ready?.first?.layoutKey != key && !state.pending && System.currentTimeMillis() >= state.retryAfter)
+            if (state.ready?.snapshot?.layoutKey != key && !state.pending && System.currentTimeMillis() >= state.retryAfter)
                 request(city.id, state)
         }
     }
@@ -128,7 +131,8 @@ class CivsPlanBoardRenderer(
         val future = try {
             snapshot(cityId).thenApplyAsync({ data ->
                 require(data.cityId == cityId && data.layoutKey == key) { "Settlement plan changed while loading" }
-                data to CivsPlanBoardGeometry.layout(data)
+                val layout = CivsPlanBoardGeometry.layout(data)
+                Ready(data, layout, CivsTownKiosk.prepare(data, layout))
             }, executor)
         } catch (failure: Exception) {
             state.pending = false
@@ -149,7 +153,7 @@ class CivsPlanBoardRenderer(
                     "city" to cityId, "layout_key" to key, "failed_attempts" to state.failedAttempts)
                 state.failureSignature = null; state.failedAttempts = 0
                 state.ready = data
-                state.boards.filter { observed(state.worldId, it) }.forEach { draw(it, data.first, data.second, state.news) }
+                state.boards.filter { observed(state.worldId, it) }.forEach { draw(it, data, state.news) }
             }
         }
     }
@@ -171,8 +175,8 @@ class CivsPlanBoardRenderer(
             "failed_attempts" to state.failedAttempts, "retry_ms" to 30_000), plugin.logger, failure)
     }
 
-    private fun draw(board: CivBuilding, snapshot: CivPlanBoardSnapshot, layout: CivPlanBoardLayout,
-        news: CivPlanBoardNews, updating: Boolean = false) {
+    private fun draw(board: CivBuilding, ready: Ready, news: CivPlanBoardNews, updating: Boolean = false) {
+        val (snapshot, layout, kiosk) = ready
         val world = plugin.server.getWorld(snapshot.worldId) ?: return
         val current = scenes[board.id]
         if (current != null && current.world.get() !== world) scenes.remove(board.id)?.scene?.close()
@@ -183,12 +187,22 @@ class CivsPlanBoardRenderer(
         }
         val key = MapKey(snapshot.layoutKey, board.anchor, board.rotation, board.schematicId)
         val sameMap = drawn.key == key
-        if (sameMap && drawn.updating == updating && drawn.news == news && drawn.scene.isValid()) return
+        // The old board and the lawn can be in separate chunks. Wait for the missing
+        // chunk without loading it or probing turf on every bulletin pulse.
+        val retry = sameMap && !updating && drawn.waitingForLawn?.let { world.isChunkLoaded(it.x shr 4, it.z shr 4) } == true
+        if (sameMap && !retry && drawn.updating == updating && drawn.news == news && drawn.scene.isValid()) return
         val catalog = text ?: CivsText.load(plugin).also { text = it }
-        val frame = frame(world, board, snapshot, layout, catalog, news, updating, drawn.mapParts.takeIf { sameMap })
+        val refresh = !sameMap || retry
+        var waiting: CivPosition? = null
+        val site = if (!refresh) drawn.site else if (updating) null else kiosk?.place(world) { waiting = it }
+        val frame = frame(world, board, snapshot, layout, catalog, news, updating, drawn.mapParts.takeIf { sameMap }, site)
         // A failed apply resets all handles. Even a return to the last bulletin must then republish.
         drawn.news = null
         drawn.scene.apply(frame)
+        if (refresh) {
+            drawn.site = site
+            drawn.waitingForLawn = if (site == null) waiting else null
+        }
         if (!sameMap) {
             drawn.key = key
             drawn.mapParts = frame.parts.take(layout.patches.size + layout.rasters.size)
@@ -199,12 +213,12 @@ class CivsPlanBoardRenderer(
 
     internal fun frame(world: World, board: CivBuilding, snapshot: CivPlanBoardSnapshot,
         layout: CivPlanBoardLayout, catalog: CivsText, news: CivPlanBoardNews, updating: Boolean = false): SceneFrame<String> =
-        frame(world, board, snapshot, layout, catalog, news, updating, null)
+        frame(world, board, snapshot, layout, catalog, news, updating, null, null)
 
-    private fun frame(world: World, board: CivBuilding, snapshot: CivPlanBoardSnapshot,
+    internal fun frame(world: World, board: CivBuilding, snapshot: CivPlanBoardSnapshot,
         layout: CivPlanBoardLayout, catalog: CivsText, news: CivPlanBoardNews, updating: Boolean,
-        mapParts: List<ScenePart<String>>?): SceneFrame<String> {
-        val parts = ArrayList<ScenePart<String>>(layout.displayParts)
+        mapParts: List<ScenePart<String>>?, kiosk: CivsTownKiosk.Site?): SceneFrame<String> {
+        val parts = ArrayList<ScenePart<String>>(layout.displayParts + if (kiosk == null) 0 else CivsTownKiosk.PARTS)
         val large = CivsPlanBoardBlueprint.large(board)
         val legacy = board.schematicId == CivsPlanBoardBlueprint.LEGACY_SCHEMATIC_ID
         val sx = if (large) 1.0 else 5.0 / 9.0
@@ -240,7 +254,8 @@ class CivsPlanBoardRenderer(
             }
         }
         fun label(key: String, content: Component, x: Double, y: Double, z: Double, scale: Double, color: Int,
-            width: Double, heightLimit: Double = 2.1, left: Boolean = false, surface: Boolean = true) {
+            width: Double, heightLimit: Double = 2.1, left: Boolean = false, surface: Boolean = true,
+            project: ((Double, Double, Double) -> ScenePose)? = null) {
             val plain = PlainTextComponentSerializer.plainText().serialize(content)
             val lines = plain.count { it == '\n' } + 1
             val pixels = plain.lineSequence().maxOfOrNull {
@@ -250,7 +265,9 @@ class CivsPlanBoardRenderer(
             val height = lines * 9 * .025 * fitted
             fun tint(value: Component): Component = value.color(TextColor.color(color)).children(value.children().map(::tint))
             val textX = if (left) x + pixels * .025 * fitted / 2 else x
-            parts += ScenePart.Text(key, pose(textX, y - height / 2, z, fitted, fitted, 1.0, surface, glyph = true), style,
+            val at = project?.invoke(textX, y - height / 2, fitted) ?:
+                pose(textX, y - height / 2, z, fitted, fitted, 1.0, surface, glyph = true)
+            parts += ScenePart.Text(key, at, style,
                 tint(content).font(Key.key("minecraft:default")).decoration(TextDecoration.ITALIC, false),
                 textStyle.copy(alignment = if (left) TextDisplay.TextAlignment.LEFT else TextDisplay.TextAlignment.CENTER))
         }
@@ -364,6 +381,35 @@ class CivsPlanBoardRenderer(
         label("control-label", catalog.render(null, "plan-board.control"), controlX, controlY, controlZ,
             .37, 0xFFF4DF, .84, surface = false)
         check(parts.size == layout.displayParts)
+        if (kiosk != null) {
+            val centre = kiosk.centre
+            val normal = CivsAutonomousGeometry.frontage(board.copy(rotation = kiosk.rotation))
+            fun at(x: Double, y: Double, z: Double, w: Double, h: Double, d: Double) = ScenePose(
+                Location(world, centre.x + .5 + x * normal.z + z * normal.x, centre.y + y,
+                    centre.z + .5 - x * normal.x + z * normal.z),
+                Transformation(Vector3f(), Quaternionf().rotateY(-Math.toRadians(kiosk.rotation.toDouble()).toFloat()),
+                    Vector3f(w.toFloat(), h.toFloat(), d.toFloat()), Quaternionf()))
+            fun post(id: String, material: Material, x: Double, y: Double, z: Double, w: Double, h: Double, d: Double) {
+                parts += ScenePart.Block("court-$id", at(x, y, z, w, h, d), style,
+                    materials.getOrPut(material.name) { material.createBlockData() })
+            }
+            post("left", Material.STRIPPED_SPRUCE_LOG, -2.29, .0, -.16, .23, 2.84, .32)
+            post("right", Material.STRIPPED_SPRUCE_LOG, 2.06, .0, -.16, .23, 2.84, .32)
+            post("wood", Material.DARK_OAK_PLANKS, -2.06, .43, -.10, 4.12, 2.41, .20)
+            post("roof", Material.SPRUCE_PLANKS, -2.44, 2.84, -.36, 4.88, .16, .72)
+            post("paper", Material.SMOOTH_SANDSTONE, -1.99, .56, .104, 2.03, 1.82, .012)
+            post("jobs", Material.CYAN_TERRACOTTA, .12, 1.62, .104, 1.87, .76, .012)
+            post("work", Material.BONE_BLOCK, .12, .56, .104, 1.87, .99, .012)
+            val pixel = 1.93 / (CivsTownKiosk.WIDTH * 9 * .025)
+            parts += ScenePart.Text("court-map", at(-.975, .63, .14, pixel, pixel, 1.0), style, kiosk.map,
+                textStyle.copy(lineWidth = CivsTownKiosk.WIDTH * 9 + 8, alignment = TextDisplay.TextAlignment.LEFT))
+            fun glyph(x: Double, y: Double, size: Double) = at(x, y, .15, size, size, 1.0)
+            label("court-title", tr("title", "name" to snapshot.name), .0, 2.61, .0, 1.20, 0xFFF4D3, 3.84, .33, project = ::glyph)
+            label("court-people", rows(listOf(residents, employed)), 1.055, 2.0, .0, 1.0, 0xE2FFF8, 1.71, .61, project = ::glyph)
+            label("court-project", headline, 1.055, 1.31, .0, .94, 0x7B2C17, 1.71, .28, project = ::glyph)
+            label("court-progress", rows(listOf(target, details.first())), 1.055, .92, .0, .88, 0x392215, 1.71, .58, project = ::glyph)
+            check(parts.size == layout.displayParts + CivsTownKiosk.PARTS && parts.size <= CivsPlanBoardGeometry.MAX_PARTS)
+        }
         return SceneFrame(parts, audience)
     }
 

@@ -29,7 +29,8 @@ internal data class CivAutonomousAccess(val routes: Map<UUID, List<CivPosition>>
     private val surveyedHallApron: Map<Long, CivPosition> = emptyMap(),
     val hallWitness: CivHallApproach? = null,
     val wallPavement: Map<UUID, CivWallApproachCapture> = emptyMap(),
-    val sharedRoadCaptures: Map<UUID, CivSharedRoadCapture> = emptyMap()) {
+    val sharedRoadCaptures: Map<UUID, CivSharedRoadCapture> = emptyMap(),
+    val pavedWalks: Set<Long> = emptySet()) {
     /** Retained construction journals stay immutable; only their public street view is filtered. */
     fun publicRoutes(city: Settlement): Map<UUID, List<CivPosition>> {
         val retired = CivsWallApproachCleanup.retired(city, routes)
@@ -43,7 +44,13 @@ internal data class CivAutonomousAccess(val routes: Map<UUID, List<CivPosition>>
     fun hallApproach(city: Settlement): CivsTownHallApproach? = hallApproach(city, hallWitness)
 
     fun hallApproach(city: Settlement, proof: CivHallApproach?): CivsTownHallApproach? {
-        if (proof == null || proof !== hallWitness && hallWitness?.copy(sharedLanding = proof.sharedLanding) != proof) return null
+        if (proof == null) return null
+        if (proof !== hallWitness) {
+            val current = hallWitness ?: return null
+            // A pre-avenue receipt still describes the former, longer landing.
+            if (current.copy(sharedLanding = proof.sharedLanding,
+                    streetLanding = current.streetLanding.takeIf { proof.streetLanding != null }) != proof) return null
+        }
         val building = city.building(proof.founding.id) ?: return null
         return CivsTownHallApproach.from(city, building, proof)?.takeIf { it.admitted(city, this) }
     }
@@ -108,9 +115,18 @@ internal data class CivAutonomousAccess(val routes: Map<UUID, List<CivPosition>>
         return copy(surveyedHallApron = grades)
     }
 
+    /** A replay can include the unbuilt replacement's route alongside completed journals.
+     * Only the latter own the two shoulders of an operating road. */
+    fun builtRoadColumns(city: Settlement): Set<Long> {
+        val built = city.buildings.asSequence().filter { it.phase == BuildingPhase.ACTIVE }.map { it.id }.toHashSet()
+        val actual = if (built.containsAll(routes.keys)) this else copy(routes = routes.filterKeys { it in built })
+        return actual.roadColumns(city)
+    }
+
     /** Preserve the full public surface when a civic parcel must borrow an existing street. */
     fun roadColumns(city: Settlement, context: CivAutonomousAccessContext = CivAutonomousAccessContext(city)): Set<Long> = buildSet {
         context.requireCity(city)
+        addAll(pavedWalks)
         routes.values.forEach { addAll(CivsAutonomousTerraform.roadProfile(it).keys) }
         // A missing older journal cannot license writing over the approach still in the
         // adopted plan. This reserves columns only; it supplies no grade or collision proof.
@@ -226,7 +242,13 @@ internal data class CivAutonomousAccess(val routes: Map<UUID, List<CivPosition>>
                 }, paidHallLeadOut(city, routes), wallApproachWrites, perimeterCaptures,
                 hallWitness = CivsTownHallApproach.capture(city, retained, routes),
                 wallPavement = CivsWallApproachCleanup.captures(city, retained, routes),
-                sharedRoadCaptures = CivsGateSharedApproaches.captures(city, retained))
+                sharedRoadCaptures = CivsGateSharedApproaches.captures(city, retained),
+                pavedWalks = buildSet {
+                    for (id in routes.keys) {
+                        val source = retained.getValue(id)
+                        if (!source.adminPlacement && source.capturedSha256 != null) addAll(source.pavedWalks)
+                    }
+                })
         }
 
         /** Only an exact, corroborated paid centreline can replace the Hall's synthetic flat apron. */

@@ -1105,12 +1105,23 @@ walkers and a 20-tick retry delay per walker. A sidestep needs safe ground
 through the full arc. A narrow passage permits a short wait before normal
 travel resumes. This is best-effort separation with no new path search.
 Park visits score nearby destinations during ordinary leisure selection.
-For new plots the wide noticeboard prefers the crossing in front of the hall.
-It preserves the central three-block avenue and falls back to a normal plot
-if a building or a paid route obstructs both banks. Once the board, first house
+For new plots the wide noticeboard faces the hall from the far bank of the
+cross street. The symmetry axis stays five blocks wide, with a garden on the
+other side. The board falls back to a normal plot
+if a building or a paid route obstructs both banks. When comparing new sites
+it checks a five-wide strip four to six blocks ahead of the entrance on the
+detached survey. A bank, drop or water where players stand to read the whole
+map adds a placement cost without reserving or editing any extra ground.
+Once the board, first house
 and core workplaces are active, a physical town can order its one reserved
 central garden through the normal construction queue. A refused attempt leaves
 ordinary growth eligible on the next turn. Existing boards and paid plots stay put.
+An adopted town whose old paid board is out of view can also display a small
+north-up map and public bulletin on a free part of the hall lawn. It shares
+the main scene, costs at most twelve parts inside the same 256-part limit, and
+adds no collision, block writes, controls or inventory. Its thumbnail is made
+on the layout executor. Only publishing a changed map to a nearby viewer probes
+up to two five-block strips of an already loaded lawn.
 The same overhead display shows short remarks when a resident arrives with
 goods and cannot unload them, or finds their bag full during pickup. A producer
 with goods still in their bag can comment on the full barrel once per episode.
@@ -1855,7 +1866,22 @@ Population, construction payment and native protection rules remain unchanged.
 Diagnostic terrain exports survey water depth in the same core/current-gate/
 retained-gate domain as the runtime planner.
 
-New civic plots first face straight segments of retained streets inside the core,
+For incremental physical development up to eighteen samples on the existing terrain
+snapshot select a central avenue, the two wings of a square or a gentle hillside
+terrace. Test up to 24 frontages per building (40 compact offsets for the map)
+and at most eight direct routes before ordinary frontage search. Align the
+garden and board at the shared crossing height. If all three approach samples
+agree on a drop or rise of at least four blocks, keep the first three rows
+flat and use two or three steps before the square. A later branch respects
+both the accepted crossing and the first street's outer corner. Only the
+compact civic wings at that level may fill their whole footprint up to four
+blocks deep. A longer avenue allows a single uninterrupted flight outside
+the court. No template can move a paid building or choose a new route
+for an accepted order. The older complete 34-site forecast keeps its original
+search order because unfinished orders can depend on that geometry.
+Each immutable layout frame shares a single interior flood fill across its plots.
+
+The fallback places civic plots facing straight segments of retained streets inside the core,
 with the entire upgrade envelope and three-block street corridor reserved. The
 frontage preference survives terrain-option sorting. A facing plot connects with
 a short graded segment (at most eight edges) to an exact existing route prefix;
@@ -1996,18 +2022,19 @@ or repartitioned. This release does not schedule later widening. A stair's neigh
 corner shape may change during construction; revalidation ignores only that property,
 while preserving material, orientation, half, waterlogged and protection checks.
 
-An idle Auto builder can maintain an accepted approach through existing native
-column receipts and three seconds per changed column, with no drops or profession
-training. Legacy closed-stock upkeep consumes one STONE; physical upkeep consumes
-one COBBLESTONE for an ordinary column. Besides a bounded rising-turn correction, upkeep
+An idle Auto builder can maintain an accepted approach through native receipts,
+with no drops or profession training. Legacy closed-stock upkeep consumes one
+STONE. Physical upkeep consumes one COBBLESTONE per changed column, plus one
+per new support block. Before and after this change there are no payments or
+rewards in money or premium currency. Besides a bounded rising-turn correction, upkeep
 can lower a straight hump of at most nine raised columns and three blocks in
 height between equal-level approaches. Every disjoint correction is validated
 against the immutable original journal. Compatible owners sharing the complete
 same-grade section receive their overrides atomically in the first receipt;
 rollback restores their exact previous overrides. Different-grade crossings,
 authored ROAD transit and building envelopes remain protected. A bounded native
-preflight checks the final cut, support, headroom and permissions; each later
-column still requires its own exact before/after receipt. Only natural ground
+preflight checks the final cut, support, headroom and permissions. Every changed
+column requires an exact before/after image in the receipt. Only natural ground
 and a verified old pavement state at its original road height may be cleared.
 This preflight never supplies navigation arrival, work credit or free world writes.
 Background observation leaves a viable grade at the head of the queue.
@@ -2026,14 +2053,53 @@ eligible update after 30 real seconds, even if daylight is frozen. A pending
 transfer or the shared probe budget can postpone that check. Work on the same
 target retains progress. A changed assignment, queue, store or daylight phase
 uses ordinary planning immediately. Revalidate before payment as usual.
-Before and after, a physical repair costs one COBBLESTONE plus one per support
-and a legacy repair costs one STONE. Neither credits money or premium currency.
 
-After a builder pays for the first column of a restored grade, the existing
-proof orders the rest of that work. Finish the centre lane with its transition
-stairs, then each shoulder in turn. Only already admitted columns participate.
+On physical roads the retained-plan executor groups stairs across the road.
+Three lanes require three adjacent stairs at one height, with a matching
+straight shape and facing. A pre-existing approach flush against its own
+building can have two lanes only where its actual footprint occupies the
+third. A missing witness or protected block cannot reduce the required width.
+The builder checks the entire row, stands outside it and pays only for the
+unfinished columns. Full rows share one receipt. Recovery still accepts older
+single-column receipts, and verifies the retained network for new rows.
+An optional lift of an existing flat section opens in one receipt for at most
+eight measured rows. Apply each lane in order so the other lanes remain open.
+Longer optional lifts leave the existing grade alone.
+
+On a new, reserved physical street the builder first finishes a continuous
+coarse dirt bed. Where the accepted survey covers all three new caps, a
+straight stair row is then a construction stage before the first schematic
+block. Three COBBLESTONE now pay for that row in one stage instead of three
+later one-column repairs. Money, premium currency and rewards are unchanged.
+Check the entire row before requesting payment and again after the worker
+arrives. The worker debit and reservation share one durable city save before
+the first native edit. A paid stage may resume over its own complete or partial
+after-image. Complete that stage only after a cold region read confirms the
+three blocks in their one or two chunks. A transient failure retries the same
+paid row after five seconds. On runtimes without that persistence adapter,
+new orders leave stair installation to grouped maintenance. An unmarked older
+order keeps its original batch indices and material bill.
+The hall preserves its authored yard axis inside the plot. A signed avenue
+owns the flight from the high tread onwards, including on a descent. Its
+first two flat rows meet the hall without moving the street when it opens.
+
+After a builder pays for the first part of a restored grade, the existing
+proof orders the rest of that work. Finish the transition stairs across the
+street and the remaining approved surface columns in the original order.
 An inaccessible column can yield its turn, including after a restart. Ordering
 does not reserve a worker or supersede the shared eight-probe budget.
+
+During the first build of a reserved street, a straight eight-step start from
+the hall can add an andesite walk on each side of the three-wide road. This
+follows level sections of the first 32 steps of the axis and its cross street.
+Secondary turns never widen. Beside the common stairs, grade the cheeks with
+grass instead of laying a stone strip. Return to natural soil one step per row.
+The usual cut or fill is at most five blocks. Only the first four rows beside
+the hall allow up to seven. The optional pass captures at most 640
+additional cells, plus bounded neighbour checks. Every changed block uses the
+ordinary construction journal and is rechecked before a write. Retained
+footways come only from the accepted survey and remain protected when a new
+branch crosses them. This adds no periodic road painting or terrain survey.
 
 On a new street the grader may join two sustained levels over a short dry
 gap of up to five rows. It keeps both outer landings and excludes turns,

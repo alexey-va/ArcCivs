@@ -81,7 +81,7 @@ class CivsRoadBendTest : FunSpec({
         val worker = city.workers.single()
         val captured = requireNotNull(native.captureRoadUpkeep(city, worker, target)) { "${target.floor} -> ${target.after}" }
         val job = captured.copy(inputs = CivsRoadMaintenance.inputs(city, captured))
-        if (target.forkPartner != null) {
+        if (target.forkPartner != null && target.stairRow == null) {
             job.changes.single().position shouldBe target.floor
             job.changes.single().after shouldBe target.after
         }
@@ -407,8 +407,17 @@ class CivsRoadBendTest : FunSpec({
             at(straight.floor).type = Material.OAK_PLANKS
             work(straight) shouldBe null
             at(straight.floor).type = Material.COARSE_DIRT
-            for (p in listOf(CivPosition(0, 78, 0), CivPosition(2, 79, 0), CivPosition(3, 79, 0), CivPosition(5, 79, 0)))
-                pay(targets().single { it.floor == p })
+            fun jobs() = CivsRoadMaintenance.prepare(city, plans).jobs
+            for (p in listOf(CivPosition(0, 78, 0), CivPosition(2, 79, 0), CivPosition(3, 79, 0), CivPosition(5, 79, 0))) {
+                val target = jobs().single { it.floor == p }
+                if (p.x == 2) {
+                    // This paid road ends against the hut at z=1. The northern lane is already a stair.
+                    requireNotNull(target.stairRow).lanes(target).map { it.floor }.toSet() shouldBe
+                        setOf(p.copy(z = -1), p)
+                    requireNotNull(work(target)).changes.single().position shouldBe p
+                }
+                pay(target)
+            }
             for (z in -1..0) {
                 val row = (0..5).map { x -> CivPosition(x, if (x < 2) 79 else 80, z) }
                 at(CivPosition(2, 79, z)).blockData.asString shouldBe east
@@ -427,7 +436,14 @@ class CivsRoadBendTest : FunSpec({
             work(first) shouldBe null
             denied = null
             if (withMine) beforeNextPlot(city, plugin, CivsRoadMaintenance.prepare(city, plans), first.floor)
-            for (p in passage) pay(stairs().single { it.floor == p })
+            val rows = jobs().filter { it.forkPartner != null }
+            rows.size shouldBe 2
+            for (target in rows) {
+                val changes = requireNotNull(work(target)).changes
+                changes.map { it.position }.toSet() shouldBe passage.filter { it.x == target.floor.x }.toSet()
+                changes.map { it.after }.distinct().size shouldBe 1
+                pay(target)
+            }
             for (z in -4..-2) {
                 val row = listOf(-3 to 77, -2 to 78, -1 to 79, 0 to 79).map { (x, y) -> CivPosition(x, y, z) }
                 (roadHalfStepWalk(world, row) != null && roadHalfStepWalk(world, row.reversed()) != null) shouldBe true

@@ -18,7 +18,7 @@ class CivsTownSquareTest : FunSpec({
         .copy(phase = BuildingPhase.CONSTRUCTING)
     val surface = settlementPlanSurface(city)
 
-    test("the large board faces the square from the hall side and leaves the door and avenue open in every rotation") {
+    test("on leaving the hall the player sees the front of the board beside a five-wide avenue in every rotation") {
         val local = hall.copy(anchor = CivPosition(0, 0, 0), entrance = CivPosition(0, 1, 0),
             bounds = CivBox(CivPosition(-4, 0, -8), CivPosition(4, 12, -1)))
         for (rotation in listOf(0, 90, 180, 270)) {
@@ -29,9 +29,12 @@ class CivsTownSquareTest : FunSpec({
             val front = CivsAutonomousGeometry.frontage(rotated)
             val depth = site.entrance.x * front.x + site.entrance.z * front.z
             val side = site.entrance.x * front.z - site.entrance.z * front.x
-            (depth in 5..7) shouldBe true
+            (depth in 10..14) shouldBe true
             (abs(side) in 8..11) shouldBe true
-            site.rotation shouldBe rotation
+            site.rotation shouldBe (rotation + 180) % 360
+            val normal = CivsAutonomousGeometry.frontage(site)
+            (normal.x * (rotated.entrance.x - site.entrance.x) +
+                normal.z * (rotated.entrance.z - site.entrance.z) > 0) shouldBe true
             val corridor = (0..13).flatMap { d -> (-2..2).map { x ->
                 CivPosition(d * front.x + x * front.z, 65, d * front.z - x * front.x)
             } }
@@ -43,15 +46,51 @@ class CivsTownSquareTest : FunSpec({
         }
     }
 
+    test("a board keeps a walkable reading distance beyond its short apron in all four orientations") {
+        for (rotation in listOf(0, 90, 180, 270)) {
+            val front = CivsAutonomousGeometry.frontage(board.copy(rotation = rotation))
+            val sites = listOf(-9, 9).map { side ->
+                val anchor = CivPosition(6 * front.x + side * front.z, 64, 6 * front.z - side * front.x)
+                CivsAutonomousCandidate(CivsSettlementPlans.at(board, anchor, rotation))
+            }
+            fun choose(ground: CivTerrainSurface) = CivsAutonomousTerraform.options(city, sites, ground).first().building
+            val first = choose(surface)
+            val other = sites.single { it.building != first }.building
+            fun bank(column: CivTerrainSurfaceColumn): CivTerrainSurface {
+                val ridge = buildMap {
+                    // The last flat step is three cells from the entrance. The next row is
+                    // six blocks from the map, just where the full width fits in view.
+                    for (depth in 4..6) for (side in -2..2) {
+                        val x = first.entrance.x + depth * front.x + side * front.z
+                        val z = first.entrance.z + depth * front.z - side * front.x
+                        put(civsTerrainKey(x, z), column)
+                    }
+                }
+                return surface.copy(columns = surface.columns + ridge)
+            }
+            choose(bank(CivTerrainSurfaceColumn(65, true))) shouldBe first
+            val hill = bank(CivTerrainSurfaceColumn(67, true))
+            choose(hill) shouldBe other
+            choose(bank(CivTerrainSurfaceColumn(61, true))) shouldBe other
+            choose(bank(CivTerrainSurfaceColumn(64, false, waterTopY = 64))) shouldBe other
+            // A plain survey may see water or a protected block without classifying the bottom.
+            choose(bank(CivTerrainSurfaceColumn(64, false))) shouldBe other
+            choose(bank(CivTerrainSurfaceColumn(64, false, dirtPath = true))) shouldBe first
+            choose(bank(CivTerrainSurfaceColumn(64, true, loaded = false))) shouldBe other
+            CivsAutonomousTerraform.options(city, sites, hill, fixed = true).first().building shouldBe first
+            CivsAutonomousTerraform.options(city, listOf(CivsAutonomousCandidate(first)), hill).first().building shouldBe first
+        }
+    }
+
     test("a paid street takes precedence over either side of the court and a blocked court still offers an ordinary site") {
-        val paid = (0..17).map { CivPosition(it, 65, 4) }
+        val paid = (0..17).map { CivPosition(it, 65, 14) }
         val access = CivAutonomousAccess(mapOf(UUID(84, 9) to paid))
         val sites = CivsSettlementLayout.candidates(city, board, board, access)
         val chosen = CivsAutonomousTerraform.options(city, sites, surface).first().building
-        (chosen.entrance.x < 0 && chosen.entrance.z in 5..7) shouldBe true
+        (chosen.entrance.x < 0 && chosen.entrance.z in 10..14) shouldBe true
         val paidStrip = CivsAutonomousTerraform.roadProfile(paid).values
         sites.none { candidate -> paidStrip.any { CivsAutonomousGeometry.horizontalContains(candidate.building.bounds, it) } } shouldBe true
-        val both = (-17..17).map { CivPosition(it, 65, 4) }
+        val both = (-17..17).map { CivPosition(it, 65, 14) }
         val fallback = CivsSettlementLayout.candidates(city, board, board,
             CivAutonomousAccess(mapOf(UUID(84, 9) to both)))
         fallback.isNotEmpty() shouldBe true
@@ -88,10 +127,10 @@ class CivsTownSquareTest : FunSpec({
                 val target = java.nio.file.Files.createDirectories(java.nio.file.Path.of(dir))
                 java.nio.file.Files.writeString(target.resolve("noticeboard-square.json"), com.google.gson.Gson().toJson(plan))
             }
-            (added.entrance.z in 6..9) shouldBe true
-            added.rotation shouldBe if (added.entrance.z < 8) 0 else 180
-            (abs(added.entrance.x) in (if (added.entrance.z == 8) 7 else 8)..11) shouldBe true
-            (-1..1).none { it in added.bounds.min.x..added.bounds.max.x } shouldBe true
+            (added.entrance.z in 10..14) shouldBe true
+            added.rotation shouldBe 180
+            (abs(added.entrance.x) in 8..11) shouldBe true
+            (-2..2).none { it in added.bounds.min.x..added.bounds.max.x } shouldBe true
             CivsAutonomousGeometry.overlaps(added.bounds, garden.envelope, 2) shouldBe false
             for (p in plan.routes.values.flatten()) {
                 CivsAutonomousGeometry.horizontalContains(added.bounds, p) shouldBe false

@@ -62,10 +62,15 @@ internal fun Settlement.materializationDepot(): CivBuilding =
         ?: buildings.first { it.type == BuildingType.TOWN_HALL }
 
 /** Fixed deterministic layer tiles; a completed NPC trip authorizes exactly one tile. */
-data class CivConstructionBatches(val total: Int, val size: Int = 64, val atomicPairs: Boolean? = null)
+data class CivConstructionBatches(val total: Int, val size: Int = 64, val atomicPairs: Boolean? = null,
+    /** V1. Only a new physical street gets paid rows after the earthwork prefix. */
+    val stairStyle: String? = null)
 
 internal data class CivBuildBatch(val minimum: CivPosition, val maximum: CivPosition,
-    val terrainStart: Int? = null, val terrainCount: Int = 0, val workplace: CivPosition? = null)
+    val terrainStart: Int? = null, val terrainCount: Int = 0, val workplace: CivPosition? = null,
+    val stair: CivsStreetStairs.Row? = null) {
+    val preparation get() = terrainStart != null || stair != null
+}
 
 /** Preserve the planner's safe cut/fill order and finish each approach segment before advancing. */
 internal fun civsTerraformBatches(plan: CivPlacementPlan, size: Int = 16): List<CivBuildBatch> {
@@ -91,7 +96,8 @@ internal fun civsTerraformBatches(plan: CivPlacementPlan, size: Int = 16): List<
 }
 
 internal fun civsBatchBlocks(plan: CivPlacementPlan, batch: CivBuildBatch?): List<CivPlanBlock> =
-    if (batch?.terrainStart != null) requireNotNull(plan.terrain).blocks.subList(batch.terrainStart,
+    if (batch?.stair != null) batch.stair.cells
+    else if (batch?.terrainStart != null) requireNotNull(plan.terrain).blocks.subList(batch.terrainStart,
         batch.terrainStart + batch.terrainCount)
     else if (batch == null) plan.blocks else plan.blocks.filter { cell -> cell.position.let {
         it.x in batch.minimum.x..batch.maximum.x && it.y in batch.minimum.y..batch.maximum.y &&
@@ -163,13 +169,16 @@ internal fun civsMaterialBatches(plan: CivPlacementPlan, size: Int = 16, atomicP
     return result.ifEmpty { listOf(CivBuildBatch(plan.blocks.first().position, plan.blocks.first().position)) }
 }
 
-internal fun civsConstructionBatches(plan: CivPlacementPlan, order: CivConstruction): List<CivBuildBatch> =
-    civsTerraformBatches(plan) + (if (order.payment != null || order.batches?.atomicPairs == true)
+internal fun civsConstructionBatches(plan: CivPlacementPlan, order: CivConstruction): List<CivBuildBatch> {
+    val earth = civsTerraformBatches(plan)
+    val street = order.batches?.stairStyle?.let { CivsStreetStairs.batches(plan, it, earth.size) }.orEmpty()
+    return earth + street + (if (order.payment != null || order.batches?.atomicPairs == true)
         civsMaterialBatches(plan, requireNotNull(order.batches).size, order.batches.atomicPairs == true)
     else civsBuildBatches(plan, requireNotNull(order.batches).size)).map { batch ->
         // An authored control can be upstairs until its staircase exists. Keep the proven outside entrance.
         if (plan.terrain == null) batch else batch.copy(workplace = plan.terrain.route.lastOrNull() ?: plan.building.entrance)
     }
+}
 
 /** Only native two-cell blocks; trapdoors and ordinary bisected-looking states remain single blocks. */
 internal fun civsPairedPosition(p: CivPosition, state: String): CivPosition? {

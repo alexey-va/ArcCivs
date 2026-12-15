@@ -4,11 +4,12 @@ import com.google.gson.Gson
 import java.util.UUID
 import kotlin.math.abs
 
-enum class CivPlatformEdgeFace { NORTH, EAST, SOUTH, WEST, APRON }
+enum class CivPlatformEdgeFace { NORTH, EAST, SOUTH, WEST, APRON, HALL_VERGE }
 
 data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, val last: Int, val maxJoinStep: Int = 1,
     val contour: Boolean? = null) {
     internal val apron: Boolean get() = face == CivPlatformEdgeFace.APRON
+    internal val hallVerge: Boolean get() = face == CivPlatformEdgeFace.HALL_VERGE
     internal val curved: Boolean get() = contour == true
     internal fun axis(p: CivPosition) = if (face == CivPlatformEdgeFace.NORTH || face == CivPlatformEdgeFace.SOUTH) p.x else p.z
 
@@ -22,6 +23,12 @@ data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, 
     }
 
     internal fun check(building: CivBuilding) {
+        if (hallVerge) {
+            edgeRequire(building.type == BuildingType.TOWN_HALL && building.entrance.y == building.anchor.y + 1 &&
+                maxJoinStep == 1 && contour == null &&
+                (first == 0 && last in 2..4 || last == 0 && first in -4..-2), "platform-edge-window")
+            return
+        }
         edgeRequire(contour == null || curved && !apron && building.type == BuildingType.TOWN_HALL &&
             maxJoinStep == 1 && axes(building).let { it.last.toLong() - it.first + 1 in 4..24 }, "platform-edge-window")
         if (apron) {
@@ -42,7 +49,7 @@ data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, 
             CivPlatformEdgeFace.EAST -> CivPosition(box.max.x + distance, y, axis)
             CivPlatformEdgeFace.SOUTH -> CivPosition(axis, y, box.max.z + distance)
             CivPlatformEdgeFace.WEST -> CivPosition(box.min.x - distance, y, axis)
-            CivPlatformEdgeFace.APRON -> {
+            CivPlatformEdgeFace.APRON, CivPlatformEdgeFace.HALL_VERGE -> {
                 val front = CivsAutonomousGeometry.frontage(building)
                 CivPosition(building.entrance.x + front.x * (distance + 1) + front.z * axis, y,
                     building.entrance.z + front.z * (distance + 1) - front.x * axis)
@@ -50,11 +57,20 @@ data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, 
         }
     }
 
-    internal val reach: Int get() = if (apron) 3 else if (maxJoinStep == 1) CivsPlatformEdge.REACH else 4
+    internal val reach: Int get() = when {
+        apron -> 3
+        hallVerge -> 5
+        maxJoinStep == 1 -> CivsPlatformEdge.REACH
+        else -> 4
+    }
 
     internal fun samples(building: CivBuilding): List<CivPosition> = buildList {
         val ground = building.anchor.y
-        val heights = if (apron) ground - 2..ground + 3 else ground - CivsPlatformEdge.HEIGHT..ground + CivsPlatformEdge.HEIGHT + 3
+        val heights = when {
+            apron -> ground - 2..ground + 3
+            hallVerge -> ground - CivsPlatformEdge.HEIGHT..ground + 3
+            else -> ground - CivsPlatformEdge.HEIGHT..ground + CivsPlatformEdge.HEIGHT + 3
+        }
         val span = axes(building)
         for (axis in span.first - 1..span.last + 1) for (distance in 0..reach)
             for (y in heights)
@@ -95,6 +111,14 @@ data class CivPlatformEdgeReceipt(
         val observed = witnesses.associateBy { it.position }
         edgeRequire(changes.size == cells.size && observed.size == witnesses.size &&
             changes.keys.none { it in observed }, "platform-edge-proof")
+        if (window.hallVerge) {
+            val rim = profiles.map { it.firstOrNull() ?: throw CivsRejection("platform-edge-proof") }
+            val expected = CivsHallVerge.shape(city, building, window, sourceId, sourceProof, rim) { p ->
+                changes[p]?.before ?: observed[p]?.state ?: throw CivsRejection("platform-edge-proof")
+            }
+            edgeRequire(this == expected, "platform-edge-proof")
+            return
+        }
         if (window.apron) {
             val expected = CivsRetiredApron.shape(city, building, window, sourceId, sourceProof) { p ->
                 observed[p]?.state ?: throw CivsRejection("platform-edge-proof")
@@ -178,6 +202,10 @@ data class CivPlatformEdgeReceipt(
 
     internal fun verifyRims(building: CivBuilding, source: CivPlatformEdgeSource) {
         if (window.apron) return
+        if (window.hallVerge) {
+            edgeRequire(profiles.map { it.first() } == source.verge, "platform-edge-source")
+            return
+        }
         val grade = building.anchor.y
         for (profile in profiles) {
             val axis = window.axis(profile.first())
@@ -197,6 +225,7 @@ internal data class CivPlatformEdgeSource(
     val proof: String,
     val rims: Map<Int, List<CivPlanBlock>>,
     val protected: Set<Long>,
+    val verge: List<CivPosition> = emptyList(),
 )
 
 internal object CivsPlatformEdge {
@@ -246,25 +275,40 @@ internal object CivsPlatformEdge {
             val p = cell.position
             rimColumns[civsTerrainKey(p.x, p.z)]?.let { it to cell }
         }.groupBy({ it.first }, { it.second }).mapValues { (_, entries) -> entries.sortedBy { it.position.y } }
-        val candidates = buildSet {
+        val columns = buildMap {
             for (axis in window.axes(building)) for (distance in 1 until window.reach) {
                 val p = window.point(building, axis, distance)
-                add(civsTerrainKey(p.x, p.z))
+                put(civsTerrainKey(p.x, p.z), p)
             }
         }
+        val candidates = columns.keys
         val access = CivAutonomousAccess.from(city, plans)
+        val street = if (window.hallVerge) CivsHallVerge.street(building, window, access) else null
         val cap = if (window.apron) {
             edgeRequire(access.routes[building.id] == terrain.route, "platform-edge-source")
             CivsRetiredApron.retained(building, terrain, candidates)
         } else emptyList()
         val protected = buildSet {
             addAll(access.roadColumns(city).filter { it in candidates })
-            addAll(access.standing(city, UUID(0, 0)).keys.filter { it in candidates })
+            // Only the Hall's nominal flat reservation may yield to its own signed street.
+            // Built and adopted road footprints, real approaches and all paid earthworks stay reserved.
+            val except = if (window.hallVerge) building.id else UUID(0, 0)
+            addAll(access.standing(city, except).keys.filter { it in candidates })
+            if (window.hallVerge) {
+                addAll(access.hallApproach(city)?.columns.orEmpty().keys.filter { it in candidates })
+                for (port in access.reservedFortificationPorts) for ((key, p) in columns)
+                    if (CivsAutonomousGeometry.horizontalContains(port, p)) add(key)
+            }
             val plannedRoutes = city.autonomy?.plan?.routes.orEmpty().values
             for (route in plannedRoutes) addAll(CivsAutonomousTerraform.roadProfile(route).keys.filter { it in candidates })
-            for (route in access.routes.values + plannedRoutes)
+            // A proposed decorative grass bank has no paid footprint of its own.
+            if (!window.hallVerge) for (route in access.routes.values + plannedRoutes)
                 addAll(CivsRoadTerraces.banks(route).keys.filter { it in candidates })
             for (p in plans) {
+                // A queued site or the old alignment behind a reroute may have no active road.
+                val route = p.terrain?.route.orEmpty()
+                if (window.hallVerge && route.isNotEmpty() && route != access.routes[p.building.id])
+                    addAll(CivsAutonomousTerraform.roadProfile(route).keys.filter { it in candidates })
                 val entries = p.terrain?.blocks.orEmpty()
                 for (cell in entries) {
                     val at = cell.position
@@ -278,7 +322,8 @@ internal object CivsPlatformEdge {
             }
         }
         return CivPlatformEdgeSource(id, digest(listOf(saved.capturedSha256, original.anchor, original.bounds, original.rotation,
-            original.entrance, original.schematicId, terrain.groundY, window, rims.toSortedMap(), protected.sorted(), cap)), rims, protected)
+            original.entrance, original.schematicId, terrain.groundY, window, rims.toSortedMap(), protected.sorted(), street ?: cap)),
+            rims, protected, street?.second.orEmpty())
     }
 
     fun neighbors(p: CivPosition) = listOf(p.copy(x = p.x - 1), p.copy(x = p.x + 1),
@@ -324,6 +369,9 @@ internal object CivsPlatformEdge {
         return type in air || type.endsWith("_leaves") || type in cover
     }
 
+    fun fillable(data: String): Boolean = data in air || data.substringBefore('[') in cover
+    fun stableSoil(data: String): Boolean = data.substringBefore('[').let { it in soils && it !in falling }
+
     fun validChange(cell: CivPlanBlock, floor: CivPosition, cut: Boolean): Boolean {
         val before = cell.before.substringBefore('[')
         val dy = cell.position.y.toLong() - floor.y
@@ -331,7 +379,7 @@ internal object CivsPlatformEdge {
         return dry && if (cut) {
             if (dy == 0L) before in soils && before !in falling && cell.after in topsoil
             else dy in 1L..MAX_CHANGE + 1L && (before in soils || before in cover) && cell.after == AIR
-        } else dy in (-MAX_CHANGE + 1).toLong()..0L && (before in air || before in cover) &&
+        } else dy in (-MAX_CHANGE + 1).toLong()..0L && fillable(cell.before) &&
             (if (dy == 0L) cell.after in topsoil else cell.after == DIRT)
     }
 
@@ -341,6 +389,17 @@ internal object CivsPlatformEdge {
         val changes = linkedMapOf<CivPosition, CivPlanBlock>()
         val witnessed = linkedSetOf<CivPosition>()
         fun at(p: CivPosition) = native[p] ?: throw CivsRejection("platform-edge-survey")
+        if (window.hallVerge) {
+            val shape = CivsHallVerge.shape(city, building, window, source.id, source.proof, source.verge) { at(it).data }
+                ?: return null
+            for (cell in shape.cells) {
+                val p = cell.position
+                edgeRequire(civsTerrainKey(p.x, p.z) !in source.protected, "platform-edge-reserved", p)
+                edgeRequire(at(p).dry && at(p).clear, "platform-edge-clearance", p)
+                for (near in neighbors(p)) edgeRequire(at(near).dry, "platform-edge-liquid", near)
+            }
+            return shape.also { it.validated(city); it.verifyRims(building, source) }
+        }
         if (window.apron) {
             edgeRequire(source.protected.isEmpty(), "platform-edge-reserved")
             val shape = CivsRetiredApron.shape(city, building, window, source.id, source.proof) { at(it).data }

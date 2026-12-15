@@ -8,7 +8,7 @@ data class CivRoadWaitingBatch(val orderId: UUID, val batch: Int) {
         val target = work.upkeep ?: return false
         val amount = work.inputs["COBBLESTONE"] ?: return false
         return crew?.batch == this && target.waitingBatch == this && target.waitingRepair &&
-            (!target.preparedCap || work.changes.any { it.position == target.floor && it.before == "minecraft:coarse_dirt" }) &&
+            (!target.preparedCap || work.changes.any { it.position.y == target.floor.y && it.before == "minecraft:coarse_dirt" }) &&
             worker.id == work.workerId && worker.completedCycles == work.cycle && worker.assignment == work.buildingId &&
             work.inputs.size == 1 && amount in 1L..(crew.carried[worker.id]?.toLong() ?: 0L)
     }

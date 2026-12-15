@@ -257,6 +257,108 @@ class CivsControlRelocationTest : FunSpec({
         }
     }
 
+    test("a busy save between every two slices does not restart a long hall route") {
+        ControlRelocationFixture(BuildingType.TOWN_HALL).use { h ->
+            h.city = CivsRules.validate(h.city.copy(buildings = listOf(h.original)))
+            h.storage.updateCity(h.city)
+            h.durable()
+            val item = ItemStack(Material.DIAMOND, 7)
+            h.oldInventory.setItem(0, item)
+            val hall = h.longHallCandidate()
+            var now = 0L
+            h.relocations(candidates = { CompletableFuture.completedFuture(listOf(hall)) }, clock = { now }).use { owner ->
+                owner.pulse()
+                for (slice in hall.route.indices) {
+                    now += 1_000L
+                    owner.pulse()
+                    if (slice == 0) h.mutations shouldBe 0 // At most eight route points in one pulse.
+                    if (h.stagingBarriers != 0) break
+                    h.available = false
+                    now += 1_000L
+                    owner.pulse()
+                    h.mutations shouldBe 0
+                    h.available = true
+                }
+                h.stagingBarriers shouldBe 1
+                h.building.control shouldBe h.old
+                h.oldInventory.getItem(0) shouldBe item
+                h.stagingFence.complete(Unit); h.ticks()
+                h.fence.complete(Unit); h.ticks(); owner.drained().join()
+                h.building.control shouldBe h.replacement
+                h.replacementInventory.getItem(0) shouldBe item
+                h.transactions shouldBe 1
+            }
+        }
+    }
+
+    for (change in listOf("new schematic", "revoked access")) {
+        test("a paused hall route yields to another city and cannot stage after $change") {
+            ControlRelocationFixture(BuildingType.TOWN_HALL).use { h ->
+                h.city = CivsRules.validate(h.city.copy(buildings = listOf(h.original)))
+                h.storage.updateCity(h.city)
+                val neighbor = h.hall.copy(type = BuildingType.TOWN_HALL)
+                val other = CivsRules.validate(h.city.copy(id = UUID.randomUUID(), buildings = listOf(neighbor)))
+                val inspected = mutableListOf<CivBuilding>()
+                var now = 0L
+                CivsControlRelocations(h.plugin, h.tasks, h.worldAdapter, h.storage, h.installations, { building ->
+                    inspected += building
+                    val point = if (building == h.original) h.longHallCandidate() else h.candidate(building.control!!, true)
+                    CompletableFuture.completedFuture(listOf(point))
+                }, { listOf(h.city, other) }, { it.id == other.id || h.available },
+                    { _, _, _, _ -> error("No transfer expected") }, h::mutate, { now }).use { owner ->
+                    owner.pulse()
+                    now += 1_000L; owner.pulse()
+                    h.available = false
+                    now += 1_000L; owner.pulse()
+                    inspected shouldBe listOf(h.original, neighbor)
+                    if (change == "new schematic") {
+                        h.city = CivsRules.validate(h.city.copy(buildings = listOf(h.original.copy(schematicId = "fixture/changed"))))
+                        h.storage.updateCity(h.city)
+                    } else h.denied = h.replacement
+                    h.available = true
+                    repeat(20) { now += 1_000L; owner.pulse() }
+                    if (change == "new schematic") inspected.last() shouldBe h.building
+                    h.mutations shouldBe 0
+                    h.block(h.replacement).type shouldBe Material.AIR
+                    h.block(h.old).type shouldBe Material.BARREL
+                }
+            }
+        }
+    }
+
+    test("eight clear destinations behind a blocked corridor cannot hide a ninth hall route") {
+        ControlRelocationFixture(BuildingType.TOWN_HALL).use { h ->
+            h.city = CivsRules.validate(h.city.copy(buildings = listOf(h.original)))
+            h.storage.updateCity(h.city)
+            h.durable()
+            val item = ItemStack(Material.EMERALD, 3)
+            h.oldInventory.setItem(0, item)
+            for (y in 64..65) h.block(CivPosition(10, y, 8)).type = Material.STONE
+            val corridor = (11 downTo 3).map { CivPosition(10, 64, it) }
+            val blocked = (2..9).map { x ->
+                h.candidate(CivPosition(x, 64, 2), false).copy(route = corridor + (9 downTo x).map { CivPosition(it, 64, 3) })
+            }
+            val detour = listOf(h.original.entrance) + (10 downTo 4).map { CivPosition(it, 64, 10) } +
+                (9 downTo 5).map { CivPosition(4, 64, it) }
+            val candidates = blocked + h.candidate(h.replacement, false).copy(route = detour)
+            var now = 0L
+            h.relocations(candidates = { CompletableFuture.completedFuture(candidates) }, clock = { now }).use { owner ->
+                repeat(64) {
+                    if (h.stagingBarriers == 0) { owner.pulse(); now += 1_000L }
+                }
+                h.stagingBarriers shouldBe 1
+                h.city.pendingControls!!.single().position shouldBe h.replacement
+                h.oldInventory.getItem(0) shouldBe item
+                blocked.forEach { h.block(it.position).type shouldBe Material.AIR }
+                h.stagingFence.complete(Unit); h.ticks()
+                h.fence.complete(Unit); h.ticks(); owner.drained().join()
+                h.building.control shouldBe h.replacement
+                h.replacementInventory.getItem(0) shouldBe item
+                h.transactions shouldBe 1
+            }
+        }
+    }
+
     test("a pending relocation admits another city's maintenance and hall handoff on the same world") {
         ControlRelocationFixture().use { h ->
             h.acceptIntent(staging = true)
@@ -803,6 +905,7 @@ private class ControlRelocationFixture(type: BuildingType = BuildingType.SMELTER
     var city = CivsRules.validate(Settlement(UUID(0, 4), UUID(0, 5), "Controls", world.uid, CivPosition(10, 64, 10), 96,
         "fixture", Stock(), listOf(hall, original), emptyList(), inventory = CivInventory(CivStorageMode.PHYSICAL), autonomy = CivAutonomy()))
     val building get() = requireNotNull(city.building(original.id))
+    var available = true
     var denied: CivPosition? = null
     var fence = CompletableFuture<Unit>()
     var stagingFence = CompletableFuture<Unit>()
@@ -898,10 +1001,12 @@ private class ControlRelocationFixture(type: BuildingType = BuildingType.SMELTER
         val standing = point.copy(z = point.z + 1)
         return CivControlCandidate(point, standing, existing, route = listOf(standing.copy(z = standing.z + 1), standing))
     }
+    fun longHallCandidate() = candidate(replacement, false).copy(
+        route = (11 downTo 5).map { CivPosition(10, 64, it) } + (9 downTo 4).map { CivPosition(it, 64, 5) })
     fun relocations(candidates: (CivBuilding) -> CompletableFuture<List<CivControlCandidate>> = { CompletableFuture.completedFuture(emptyList()) },
         clock: () -> Long = { 10_000L }): CivsControlRelocations = CivsControlRelocations(plugin, tasks, worldAdapter, storage, installations,
         candidates, { listOf(city) },
-        { it.id !in busy && it.id !in unhealthy && !journal.pending(it.id) }, { saved, current, from, to ->
+        { available && it.id !in busy && it.id !in unhealthy && !journal.pending(it.id) }, { saved, current, from, to ->
             val id = UUID.randomUUID()
             storage.reserve(saved, id)
             val move = try { storage.prepareControlRelocation(saved, current, from, to) }

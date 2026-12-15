@@ -349,15 +349,26 @@ class CivsRoadGroundTest : FunSpec({
                 if (paid.size < sectionSize) requireNotNull(work)
                 if (work == null) continue
                 val target = requireNotNull(work.upkeep)
+                val changedFloors = work.changes.filter { it.after == "minecraft:dirt_path" || "_stairs[" in it.after }
+                    .map { it.position }
+                val paidBefore = paid.size
                 if (paid.size < sectionSize) {
-                    target.floor.x shouldBe listOf(0, -1, 1)[paid.size / laneSize]
-                    if (target.floor.z !in 4..7) {
-                        (target.floor.z == 3 || target.floor.z == 8) shouldBe true
-                        ("_stairs[" in target.after) shouldBe true
+                    if (target.stairRow != null) {
+                        for (row in changedFloors.groupBy { it.z }.values) {
+                            row.map { it.x }.sorted() shouldBe listOf(-1, 0, 1)
+                            row.map { it.y }.distinct().size shouldBe 1
+                        }
+                    } else {
+                        val lane = listOf(0, -1, 1).first { x -> paid.count { it.x == x && it.z in 4..7 } < 4 }
+                        target.floor.x shouldBe lane
+                    }
+                    for (floor in changedFloors) {
+                        (floor.z in 4..7 || height < 0 && floor.z in listOf(3, 8)) shouldBe true
                     }
                 } else target.floor.z shouldBe 11
                 (target.routeOverride != null) shouldBe (paid.size == 0 || paid.size == sectionSize)
-                paid.add(target.floor) shouldBe true
+                changedFloors.forEach { paid.add(it) shouldBe true }
+                work.inputs shouldBe mapOf("COBBLESTONE" to changedFloors.size.toLong())
                 CivsRoadGrounds.current(city, CivAutonomousAccess.from(city, listOf(saved)), target) shouldBe true
                 val at = tick * 3_000L
                 val after = CivsRoadMaintenance.complete(city, work, at)
@@ -366,13 +377,14 @@ class CivsRoadGroundTest : FunSpec({
                     world.getBlockAt(x, y, z).setBlockData(Bukkit.createBlockData(change.after), false)
                     (walkable().size >= 2) shouldBe true
                 }
-                if (paid.size % laneSize == 0) walkable() shouldBe listOf(-1, 0, 1)
+                if (paid.size >= sectionSize || paid.size == laneSize && height > 0) walkable() shouldBe listOf(-1, 0, 1)
                 native.validateRoadUpkeep(city, work)
                 city = after
                 roads.upkeepRetired(city, target)
-                if (paid.size == 1) roads = load()
+                if (paidBefore == 0) roads = load()
             }
-            paid.size shouldBe sectionSize + 1
+            paid.size shouldBe if (height < 0) sectionSize + 1 else sectionSize * 2
+            CivsEquipment.usableCount(city.workers.single(), "COBBLESTONE") shouldBe 64 - paid.size
         }
     }
 

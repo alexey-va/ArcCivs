@@ -147,7 +147,8 @@ class CivsWorld(
 
     internal fun captureTerraform(city: Settlement, draft: CivTerraformDraft, executor: Executor,
         previous: CivBuilding? = null): CompletableFuture<CivTerraformPlan> = admit(
-        (draft.columns.asSequence().filter { it.platformShoulderFrom == null }.map { CivPosition(it.x, it.floorY, it.z) } +
+        (draft.columns.asSequence().filter { it.platformShoulderFrom == null && it.streetEdge == null }
+            .map { CivPosition(it.x, it.floorY, it.z) } +
             draft.route.asSequence()).asIterable()) {
         TerraformCapture(this, city, draft, executor, previous)
     }
@@ -180,6 +181,11 @@ class CivsWorld(
         admit(terrainPoints(terrain) + from, CivsChunkArea.of(city)) {
         AutonomousRoute(this, city, envelope, from, executor, terrain, previous, navigationSettings)
     }
+
+    /** Unpaid check and paid replay use the same three native caps. */
+    internal fun streetStep(plan: CivPlacementPlan, owner: UUID, row: CivsStreetStairs.Row,
+        canAdvance: (() -> Boolean)? = null, onPlaced: (CivPlanBlock) -> Unit = {}): CompletableFuture<Unit> =
+        admit(row.cells.map { it.position }) { StreetStep(plan, owner, row, canAdvance, onPlaced) }
 
     /** The service journals the batch and fences worker arrival before permitting each native write. */
     fun applyTerraform(plan: CivPlacementPlan, owner: UUID, batchBlocks: List<CivPlanBlock>, terrainStart: Int,
@@ -708,6 +714,64 @@ class CivsWorld(
         }
     }
 
+    private inner class StreetStep(private val plan: CivPlacementPlan, owner: UUID,
+        private val row: CivsStreetStairs.Row, private val canAdvance: (() -> Boolean)?,
+        private val onPlaced: (CivPlanBlock) -> Unit) :
+        CivsWorldScan<Unit>(this@CivsWorld, plan.cityId, owner, plan.worldId, plan.building) {
+        private var blockedTick = Long.MIN_VALUE
+
+        override fun validateIdentity(city: Settlement?) {
+            val order = city?.construction ?: throw CivsRejection("stale-construction")
+            val payment = order.payment ?: throw CivsRejection("invalid-construction")
+            requireCivs(city.autonomy != null && city.pendingDeletion == null && order.id == plan.id &&
+                order.plannedBuilding == building && order.workDone == row.batch && order.batches?.stairStyle == city.style &&
+                row.matches(plan, city.style), "stale-construction")
+            if (canAdvance == null) requireCivs(payment.reservedBatch == null && order.phase in
+                setOf(ConstructionPhase.READY_TO_PLACE, ConstructionPhase.WAITING_MATERIALS), "stale-construction")
+            else requireCivs(payment.reservedBatch == order.workDone && order.phase == ConstructionPhase.PLACING,
+                "stale-construction")
+        }
+
+        override fun ready(): Boolean = blockedTick != tickSequence
+
+        override fun step() {
+            if (canAdvance != null && !canAdvance.invoke()) {
+                blockedTick = tickSequence
+                return
+            }
+            validateContext()
+            checkPreservedControl()
+            val after = parse(row.cells[1].after)
+            val beds = row.cells.map { cell ->
+                val p = cell.position
+                checkTerrainOwnership(p)
+                val bed = read(p)
+                val data = bed.blockData.asString
+                if (data != cell.before && !(canAdvance != null && data == cell.after)) rejectAt("world-changed", bed)
+                if (!ownerCanModify(bed, after.material)) rejectAt("lands-denied", bed)
+                if (!fullTerraformSupport(read(p.copy(y = p.y - 1)))) rejectAt("autonomy-foundation", bed)
+                for (dy in 1..2) if (!read(p.copy(y = p.y + dy)).type.isAir) rejectAt("world-changed", bed)
+                for (face in HORIZONTAL_FACES) {
+                    val side = read(p.copy(x = p.x + face.modX, z = p.z + face.modZ))
+                    if (!civsRoadSideSafe(side)) rejectAt("protected-terrain", side)
+                }
+                bed
+            }
+            if (canAdvance != null) {
+                // All three cells must be safe before any change. Never leave a notch for a missing stair.
+                val changed = ArrayList<CivPlanBlock>(3)
+                for ((i, bed) in beds.withIndex()) if (bed.type == Material.COARSE_DIRT) {
+                    writeObservedBlock(bed, after)
+                    changed += row.cells[i]
+                }
+                // A recovered tread is already present. Do not invalidate paths
+                // or play the builder animation again for an unchanged block.
+                changed.forEach(onPlaced)
+            }
+            finish(Unit)
+        }
+    }
+
     private inner class TerraformApply(private val plan: CivPlacementPlan, owner: UUID,
         private val cells: List<CivPlanBlock>, private val terrainStart: Int, private val canAdvance: () -> Boolean,
         private val onPlaced: (CivPlanBlock) -> Unit) : CivsWorldScan<Unit>(this@CivsWorld, plan.cityId, owner, plan.worldId, plan.building) {
@@ -798,6 +862,7 @@ class CivsWorld(
     }
 
     companion object {
+        private val HORIZONTAL_FACES = listOf(BlockFace.NORTH, BlockFace.EAST, BlockFace.SOUTH, BlockFace.WEST)
         /** At most twelve water cells and one bed probe, each consuming the shared native scan budget. */
         internal const val MAXIMUM_SURFACE_WATER_DEPTH = 12
         const val CELLS_PER_TICK = 2048

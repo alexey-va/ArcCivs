@@ -35,6 +35,16 @@ internal class CivsRoadWorld(
             city.building(upkeep.source.id) != upkeep.source) return false
         val cell = work.changes.firstOrNull() ?: return false
         val world = plugin.server.getWorld(city.worldId) ?: return false
+        upkeep.stairRow?.let { row ->
+            return row.lanes(upkeep).all { lane ->
+                val p = lane.floor
+                world.isChunkLoaded(p.x shr 4, p.z shr 4) && p.y in world.minHeight until world.maxHeight &&
+                    (work.changes.any { it.position == p } || world.getBlockAt(p.x, p.y, p.z).blockData.asString == lane.after)
+            } && work.changes.all { (p, before) ->
+                world.isChunkLoaded(p.x shr 4, p.z shr 4) && p.y in world.minHeight until world.maxHeight &&
+                    world.getBlockAt(p.x, p.y, p.z).blockData.asString == before
+            }
+        }
         if (!world.isChunkLoaded(cell.position.x shr 4, cell.position.z shr 4) ||
             cell.position.y !in world.minHeight until world.maxHeight || !bankMeetsHill(world, upkeep)) return false
         if (work.changes.none { it.position == upkeep.floor } &&
@@ -64,6 +74,40 @@ internal class CivsRoadWorld(
             } ?: return null
             return offer(city, world, worker, target, changes, rejectedStandings, waitingSite, false, emptyMap())
         }
+        val row = upkeep.stairRow
+        if (row != null) {
+            upkeep.raisedWalk()?.let { lift ->
+                val complete = lift.raisedChanges(city.style)
+                if (complete.any { (at, before) -> !world.isChunkLoaded(at.x shr 4, at.z shr 4) ||
+                    at.y !in world.minHeight until world.maxHeight || world.getBlockAt(at.x, at.y, at.z).blockData.asString != before })
+                    return null
+                return offer(city, world, worker, upkeep, complete, rejectedStandings, waitingSite, false, emptyMap())
+            }
+            val changes = arrayListOf<CivPlanBlock>()
+            for (lane in row.lanes(upkeep)) {
+                if (waitingSite?.outside(lane.floor) == false) return null
+                changes += captureColumn(city, world, lane, registerSurface, straight = true) ?: return null
+            }
+            if (changes.isEmpty()) { observedHealthy?.invoke(); return null }
+            return offer(city, world, worker, upkeep, changes, rejectedStandings, waitingSite,
+                changes.any { it.position.y < p.y }, emptyMap())
+        }
+        val changes = captureColumn(city, world, upkeep, registerSurface, straight = false) ?: return null
+        if (changes.isEmpty()) { observedHealthy?.invoke(); return null }
+        val hall = upkeep.hall?.let { CivsTownHallApproach.from(city, upkeep.source, it) }
+        val yard = if (hall != null) hall.surfaces.filterKeys(hall::yard)
+            else if (upkeep.source.bounds.contains(p.x, p.y, p.z)) CivsWorksiteLayouts.forecourt(upkeep.source)
+            else emptyMap()
+        return offer(city, world, worker, upkeep, changes, rejectedStandings, waitingSite,
+            changes.any { it.position.y < p.y }, if (yard[p] == upkeep.after) yard else emptyMap())
+    }
+
+    /** Null vetoes the entire job. An empty list is a healthy lane, checked again before payment. */
+    private fun captureColumn(city: Settlement, world: World, upkeep: CivRoadUpkeep,
+        registerSurface: ((UUID, CivPosition) -> Unit)?, straight: Boolean): List<CivPlanBlock>? {
+        val p = upkeep.floor
+        if (straight && (!world.isChunkLoaded(p.x shr 4, p.z shr 4) ||
+            p.y !in world.minHeight + 1 until world.maxHeight - CivsRoadMaintenance.MAX_CLEARANCE)) return null
         val block = world.getBlockAt(p.x, p.y, p.z)
         val after = Bukkit.createBlockData(upkeep.after)
         val shared = CivsGateSharedApproaches.repair(city, upkeep)
@@ -72,11 +116,13 @@ internal class CivsRoadWorld(
         val hall = upkeep.hall?.let { CivsTownHallApproach.from(city, upkeep.source, it) }
         if (upkeep.hall != null && hall?.surfaces?.get(p) != upkeep.after) return null
         val bank = path?.bank(p) == true || hall?.bank(p) == true || upkeep.terraceBank() || upkeep.wallCleanup != null
-        val yard = if (hall != null) hall.surfaces.filterKeys(hall::yard) else if (upkeep.source.bounds.contains(p.x, p.y, p.z)) CivsWorksiteLayouts.forecourt(upkeep.source) else emptyMap()
-        val forecourt = yard[p] == upkeep.after
+        val forecourt = hall?.yard(p) ?: (upkeep.source.bounds.contains(p.x, p.y, p.z) &&
+            CivsWorksiteLayouts.forecourt(upkeep.source)[p] == upkeep.after)
         val lowered = hall?.loweredFrom(p)
         val pavement by lazy(LazyThreadSafetyMode.NONE) { CivsRoadMaintenance.ownedPavement(city, upkeep) }
-        val change = if (CivsRoadMaintenance.sameSurface(upkeep, block.blockData, after)) null else {
+        val matches = if (straight) block.blockData.asString == after.asString
+            else CivsRoadMaintenance.sameSurface(upkeep, block.blockData, after)
+        val change = if (matches) null else {
             val before = block.blockData.asString
             if (upkeep.requirePreparedCap && before != "minecraft:coarse_dirt") return null
             if (upkeep.wallCleanup?.let { before != it.authored.after } == true) return null
@@ -166,7 +212,6 @@ internal class CivsRoadWorld(
         } else CivsRoadMaintenance.covers(p, clearance) ?: CivsRoadMaintenance.covers(p, clearance, pavement) ?: return null
         val changes = foundation + listOfNotNull(change) + cover
         if (changes.isEmpty()) {
-            observedHealthy?.invoke()
             val stairs = block.blockData as? Stairs
             if (registerSurface != null && stairs != null && stairs.material != Material.COBBLESTONE_STAIRS &&
                 stairs.half == Bisected.Half.BOTTOM && !stairs.isWaterlogged && !isClosed() && city.autonomy != null &&
@@ -174,11 +219,10 @@ internal class CivsRoadWorld(
                 try { upkeep.validated(city) } catch (_: IllegalArgumentException) { return null }
                 if (canModify(city.owner, block, after.material)) registerSurface(city.id, p)
             }
-            return null
+            return emptyList()
         }
         if (!bankMeetsHill(world, upkeep)) return null
-        return offer(city, world, worker, upkeep, changes, rejectedStandings, waitingSite, foundation.isNotEmpty(),
-            if (forecourt) yard else emptyMap())
+        return changes
     }
 
     private fun offer(city: Settlement, world: World, worker: CivWorker, upkeep: CivRoadUpkeep,
@@ -189,15 +233,18 @@ internal class CivsRoadWorld(
         // An active building and its planned upgrade can share an ID but have different bounds.
         val protectedBounds by lazy(LazyThreadSafetyMode.NONE) { IdentityHashMap<CivBuilding, CivBox>() }
         val standingHeights = listOf(1, 0, 2, 3) + if (foundation) listOf(-1, -2, -3) else emptyList()
-        for (dy in standingHeights) for ((dx, dz) in listOf(1 to 0, 0 to 1, -1 to 0, 0 to -1)) {
+        val offsets = if (upkeep.stairRow == null) SIDES else ROW_STANDS
+        for (dy in standingHeights) for ((dx, dz) in offsets) {
             val standing = CivPosition(p.x + dx, p.y + dy, p.z + dz)
+            if (upkeep.stairRow != null && changes.any { it.position.x == standing.x && it.position.z == standing.z }) continue
+            if (upkeep.stairRow?.wings?.any { it.floor.x == standing.x && it.floor.z == standing.z } == true) continue
             if (standing in rejectedStandings || waitingSite?.outside(standing) == false) continue
             if (!city.contains(standing.x, standing.z) || !citizenControlClear(city, standing) ||
                 !citizenStandable(world, standing) || !citizenPacketBodyClear(world,
                     CitizenPoint(standing.x + .5, standing.y.toDouble(), standing.z + .5), false)) continue
             if (civsProtectedBuildings(city).any { building ->
                     if (building.type == BuildingType.ROAD) return@any false
-                if (building == upkeep.source && standing.copy(y = standing.y - 1) in yard) return@any false
+                    if (building == upkeep.source && standing.copy(y = standing.y - 1) in yard) return@any false
                     val bounds = protectedBounds.getOrPut(building) { CivsAutonomousGeometry.futureBounds(city, building) }
                     CivsAutonomousGeometry.horizontalContains(bounds, standing) ||
                         CivsWorksiteLayouts.isField(building, standing.x, standing.z)
@@ -212,6 +259,11 @@ internal class CivsRoadWorld(
         return null
     }
 
+    private companion object {
+        val SIDES = listOf(1 to 0, 0 to 1, -1 to 0, 0 to -1)
+        val ROW_STANDS = SIDES + listOf(-1 to 1, 1 to 1, -1 to -1, 1 to -1)
+    }
+
     /** Sealed receipts recheck native authority on both first application and recovery. No arrival fiction. */
     internal fun validateRoadUpkeep(city: Settlement, work: CivWorldWork) {
         check(Bukkit.isPrimaryThread())
@@ -221,6 +273,29 @@ internal class CivsRoadWorld(
         requireCivs(city.autonomy != null && city.pendingDeletion == null, "not-authorized")
         try { CivsRoadMaintenance.validateChanges(city, upkeep, work.changes) }
         catch (_: IllegalArgumentException) { throw CivsRejection("stale-worksite") }
+        val row = upkeep.stairRow
+        if (row == null) return validateColumn(city, upkeep, work, null)
+        val projected = work.changes.associateBy { it.position }
+        if (upkeep.raisedWalk() != null) {
+            // The full cut already checks every original cap, clearance, claim and
+            // both walking directions. Fresh work must also prove the exact images.
+            val world = plugin.server.getWorld(city.worldId) ?: throw CivsRejection("world-unloaded")
+            for ((p, before, after) in work.changes) {
+                requireCivs(p.y in world.minHeight until world.maxHeight, "outside-world")
+                requireCivs(world.isChunkLoaded(p.x shr 4, p.z shr 4), "chunks-unloaded")
+                val cell = world.getBlockAt(p.x, p.y, p.z)
+                val now = cell.blockData.asString
+                requireCivs(now == before || now == after, "world-changed")
+                requireCivs(canModify(city.owner, cell, Bukkit.createBlockData(after).material), "lands-denied")
+            }
+        }
+        for (lane in row.lanes(upkeep))
+            validateColumn(city, lane, work.copy(upkeep = lane, changes = lane.columnChanges(work.changes)), projected,
+                checkCut = lane.floor == upkeep.floor || lane.source.id != upkeep.source.id)
+    }
+
+    private fun validateColumn(city: Settlement, upkeep: CivRoadUpkeep, work: CivWorldWork,
+        projectedRow: Map<CivPosition, CivPlanBlock>?, checkCut: Boolean = true) {
         val cell = work.changes.firstOrNull { it.position == upkeep.floor }
         val foundation = work.changes.filter { it.position.y < upkeep.floor.y }.associateBy { it.position }
         val world = plugin.server.getWorld(city.worldId) ?: throw CivsRejection("world-unloaded")
@@ -258,7 +333,8 @@ internal class CivsRoadWorld(
         }
         val block = read(p)
         val after = Bukkit.createBlockData(upkeep.after)
-        val already = CivsRoadMaintenance.sameSurface(upkeep, block.blockData, after)
+        val already = if (projectedRow != null) block.blockData.asString == after.asString
+            else CivsRoadMaintenance.sameSurface(upkeep, block.blockData, after)
         requireCivs(cell?.let { block.blockData.asString == it.before } == true || already, "world-changed")
         requireCivs(block.state !is TileState && !block.isLiquid &&
             (block.blockData as? Waterlogged)?.isWaterlogged != true, "protected-terrain")
@@ -273,7 +349,7 @@ internal class CivsRoadWorld(
         // A new half step removes side support. Do not make adjacent torches, ladders or decor pop as loot.
         if (!already && (after is Stairs || after.material == Material.DIRT_PATH)) for ((dx, dz) in listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)) {
             val beside = read(p.copy(x = p.x + dx, z = p.z + dz))
-            requireCivs(roadUpkeepSideSafe(beside) || hall != null && CivsTownHallApproach.cover(beside.blockData.asString), "protected-terrain")
+            requireCivs(civsRoadSideSafe(beside) || hall != null && CivsTownHallApproach.cover(beside.blockData.asString), "protected-terrain")
         }
         val support = read(supportPosition)
         upkeep.verge?.let { seed ->
@@ -295,8 +371,10 @@ internal class CivsRoadWorld(
                 (CivsRoadVerge.nominal(upkeep).floor == p || support.type == Material.STONE), "protected-terrain")
         }
         val supported = if (foundation.isNotEmpty()) roadUpkeepGround(support) else roadUpkeepSupport(support) ||
-            support.type.isAir && work.changes.singleOrNull()?.before == "minecraft:coarse_dirt" &&
-            upkeep.preparedCentre && flankedPreparedCentre(world, upkeep, after)
+            support.type.isAir && upkeep.preparedCentre &&
+            (work.changes.singleOrNull()?.before == "minecraft:coarse_dirt" ||
+                projectedRow != null && already && work.changes.isEmpty()) &&
+            flankedPreparedCentre(world, upkeep, after, projectedRow)
         requireCivs(supported, "autonomy-no-path")
         if (foundation.isNotEmpty()) {
             requireCivs(canModify(city.owner, support, null), "lands-denied")
@@ -329,7 +407,7 @@ internal class CivsRoadWorld(
                     }
                     for ((dx, dz) in listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)) {
                         val beside = read(p.copy(x = p.x + dx, y = head.y, z = p.z + dz))
-                        requireCivs(roadUpkeepSideSafe(beside) || hall != null && CivsTownHallApproach.cover(beside.blockData.asString), "protected-terrain")
+                        requireCivs(civsRoadSideSafe(beside) || hall != null && CivsTownHallApproach.cover(beside.blockData.asString), "protected-terrain")
                     }
                 }
             }
@@ -343,10 +421,18 @@ internal class CivsRoadWorld(
         fun collision(x: Int, y: Int, z: Int): CitizenCollisionSnapshot = collisions.getOrPut(CivPosition(x, y, z)) {
             val at = CivPosition(x, y, z)
             val native = read(at)
-            val local = if (at == p) localAfter else if (at in foundation) supportAfter else if (at in cover) emptyList()
-                else native.collisionShape.boundingBoxes.map { it.clone() }
-            CitizenCollisionSnapshot(if (at == p || at in cover || at in foundation) false else native.isLiquid,
-                at != p && citizenRouteOpenable(native.blockData) != null, local,
+            val projected = projectedRow?.get(at)
+            val local = when {
+                at == p || projected?.after == upkeep.after -> localAfter
+                at in foundation -> supportAfter
+                at in cover || projected?.after == "minecraft:air" -> emptyList()
+                projected?.after == "minecraft:dirt" || projected?.after == "minecraft:cobblestone" ->
+                    listOf(org.bukkit.util.BoundingBox(0.0, 0.0, 0.0, 1.0, 1.0, 1.0))
+                projected != null -> roadUpkeepBoxes(Bukkit.createBlockData(projected.after)).map { it.at(CivPosition(0, 0, 0)) }
+                else -> native.collisionShape.boundingBoxes.map { it.clone() }
+            }
+            CitizenCollisionSnapshot(if (at == p || at in cover || at in foundation || projected != null) false else native.isLiquid,
+                at != p && projected == null && citizenRouteOpenable(native.blockData) != null, local,
                 local.map { it.clone().shift(x.toDouble(), y.toDouble(), z.toDouble()) })
         }
         val top = localAfter.filter { .5 in it.minX..it.maxX && .5 in it.minZ..it.maxZ }.maxOf { it.maxY }
@@ -367,7 +453,8 @@ internal class CivsRoadWorld(
         }
         if (upkeep.forkPartner != null) {
             val landing = CivsRoadFork.landing(upkeep)
-            if (landing.singleRise && p != landing.floors.first())
+            if (landing.singleRise && p != landing.floors.first() &&
+                projectedRow?.get(landing.floors.first())?.after != upkeep.after)
                 requireCivs(read(landing.floors.first()).blockData.asString == upkeep.after, "world-changed")
             val neighbours = if (landing.crossings.isEmpty()) emptyList() else all.filter { it.worldId == city.worldId }
             requireCivs(landing.floors.all { at ->
@@ -376,7 +463,7 @@ internal class CivsRoadWorld(
                     requireRoadColumn(city, at, world, neighbours)
                     requireCivs(canModify(city.owner, tread, after.material), "lands-denied")
                     for ((dx, dz) in listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1))
-                        requireCivs(roadUpkeepSideSafe(read(at.copy(x = at.x + dx, z = at.z + dz))), "protected-terrain")
+                        requireCivs(civsRoadSideSafe(read(at.copy(x = at.x + dx, z = at.z + dz))), "protected-terrain")
                 }
                 val backing = read(at.copy(y = at.y - 1))
                 val data = tread.blockData.asString
@@ -438,13 +525,13 @@ internal class CivsRoadWorld(
         }
         upkeep.junction?.let { validateRoadJunction(city, upkeep, it, world, all) }
         val repair = upkeep.routeOverride ?: city.roadRouteOverrides?.get(upkeep.source.id.toString())
-        repair?.runs()?.forEach { run ->
+        if (checkCut) repair?.runs()?.forEach { run ->
             val section = repair.route.subList(run.first - 1, minOf(repair.route.size, run.last + 2))
             if (section.none { abs(it.x.toLong() - p.x) <= 1L && abs(it.z.toLong() - p.z) <= 1L }) return@forEach
             if (repair.bendStep(run) && upkeep.junction?.let { it.repair == repair && it.run == run.first } == true) {
                 // Its complete shared profile was checked above; the old paid stair is journalled cover.
             } else if (repair.hump(run) || repair.terrace(run)) {
-                validateRoadCut(city, upkeep, repair, run, world, all, work.changes)
+                validateRoadCut(city, upkeep, repair, run, world, all, projectedRow?.values ?: work.changes)
             } else {
                 if (upkeep.routeOverride != null) {
                     for (index in run) requireCivs(read(repair.originalRoute[index].let { it.copy(y = it.y - 1) }).type.isAir, "world-changed")
@@ -466,7 +553,11 @@ internal class CivsRoadWorld(
             val floor = read(neighbour)
             if (!roadUpkeepGround(floor) && !civsRetainedRouteStep(floor.blockData) &&
                 !CivsRoadMaintenance.landing(floor.blockData.asString)) continue
-            val top = floor.collisionShape.boundingBoxes.filter { .5 in it.minX..it.maxX && .5 in it.minZ..it.maxZ }
+            // A neighbouring tread in this payment will no longer be a 15/16 path.
+            // Project its top before checking its body against the completed row.
+            val boxes = if (projectedRow?.containsKey(neighbour) == true)
+                collision(neighbour.x, neighbour.y, neighbour.z).localBoxes else floor.collisionShape.boundingBoxes
+            val top = boxes.filter { .5 in it.minX..it.maxX && .5 in it.minZ..it.maxZ }
                 .maxOfOrNull { it.maxY } ?: continue
             val beside = CitizenPoint(neighbour.x + .5, neighbour.y + top, neighbour.z + .5)
             // Adjacent unfinished banks are future jobs, not mandatory traversal edges of this job.
@@ -526,7 +617,7 @@ internal class CivsRoadWorld(
                 ?: CivsRoadMaintenance.covers(floor, clearance, pavement) ?: throw CivsRejection("protected-terrain")
             requireCivs(canModify(city.owner, block, finish.material), "lands-denied")
             if (finish is Stairs || finish.material == Material.DIRT_PATH) for ((dx, dz) in listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1))
-                requireCivs(roadUpkeepSideSafe(read(floor.copy(x = floor.x + dx, z = floor.z + dz))), "protected-terrain")
+                requireCivs(civsRoadSideSafe(read(floor.copy(x = floor.x + dx, z = floor.z + dz))), "protected-terrain")
             for (change in cover) {
                 val head = read(change.position)
                 requireCivs(head.state !is TileState && !head.isLiquid && (head.blockData as? Waterlogged)?.isWaterlogged != true,
@@ -535,7 +626,7 @@ internal class CivsRoadWorld(
                 val above = change.position.copy(y = change.position.y + 1)
                 requireCivs(cover.any { it.position == above } || read(above).type.isAir, "protected-terrain")
                 for ((dx, dz) in listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1))
-                    requireCivs(roadUpkeepSideSafe(read(change.position.copy(x = floor.x + dx, z = floor.z + dz))), "protected-terrain")
+                    requireCivs(civsRoadSideSafe(read(change.position.copy(x = floor.x + dx, z = floor.z + dz))), "protected-terrain")
                 projected[change.position] = Bukkit.createBlockData(Material.AIR)
             }
             projected[floor] = finish
@@ -563,7 +654,7 @@ internal class CivsRoadWorld(
 
     /** Preflight only: bounded final cut geometry never supplies navigation arrival or work credit. */
     private fun validateRoadCut(city: Settlement, upkeep: CivRoadUpkeep, repair: CivRoadRouteOverride,
-        run: IntRange, world: World, settlements: List<Settlement>, receipt: List<CivPlanBlock>) {
+        run: IntRange, world: World, settlements: List<Settlement>, receipt: Collection<CivPlanBlock>) {
         val section = repair.route.subList(run.first - 1, run.last + 2)
         val restored = repair.restored?.single { it.matches(repair.originalRoute, repair.route, run) }
         val columns = CivsAutonomousTerraform.roadProfile(section).keys
@@ -667,7 +758,7 @@ internal class CivsRoadWorld(
                 val above = change.position.copy(y = change.position.y + 1)
                 requireCivs(cover.any { it.position == above } || read(above).type.isAir, "protected-terrain")
                 for ((dx, dz) in listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1))
-                    requireCivs(roadUpkeepSideSafe(read(change.position.copy(x = floor.x + dx, z = floor.z + dz))), "protected-terrain")
+                    requireCivs(civsRoadSideSafe(read(change.position.copy(x = floor.x + dx, z = floor.z + dz))), "protected-terrain")
                 projected[change.position] = Bukkit.createBlockData(Material.AIR)
             }
             projected[floor] = finish
@@ -704,9 +795,10 @@ internal class CivsRoadWorld(
         }
     }
 
-    /** A captured unfinished centre may span one column beside its finished, grounded lane.
-     * Only its top changes; the space and any structure underneath remain intact. */
-    private fun flankedPreparedCentre(world: World, upkeep: CivRoadUpkeep, after: BlockData): Boolean {
+    /** A captured centre may span one column beside a grounded tread in the same receipt.
+     * The bearing must already exist. Never infer support from a proposed foundation. */
+    private fun flankedPreparedCentre(world: World, upkeep: CivRoadUpkeep, after: BlockData,
+        projectedRow: Map<CivPosition, CivPlanBlock>?): Boolean {
         val p = upkeep.floor
         val route = upkeep.route ?: return false
         val i = route.indexOf(p.copy(y = p.y + 1))
@@ -719,7 +811,8 @@ internal class CivsRoadWorld(
                 !world.isChunkLoaded(side.x shr 4, side.z shr 4)) return@any false
             val lane = world.getBlockAt(side.x, side.y, side.z)
             val bearing = world.getBlockAt(side.x, side.y - 1, side.z)
-            lane.blockData.asString == after.asString && CivsRoadMaintenance.clearanceGround(bearing.blockData.asString) &&
+            (lane.blockData.asString == after.asString || projectedRow?.get(side)?.after == after.asString) &&
+                CivsRoadMaintenance.clearanceGround(bearing.blockData.asString) &&
                 fullTerraformSupport(bearing)
         }
     }
@@ -731,15 +824,15 @@ internal class CivsRoadWorld(
         CivsRoadMaintenance.surface(block.blockData.asString) && civsRetainedRouteStep(block.blockData) &&
         block.collisionShape.boundingBoxes.any { it.maxY == 1.0 && it.maxX > it.minX && it.maxZ > it.minZ }
 
-    /** These ordinary plants attach below, never to the side of the changed column. */
-    private fun roadUpkeepSideSafe(block: Block): Boolean = block.type.isAir || roadUpkeepGround(block) ||
-        civsRetainedRouteStep(block.blockData) || CivsRoadMaintenance.landing(block.blockData.asString) ||
-        block.type == Material.SHORT_GRASS || block.type == Material.FERN || block.type == Material.WILDFLOWERS ||
-        block.type == Material.LEAF_LITTER || block.type == Material.BUSH
-
     private fun roadUpkeepReplaceable(block: Block): Boolean = block.type.isAir || roadUpkeepGround(block) ||
         CivsRoadMaintenance.surface(block.blockData.asString) && civsRetainedRouteStep(block.blockData)
 
 }
+
+/** These ordinary plants attach below, never to the side of the changed column. */
+internal fun civsRoadSideSafe(block: Block): Boolean = block.type.isAir || naturalTerraform(block) && fullTerraformSupport(block) ||
+    civsRetainedRouteStep(block.blockData) || CivsRoadMaintenance.landing(block.blockData.asString) ||
+    block.type == Material.SHORT_GRASS || block.type == Material.FERN || block.type == Material.WILDFLOWERS ||
+    block.type == Material.LEAF_LITTER || block.type == Material.BUSH
 
 private fun requireCivs(condition: Boolean, reason: String) { if (!condition) throw CivsRejection(reason) }

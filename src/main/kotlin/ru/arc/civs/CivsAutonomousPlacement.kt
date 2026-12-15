@@ -512,7 +512,11 @@ internal class CivsAutonomousPlacement(
             if (recoveringExterior || infrastructure && adopted?.perimeterEntrances != null ||
                 deferred?.plotId == buildingId && (CivsSettlementPlans.protectsPaidApproach(deferred.stage) ||
                     deferredExteriorParcel(type, deferred)))
-                access.roadColumns(nativeCity) else emptySet()
+                access.roadColumns(nativeCity)
+            else if (!infrastructure && nativeCity.inventory?.mode == CivStorageMode.PHYSICAL &&
+                nativeCity.building(buildingId)?.phase != BuildingPhase.ACTIVE && (adopted != null || initialPlan != null))
+                access.builtRoadColumns(nativeCity)
+            else emptySet()
         }
         private var pieces = emptyMap<UUID, CivSettlementPiece>()
         private val roadApproaches = mutableMapOf<UUID, Iterator<CivPosition>>()

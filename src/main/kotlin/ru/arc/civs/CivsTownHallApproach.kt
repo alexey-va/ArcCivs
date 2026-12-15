@@ -8,17 +8,19 @@ import kotlin.math.sign
 /** A founding capture and local fragments of real outbound routes. Complete routes remain in their original journals. */
 data class CivHallBranch(val owner: UUID, val plan: UUID, val routeSha256: String, val prefix: List<CivPosition>)
 data class CivHallApproach(val founding: CivPerimeterCapture, val branches: List<CivHallBranch>,
-    val crossings: List<CivHallBranch>? = null, val sharedLanding: Boolean = false) {
+    val crossings: List<CivHallBranch>? = null, val sharedLanding: Boolean = false,
+    val streetLanding: Boolean? = null) {
     internal fun detached() = copy(branches = branches.map { it.copy(prefix = it.prefix.toList()) },
         crossings = crossings?.map { it.copy(prefix = it.prefix.toList()) })
 }
 
 /** The same source-derived columns are used to quote, validate, navigate and recover a paid Hall repair. */
 internal class CivsTownHallApproach private constructor(
-    val hall: CivBuilding, val witness: CivHallApproach, private val axis: Int, private val rows: List<String>,
+    val hall: CivBuilding, val witness: CivHallApproach, private val yardAxis: Int, private val rows: List<String>,
     private val feet: List<Int>, private val style: String
 ) {
     private val front = CivsAutonomousGeometry.frontage(hall)
+    private val axis = if (witness.streetLanding == true) 0 else yardAxis
     private fun lane(p: CivPosition) = (p.x - hall.entrance.x) * front.z - (p.z - hall.entrance.z) * front.x
     private fun depth(p: CivPosition) = (p.x - hall.entrance.x) * front.x + (p.z - hall.entrance.z) * front.z
     private fun point(s: Int, y: Int, d: Int) = CivPosition(hall.entrance.x + s * front.z + d * front.x,
@@ -72,7 +74,7 @@ internal class CivsTownHallApproach private constructor(
         for (d in -rows.size..feet.lastIndex) for (s in axis - 1..axis + 1) {
             val junction=terminalStreet[s]?.takeIf { d==feet.lastIndex }
             if (junction!=null) continue // The side street already owns its terminal tread and signed height.
-            val p = point(s, rowY(d), d)
+            val p = point(if (d < 0) s - axis + yardAxis else s, rowY(d), d)
             if (p in retainedTerminalFloors) continue
             if (d < 0 && hall.control?.let { it.x == p.x && it.z == p.z } == true) continue
             put(p, when {
@@ -110,7 +112,7 @@ internal class CivsTownHallApproach private constructor(
     }
     private val sideLandings = witness.branches.mapNotNull { branch -> sideLanding(branch)?.let { branch.owner to it } }.toMap()
     private val oldLayout by lazy(LazyThreadSafetyMode.NONE) {
-        CivsTownHallApproach(hall, witness.copy(sharedLanding = false), axis, rows, feet, style)
+        CivsTownHallApproach(hall, witness.copy(sharedLanding = false), yardAxis, rows, feet, style)
     }
     private fun MutableMap<CivPosition,String>.finishAt(s: Int, d: Int, y: Int, highSide: Int? = null, highDepth: Int = d) {
         val p = point(s,y,d)
@@ -595,7 +597,21 @@ internal class CivsTownHallApproach private constructor(
             if (branches.isEmpty()) return null
             // A spatially independent wall path may cross the foot of the Hall. Preserve its existing
             // flat centreline and signed height. Its own structure, gate ports and ROAD transit stay excluded.
-            val ordinary = CivHallApproach(CivPerimeterCapture(founding.id, sha), branches, sharedLanding = true)
+            // Only a captured avenue may shorten the forecourt. Old signed approaches
+            // keep their exact rows, including the offset of an authored doorway.
+            val avenue = branches.any { branch ->
+                val source = plans.getValue(branch.owner)
+                if (!CivsTownStreets.matchesLead(branch.prefix, front.x, front.z)) return@any false
+                // Sidewalks are optional. The paid three-wide bed at the edge
+                // of the landing is sufficient even with both verges blocked.
+                val edge = branch.prefix[3]
+                source.pavedWalks.isNotEmpty() || (-1..1).all { side ->
+                    val floor = CivPosition(edge.x + side * front.z, edge.y - 1, edge.z - side * front.x)
+                    source.pavement.any { it.position == floor && it.after == CivsStreetStairs.BED }
+                }
+            }
+            val ordinary = CivHallApproach(CivPerimeterCapture(founding.id, sha), branches, sharedLanding = true,
+                streetLanding = true.takeIf { avenue })
             val grade by lazy(LazyThreadSafetyMode.NONE) { from(city,hall,ordinary) }
             val crossings = routes.mapNotNull { (id, route) ->
                 val source = city.building(id) ?: return@mapNotNull null
@@ -610,7 +626,7 @@ internal class CivsTownHallApproach private constructor(
                 }
                 if (hit.size < 3 || hit.last() - hit.first() + 1 != hit.size) return@mapNotNull null
                 val segment=route.subList(hit.first(),hit.last()+1)
-                val axis=CivsWorksiteLayouts.hallRows(hall)?.first ?: return@mapNotNull null
+                val axis = if (avenue) 0 else CivsWorksiteLayouts.hallRows(hall)?.first ?: return@mapNotNull null
                 val flatCross = segment.groupBy { (it.x-hall.entrance.x)*front.x+(it.z-hall.entrance.z)*front.z }.values.any { row ->
                     (axis-1..axis+1).all { lane -> row.any { (it.x-hall.entrance.x)*front.z-(it.z-hall.entrance.z)*front.x==lane } } &&
                         row.map { it.y }.distinct().size==1
@@ -629,8 +645,11 @@ internal class CivsTownHallApproach private constructor(
             if (hall.type != BuildingType.TOWN_HALL || hall.phase != BuildingPhase.ACTIVE ||
                 witness.founding.id != hall.id || !witness.founding.valid() ||
                 witness.branches.size !in 1..CivsRules.MAX_SITES || witness.branches.distinctBy { it.owner }.size != witness.branches.size) return null
-            val (axis, rows) = CivsWorksiteLayouts.hallRows(hall) ?: return null
+            val (yardAxis, rows) = CivsWorksiteLayouts.hallRows(hall) ?: return null
             val front = CivsAutonomousGeometry.frontage(hall)
+            val avenue = witness.streetLanding == true
+            if (avenue && witness.branches.none { CivsTownStreets.matchesLead(it.prefix, front.x, front.z) }) return null
+            val axis = if (avenue) 0 else yardAxis
             val byDepth = (0..DEPTH).map { mutableListOf<Pair<Int, Int>>() }
             for (branch in witness.branches) {
                 val source = city.building(branch.owner) ?: return null
@@ -651,7 +670,9 @@ internal class CivsTownHallApproach private constructor(
             }
             val grades = mutableListOf(hall.entrance.y)
             var sign = 0
-            for (d in 1..DEPTH) {
+            // The paid street owns its high tread (depth 3 on a descent) and the
+            // entire flight beyond it. The hall only joins the two level rows.
+            for (d in 1..if (avenue) 2 else DEPTH) {
                 val points = byDepth[d]
                 val nearest = points.minOfOrNull { it.first } ?: break
                 val height = points.asSequence().filter { it.first == nearest }.map { it.second }.distinct().toList().singleOrNull() ?: break
@@ -691,7 +712,7 @@ internal class CivsTownHallApproach private constructor(
                     }
                 }
             }
-            return CivsTownHallApproach(hall, witness, axis, rows, grades.take(end + 1), city.style)
+            return CivsTownHallApproach(hall, witness, yardAxis, rows, grades.take(end + 1), city.style)
                 .takeUnless { layout -> layout.outerStreets.values.any { it.isEmpty() } }
         }
     }
