@@ -35,8 +35,13 @@ internal fun civsNativePersistenceFailure(failure: Throwable): Throwable {
 }
 
 /** These exact builds have been checked against the native holder, region queue and cold disk record. */
-internal fun civsSupportsNativeItemPersistence(serverVersion: String): Boolean =
-    serverVersion == "1.21.11-2568-f57bd86 (MC: 1.21.11)" || serverVersion == "26.3-273-f9a9898 (MC: 26.3)"
+internal fun civsSupportsNativeItemPersistence(serverVersion: String): Boolean = when (serverVersion) {
+    "1.21.11-2568-f57bd86 (MC: 1.21.11)",
+    "26.3-273-f9a9898 (MC: 26.3)",
+    "26.3-277-1f0289c (MC: 26.3)",
+    "26.3-2662-f819952 (MC: 26.3)" -> true
+    else -> false
+}
 
 /**
  * A holder save schedules work; it does not acknowledge disk persistence.
@@ -266,7 +271,7 @@ internal class CivsNativePersistence(
 
     override fun close() { closed = true; cancelPending() }
 
-    /** Match the selected state through the same codec as SerializableChunkData on both native builds. */
+    /** Match the selected state through the same codec as SerializableChunkData. */
     private class BlockPalette {
         private val blockState = Class.forName("net.minecraft.world.level.block.state.BlockState")
         private val codec = blockState.getField("CODEC").get(null)
