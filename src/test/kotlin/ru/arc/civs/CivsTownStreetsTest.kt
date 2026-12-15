@@ -70,10 +70,26 @@ class CivsTownStreetsTest : FunSpec({
             val slope = ground { x, z ->
                 64 + if (oneSided) maxOf(z - 13, -x - 3).coerceIn(0, 5) else (z - 13).coerceIn(0, 4)
             }
-            val plan = CivsSettlementPlans.prepare(town, buildings, slope, CivAutonomousAccess(),
+            var searches = 0
+            val plan = CivsSettlementPlans.prepare(town, buildings, slope, CivAutonomousAccess(), inspectRoute = { searches++ },
                 profile = listOf(BuildingType.TOWN_HALL, builder, BuildingType.WAREHOUSE, BuildingType.PLAN_BOARD,
                     BuildingType.HOUSE, BuildingType.TAVERN) + List(5) { BuildingType.HOUSE })
             plan.plots.size shouldBe 12
+            val depot = plan.plots.single { it.building.type == BuildingType.WAREHOUSE }.building
+            val accessLane = plan.routes.getValue(depot.id.toString())
+            // The alley leaves the hall once and stays straight right through
+            // to the warehouse door. Houses on either side use the same street.
+            val start = town.buildings.single().entrance
+            val (x, _, z) = depot.entrance
+            accessLane shouldBe (0..x).map { start.copy(x = it) } + (-1 downTo z).map { start.copy(x = x, z = it) }
+            for (b in plan.plots.map { it.building }.filter { it.type == BuildingType.HOUSE }) {
+                val route = plan.routes.getValue(b.id.toString())
+                val front = CivsAutonomousGeometry.frontage(b)
+                for (i in 1..3) route[route.lastIndex - i] shouldBe b.entrance.copy(
+                    x = b.entrance.x + i * front.x, z = b.entrance.z + i * front.z)
+                if (b.entrance.z < 0) route.first() shouldBe depot.entrance
+            }
+            searches shouldBe 0
             // An earlier corner already paid for the column just past its turn. The
             // next house must begin its climb beyond that shoulder, in either layout.
             val grades = mutableMapOf<Long, CivPosition>()
@@ -91,6 +107,47 @@ class CivsTownStreetsTest : FunSpec({
                 plan.routes.getValue(building.id.toString()).map { it.y }.distinct() shouldBe listOf(65)
             }
             (wings.first().entrance.x * wings.last().entrance.x < 0) shouldBe true
+        }
+    }
+
+    test("rear streets follow the gentle flank in all orientations and cannot squeeze past a reserved shoulder") {
+        val local = town.buildings.single().copy(anchor = CivPosition(0, 0, 0), entrance = CivPosition(0, 1, 0),
+            bounds = CivBox(CivPosition(-4, 0, -8), CivPosition(4, 12, -1)))
+        for (rotation in listOf(0, 90, 180, 270)) for (sign in listOf(1, -1)) {
+            val hall = CivsSettlementPlans.at(local, town.center, rotation)
+            val city = town.copy(buildings = listOf(hall))
+            val front = CivsAutonomousGeometry.frontage(hall)
+            fun at(x: Int, z: Int) = hall.entrance.copy(x = x * front.z + z * front.x, z = z * front.z - x * front.x)
+            val slope = ground { x, z ->
+                val side = x * front.z - z * front.x
+                val depth = x * front.x + z * front.z
+                64 + maxOf(depth - 13, -sign * side - 3).coerceIn(0, 5)
+            }
+            val streets = requireNotNull(CivsTownStreets.plan(city, slope))
+            streets.pattern shouldBe CivsTownStreets.Pattern.TERRACE
+            val pair = templates.getValue(BuildingType.WAREHOUSE)
+            fun bays(owner: Settlement, fixed: Map<Long, CivPosition> = emptyMap()) =
+                streets.lanes(owner, pair.first, pair.second, fixed)
+            val lanes = bays(city)
+            lanes.size shouldBe 1
+            val entry = at(sign * 7, -22)
+            val site = CivsSettlementPlans.at(pair.first, entry.copy(y = 64), rotation)
+            val route = requireNotNull(streets.route(site, slope, emptyMap(), lanes = lanes))
+            route shouldBe (0..7).map { at(it * sign, 0) } + (-1 downTo -22).map { at(sign * 7, it) }
+            val blocked = at(sign * 6, -8)
+            val obstruction = templates.getValue(BuildingType.HOUSE).first.copy(bounds = CivBox(blocked, blocked))
+            bays(city.copy(buildings = listOf(hall, obstruction))).isEmpty() shouldBe true
+            val parallel = (-1 downTo -12).map { at(sign * 5, it) }.associateBy { civsTerrainKey(it.x, it.z) }
+            bays(city, parallel).isEmpty() shouldBe true
+            // A crossing or the original lane itself is safe to share.
+            val crossing = (4..12).map { at(sign * it, -8) }.associateBy { civsTerrainKey(it.x, it.z) }
+            bays(city, crossing).size shouldBe 1
+            bays(city, route.associateBy { civsTerrainKey(it.x, it.z) }).size shouldBe 1
+            val pin = at(sign * 7, -10)
+            val key = civsTerrainKey(pin.x, pin.z)
+            streets.route(site, slope, mapOf(key to pin.copy(y = 66)), lanes = lanes) shouldBe null
+            val flooded = slope.copy(columns = slope.columns + (key to CivTerrainSurfaceColumn(64, true, waterTopY = 65)))
+            streets.route(site, flooded, emptyMap(), lanes = lanes) shouldBe null
         }
     }
 

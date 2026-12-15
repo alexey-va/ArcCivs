@@ -14,6 +14,7 @@ internal class CivsRoadTurnFlight private constructor(
     val corner: List<CivPosition>,
     val raised: CivPosition,
     val stair: String,
+    private val formerHallBank: Boolean,
 ) {
     // The positions in each lane are feet, the receipt and capture use floors.
     val floors = lanes.flatMap { lane -> (1..2).map { lane[it].copy(y = lane[it].y - 1) } }
@@ -24,9 +25,14 @@ internal class CivsRoadTurnFlight private constructor(
         for (p in floors) {
             val before = read(p) ?: return null
             if (before == stair) continue
-            if (p == raised) {
-                if (before != "minecraft:air") return null
-            } else if (before != CivsStreetStairs.BED && before != CivsRoadFork.PATH) return null
+            // The inner upper block can also be absent after the former
+            // hall bank was cut. Its signed floor and support are both
+            // required and verified again on native capture and replay.
+            if (before == "minecraft:air") {
+                if (p != raised && p != floors.last()) return null
+            } else if (before == CivsEntrancePath.GRASS) {
+                if (!formerHallBank || p != floors[2] && p != floors[3]) return null
+            } else if (p == raised || before != CivsStreetStairs.BED && before != CivsRoadFork.PATH) return null
             result += CivPlanBlock(p, before, stair)
         }
         return result
@@ -54,10 +60,10 @@ internal class CivsRoadTurnFlight private constructor(
             if (!witnessed(centre) || "_stairs[" !in centre.after) return null
             val route = requireNotNull(centre.route)
             val first = centre.floor.copy(y = centre.floor.y + 1)
-            return shape(route, route.indexOf(first), style)?.takeIf { it.stair == centre.after }
+            return shape(route, route.indexOf(first), style, centre.stairRow?.formerHallBank == true)?.takeIf { it.stair == centre.after }
         }
 
-        private fun shape(route: List<CivPosition>, i: Int, style: String): CivsRoadTurnFlight? {
+        private fun shape(route: List<CivPosition>, i: Int, style: String, formerHallBank: Boolean = false): CivsRoadTurnFlight? {
             if (i !in 2 until route.lastIndex - 1) return null
             val first = route[i]
             val sign = if (route[i - 1].y == first.y - 1) 1 else -1
@@ -76,14 +82,22 @@ internal class CivsRoadTurnFlight private constructor(
             val section = listOf(low, first, second, next)
             val lanes = (-1..1).map { side -> section.map { it.copy(x = it.x + sx * side, z = it.z + sz * side) } }
             val raised = CivPosition(first.x + sx, first.y - 1, first.z + sz)
-            return CivsRoadTurnFlight(lanes, listOf(lead) + section, raised, CivsSettlementLayout.pathStair(style, -dx, -dz))
+            return CivsRoadTurnFlight(lanes, listOf(lead) + section, raised,
+                CivsSettlementLayout.pathStair(style, -dx, -dz), formerHallBank)
         }
 
         /** Called on the retained-plan executor, never from a resident tick. */
         fun repairs(city: Settlement, targets: List<CivRoadUpkeep>, access: CivAutonomousAccess,
-            profiles: Map<UUID, Map<Long, CivPosition>>, reserved: (Long) -> Boolean): Schedule {
+            profiles: Map<UUID, Map<Long, CivPosition>>, replayFormerRows: Boolean, reserved: (Long) -> Boolean): Schedule {
             val result = Schedule()
             val index by lazy(LazyThreadSafetyMode.NONE) { targets.associateBy { it.floor } }
+            // The former hall sometimes planted turf on the two signed centre
+            // caps. Reconstruct that precise bank once on the plan executor.
+            val former by lazy(LazyThreadSafetyMode.NONE) {
+                access.hallWitness?.takeIf { it.onAxisGrades }?.let {
+                    access.hallApproach(city, it.copy(onAxisGrades = false))
+                }
+            }
             for ((owner, route) in access.routes) for (i in 2 until route.lastIndex - 1) {
                 if (route[i - 1].y == route[i].y || route[i + 1].y == route[i].y) continue
                 val shape = shape(route, i, city.style) ?: continue
@@ -94,16 +108,24 @@ internal class CivsRoadTurnFlight private constructor(
                 val source = centre.source
                 if (source.id != owner || centre.route != route || centre.after != shape.stair ||
                     source.id.toString() in city.roadRouteOverrides.orEmpty()) continue
+                // A second destination may use the very same corner. Check
+                // its full ordered walk and grade once, not once per lane.
+                if (profiles.any { (id, other) ->
+                        id != owner && shape.signed.any { civsTerrainKey(it.x, it.z) in other } &&
+                            (replayFormerRows || city.building(id)?.type?.isInfrastructure != false ||
+                                java.util.Collections.indexOfSubList(access.routes[id].orEmpty(), shape.corner) < 0 ||
+                                shape.signed.any { other[civsTerrainKey(it.x, it.z)] != it })
+                    }) continue
                 if (!shape.signed.all { p ->
                         val k = civsTerrainKey(p.x, p.z)
                         val target = index[p]
                         p !in result.jobs && target != null && target.source == source && target.route == route && witnessed(target) &&
                             !reserved(k) && profiles[source.id]?.get(k) == p &&
-                            access.reservedFortificationPorts.none { CivsAutonomousGeometry.horizontalContains(it, p) } &&
-                            profiles.none { (id, other) -> id != source.id && k in other }
+                            access.reservedFortificationPorts.none { CivsAutonomousGeometry.horizontalContains(it, p) }
                     }) continue
                 val wings = listOf(index.getValue(shape.signed[0]), index.getValue(shape.signed[4]))
-                val job = centre.copy(stairRow = CivRoadStairRow(wings, turnFlight = true))
+                val bank = former?.let { it.bank(shape.floors[2]) && it.bank(shape.floors[3]) } == true
+                val job = centre.copy(stairRow = CivRoadStairRow(wings, turnFlight = true, formerHallBank = bank))
                 for (p in shape.signed) result.jobs[p] = job
                 val top = shape.lanes[1].last()
                 if (top.y > route[i].y + 1) result.upper.add(top.copy(y = top.y - 1))

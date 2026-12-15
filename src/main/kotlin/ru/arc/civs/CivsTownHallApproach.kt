@@ -9,7 +9,7 @@ import kotlin.math.sign
 data class CivHallBranch(val owner: UUID, val plan: UUID, val routeSha256: String, val prefix: List<CivPosition>)
 data class CivHallApproach(val founding: CivPerimeterCapture, val branches: List<CivHallBranch>,
     val crossings: List<CivHallBranch>? = null, val sharedLanding: Boolean = false,
-    val streetLanding: Boolean? = null, val sideStairs: Boolean = false) {
+    val streetLanding: Boolean? = null, val sideStairs: Boolean = false, val onAxisGrades: Boolean = false) {
     internal fun detached() = copy(branches = branches.map { it.copy(prefix = it.prefix.toList()) },
         crossings = crossings?.map { it.copy(prefix = it.prefix.toList()) })
 }
@@ -613,8 +613,11 @@ internal class CivsTownHallApproach private constructor(
                     source.pavement.any { it.position == floor && it.after == CivsStreetStairs.BED }
                 }
             }
+            // Legacy stock towns have no paid three-wide road jobs. Keep
+            // their shared forecourt and all already issued receipts intact.
             val ordinary = CivHallApproach(CivPerimeterCapture(founding.id, sha), branches, sharedLanding = true,
-                streetLanding = true.takeIf { avenue }, sideStairs = true)
+                streetLanding = true.takeIf { avenue }, sideStairs = true,
+                onAxisGrades = city.inventory?.mode == CivStorageMode.PHYSICAL)
             val grade by lazy(LazyThreadSafetyMode.NONE) { from(city,hall,ordinary) }
             val crossings = routes.mapNotNull { (id, route) ->
                 val source = city.building(id) ?: return@mapNotNull null
@@ -680,6 +683,11 @@ internal class CivsTownHallApproach private constructor(
                 val nearest = points.minOfOrNull { it.first } ?: break
                 val height = points.asSequence().filter { it.first == nearest }.map { it.second }.distinct().toList().singleOrNull() ?: break
                 val change = height - grades.last()
+                // A branch that turns out of the three-block landing owns
+                // its climb. Projecting it back onto the door creates a
+                // second, offset flight that can end in a hillside. Descents
+                // still own the upper tread on the street leaving the door.
+                if (witness.onAxisGrades && d > 1 && change > 0 && nearest > 1) break
                 if (abs(change) > 1 || change != 0 && sign != 0 && change != sign) break
                 grades.add(height)
                 if (change != 0) sign = change

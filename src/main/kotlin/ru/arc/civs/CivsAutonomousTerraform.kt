@@ -42,11 +42,15 @@ internal data class CivTerraformColumn(val x: Int, val z: Int, val groundY: Int,
     val surfaceY: Int, val preserve: Boolean = false,
     val supportY: Int = floorY - CivsAutonomousTerraform.MAXIMUM_CHANGE,
     val platformShoulderFrom: CivPosition? = null, val bankCut: CivRoadBankCut? = null,
-    val streetEdge: CivStreetEdge? = null) {
+    val streetEdge: CivStreetEdge? = null, val verifyUnpavedVerge: Boolean = false) {
     val retainsClearance: Boolean get() = preserve && platformShoulderFrom == null
 
     fun checkRetainedClearance(cell: CivTerraformCell) {
         val offset = cell.position.y.toLong() - groundY
+        // A broad survey treats coarse dirt as natural too. The native floor
+        // is already captured here, so require plain soil before resuming.
+        if (offset == 0L && verifyUnpavedVerge && cell.data != "minecraft:dirt" &&
+            cell.data.substringBefore('[') != "minecraft:grass_block") throw CivsRejection("building-overlap")
         if (offset == 0L && !cell.solid || offset in 1L..2L && !cell.passable)
             throw CivsRejection("autonomy-no-path", mapOf("stage" to "retained-clearance",
                 "x" to x.toString(), "y" to groundY.toString(), "z" to z.toString()))
@@ -460,6 +464,17 @@ internal object CivsAutonomousTerraform {
             else -> false
         }
 
+    /** A player can also resume a saved SITE directly when the queue is empty. */
+    private fun legacySite(city: Settlement, building: CivBuilding): Boolean {
+        if (city.autonomy?.plan != null || building.level != 1 || !autonomousPlot(city, building) ||
+            city.construction != null || city.constructionOrder(building.id) != null ||
+            city.constructionQueue.orEmpty().let { it.isNotEmpty() && building.id !in it }) return false
+        val site = city.building(building.id) ?: return false
+        return site.phase == BuildingPhase.SITE && (site.bounds == building.bounds ||
+            CivsAutonomousGeometry.futureBounds(city, site) == building.bounds) &&
+            civsSameBuildingGeometry(site.copy(bounds = building.bounds, phase = building.phase), building)
+    }
+
     /** A median terrace minimises earthworks; nearby levels can avoid filling or ease the connection. */
     fun options(city: Settlement, candidates: List<CivsAutonomousCandidate>, surface: CivTerrainSurface,
         fixed: Boolean = false, standing: Map<Long, CivPosition> = emptyMap(), tryNearbyCut: Boolean = false,
@@ -509,6 +524,20 @@ internal object CivsAutonomousTerraform {
         val streetGrade = streetFeet?.minus(b.entrance.y - b.anchor.y)?.takeIf {
             abs(heights.first() - it) <= CivsTownStreets.MAX_GRADING && abs(heights.last() - it) <= CivsTownStreets.MAX_GRADING
         }
+        // A shelf behind a house is not an ascent on the street in front of it.
+        // Prefer a small cut when the apron meets a level cross street. Never
+        // raise the whole lot to manufacture a level frontage.
+        val levelFront = streetGrade != null && b.type == BuildingType.HOUSE && compactTerrace(b) &&
+            median - streetGrade in 1..3 && lowest >= streetGrade && run {
+                val front = CivsAutonomousGeometry.frontage(b)
+                (-2..2).all { offset ->
+                    val x = b.entrance.x + 3 * front.x + offset * front.z
+                    val z = b.entrance.z + 3 * front.z - offset * front.x
+                    val key = civsTerrainKey(x, z)
+                    val c = surface.columns[key]
+                    c != null && c.loaded && c.waterTopY == null && (standing[key]?.y ?: (c.groundY + 1)) == streetFeet
+                }
+            }
         val levels = if (fixed) listOf(b.anchor.y) else (listOf(median, median - 4, median + 4) +
             listOfNotNull(fillLimitedGrade, nearbyCut, retainedFeet?.let { it - (b.entrance.y - b.anchor.y) }, streetGrade)).distinct()
         levels.mapNotNull { y ->
@@ -556,7 +585,7 @@ internal object CivsAutonomousTerraform {
                 boardViewCost(building, surface) + (drop - 1).coerceAtLeast(0) * 48L
             } else 0L
             val court = streetFeet != null && (b.type == BuildingType.PLAN_BOARD || b.schematicId == CivsParks.SMALL_PARK)
-            val steps = if (court) abs(building.entrance.y - requireNotNull(streetFeet)) else 0
+            val steps = if (court || levelFront) abs(building.entrance.y - requireNotNull(streetFeet)) else 0
             CivTerraformOption(building, earthwork + nearest * 4L + candidate.locationCost + apronCost + viewCost,
                 candidate.streetFrontage, candidate.spatialPriority + steps, gradeCost = if (preferLowerFill) earthwork else 0)
         }
@@ -634,7 +663,7 @@ internal object CivsAutonomousTerraform {
         infrastructureFloors: Map<Long, Int> = emptyMap(), reservedRoute: List<CivPosition>? = null,
         preferredRoads: Set<Long> = emptySet(), waterFoundations: List<CivWaterFoundation> = emptyList(),
         reservedShoulders: Set<Long> = emptySet(),
-        protectedRoadColumns: Set<Long> = emptySet(),
+        protectedRoadColumns: Set<Long>? = null,
         paidGateFloors: List<CivPosition> = emptyList(),
         proposedPerimeter: LongOpenHashSet? = null,
         plannedFloors: Map<Long, CivPosition> = emptyMap(),
@@ -651,23 +680,37 @@ internal object CivsAutonomousTerraform {
         }
         val standing = access.standing(city, building.id)
         val newPlot = firstPlatform(city, building)
+        val pinned = city.inventory?.mode == CivStorageMode.PHYSICAL && legacySite(city, building)
         val reservedPlot = newPlot && city.inventory?.mode == CivStorageMode.PHYSICAL &&
             city.autonomy?.plan?.routes?.containsKey(building.id.toString()) == true
         val protectedRoads = when {
-            paidGateFloors.isNotEmpty() -> protectedRoadColumns + access.roadColumns(city)
-            reservedPlot && protectedRoadColumns.isEmpty() -> access.builtRoadColumns(city)
-            access.pavedWalks.isNotEmpty() -> protectedRoadColumns + access.pavedWalks
-            else -> protectedRoadColumns
+            paidGateFloors.isNotEmpty() -> protectedRoadColumns.orEmpty() + access.roadColumns(city)
+            // A forecast passes the real city's paid set, possibly empty. Its
+            // projected ACTIVE warehouses have no paid shoulders of their own.
+            (newPlot || pinned) && city.inventory?.mode == CivStorageMode.PHYSICAL && protectedRoadColumns == null &&
+                (access.routes.isNotEmpty() || reservedPlot) -> access.builtRoadColumns(city)
+            access.pavedWalks.isNotEmpty() -> protectedRoadColumns.orEmpty() + access.pavedWalks
+            else -> protectedRoadColumns.orEmpty()
         }
         val gateFloors = if (paidGateFloors.isEmpty()) emptyMap() else {
             val proven = provePaidGateFloors(building, surface, access, protectedRoads)
             if (paidGateFloors != proven) throw CivsRejection("gate-paid-floor")
             proven.associateBy { civsTerrainKey(it.x, it.z) }
         }
+        // Older towns could confirm a site beside a narrow path before adopting
+        // a plan. The nominal third lane may still be bare, level ground. Leave
+        // that column preserved in add(), never extend this to a new proposal.
+        fun untouchedWing(key: Long): Boolean {
+            if (!pinned || key in standing || key in access.pavedWalks) return false
+            val column = surface.columns[key] ?: return false
+            return column.loaded && column.natural && !column.dirtPath &&
+                column.waterTopY == null && column.hasRoadGrade(building.anchor.y) &&
+                access.infrastructure.none { piece -> piece.transit.any { civsTerrainKey(it.x, it.z) == key } }
+        }
         if (protectedRoads.isNotEmpty() && (building.bounds.min.x..building.bounds.max.x).any { x ->
                 (building.bounds.min.z..building.bounds.max.z).any { z ->
                     val key = civsTerrainKey(x, z)
-                    key in protectedRoads && key !in gateFloors
+                    key in protectedRoads && key !in gateFloors && !untouchedWing(key)
                 }
             }) throw CivsRejection("building-overlap")
         val preservedDirtPaths = buildMap<Long, Int> {
@@ -783,7 +826,9 @@ internal object CivsAutonomousTerraform {
             val existing = columns[key]
             // Existing entrances and roads keep their whole column, including support below the surface.
             if (existing?.preserve == true) return
-            columns[key] = CivTerraformColumn(x, z, targetGround, targetFloor, native.topY, retained)
+            columns[key] = CivTerraformColumn(x, z, targetGround, targetFloor, native.topY, retained,
+                verifyUnpavedVerge = pinned && publicRoad && x in building.bounds.min.x..building.bounds.max.x &&
+                    z in building.bounds.min.z..building.bounds.max.z)
         }
         // Centreline first establishes the exact grade; shoulders follow the nearest route cell.
         // Both are interleaved by progress, so a worker never needs a future terrace to start work.

@@ -38,6 +38,7 @@ internal class CivsInventoryJournal(
         CompletableFuture.failedFuture(CivsRejection("vegetation-source-unavailable")) },
     private val verifyPlatformEdgeSource: (CivInventoryTransaction) -> CompletableFuture<Unit> = {
         CompletableFuture.failedFuture(CivsRejection("platform-edge-source")) },
+    private val replayHallCaptures: (CivInventoryTransaction) -> CompletableFuture<Unit> = verifyHallCaptures,
 ) {
     private val cities get() = settlements()
     private val closed get() = isClosed()
@@ -315,7 +316,7 @@ internal class CivsInventoryJournal(
             UPKEEP -> if (tx.upkeep?.work?.upkeep?.let {
                     it.stairRow != null || it.hall != null || it.preparedCap || it.forkPartner != null || CivsGateSharedApproaches.repair(tx.after, it) != null ||
                         CivsRoadGrounds.needsProof(tx.after, it)
-                } == true) verifyHallCaptures else null
+                } == true) replayHallCaptures else null
             WAREHOUSE_REFIT -> verifyWarehouseCaptures
             GATE_REFIT -> verifyGateCaptures
             AUTHORED_VEGETATION -> verifyAuthoredVegetationSource

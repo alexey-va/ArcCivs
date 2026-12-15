@@ -12,6 +12,7 @@ internal class CivsTownStreets private constructor(
     val pattern: Pattern,
     private val flank: Int,
     val courtY: Int = hall.entrance.y,
+    private val houseDepth: Int = 9,
 ) {
     enum class Pattern { AVENUE, SQUARE, TERRACE }
 
@@ -25,45 +26,201 @@ internal class CivsTownStreets private constructor(
     fun supports(building: CivBuilding): Boolean = when (building.type) {
         BuildingType.DECORATION -> building.schematicId == CivsParks.SMALL_PARK
         BuildingType.PLAN_BOARD -> building.schematicId == CivsPlanBoardBlueprint.SCHEMATIC_ID
-        BuildingType.TOWN_HALL, BuildingType.GUARD_TOWER -> false
+        BuildingType.TOWN_HALL -> false
+        BuildingType.GUARD_TOWER -> pattern == Pattern.SQUARE
         else -> !building.type.isInfrastructure && building.type !in CivsSettlementLayout.exteriorTypes
     }
 
-    /** At most 24 bays. A small shift can avoid a ledge without rotating a house away from its street. */
+    fun supportsLanes(future: CivBuilding, occurrence: Int) = when (future.type) {
+        BuildingType.DECORATION, BuildingType.PLAN_BOARD, BuildingType.BUILDER_HUT, BuildingType.GUARD_TOWER -> false
+        BuildingType.WAREHOUSE -> true
+        BuildingType.HOUSE -> occurrence > 0
+        else -> CivsAutonomousTerraform.compactTerrace(future)
+    }
+
+    class Lane(val bay: Pair<CivPosition, Int>, val axis: Int, val street: Int)
+
+    // Each bay is measured from the front door, including the largest allowed
+    // upgrade. Several catalogue houses have the entrance near a corner.
+    private class Span(current: CivBuilding, future: CivBuilding) {
+        private val left = current.entrance.x - minOf(current.bounds.min.x, future.bounds.min.x)
+        private val right = maxOf(current.bounds.max.x, future.bounds.max.x) - current.entrance.x
+        val pitch = left + right + 3
+        fun near(sign: Int, face: Int) = if (sign == -face) left else right
+    }
+
+    private fun edge(b: CivBuilding, sign: Int) = maxOf(sign * side(b.bounds.min), sign * side(b.bounds.max))
+
+    private fun approach(axis: Int, street: Int): CivBox {
+        val a = point(axis - 1, street)
+        val b = point(axis + 1, 0)
+        return CivBox(a.copy(x = minOf(a.x, b.x), z = minOf(a.z, b.z)),
+            b.copy(x = maxOf(a.x, b.x), z = maxOf(a.z, b.z)))
+    }
+
+    // The warehouse may predate the first house survey. Keep its junction
+    // only when the entire approach still exists at the hall's height.
+    private fun rearStreet(city: Settlement, axis: Int, standing: Map<Long, CivPosition>): Int? {
+        for (store in city.buildings) {
+            if (store.type != BuildingType.WAREHOUSE || store.rotation != hall.rotation ||
+                side(store.entrance) != axis || store.entrance.y != exit.y) continue
+            val end = depth(store.entrance)
+            if (end >= -APRON || -end > standing.size) continue
+            if ((0 downTo end).all { d ->
+                    val p = point(axis, d)
+                    standing[civsTerrainKey(p.x, p.z)] == p
+                }) return end + APRON
+        }
+        return null
+    }
+
+    /** Two back-to-back rows share a street. One cut beside the hall serves
+     * the rear block. The front block continues the avenue beyond the green. */
+    fun lanes(city: Settlement, current: CivBuilding, future: CivBuilding,
+        standing: Map<Long, CivPosition>): List<Lane> = buildList {
+        val span = Span(current, future)
+        val rear = city.building(hall.id) ?: hall
+        // Leave two blocks between the backs of expanded plots. An unusually
+        // deep hall can move the entire street, including its access lane.
+        val gap = 2 * houseDepth + 2 * APRON + 3
+        val south = CROSS + gap
+        val sign = if (pattern == Pattern.TERRACE || edge(rear, 1) <= edge(rear, -1)) flank else -1
+        val axis = sign * (edge(rear, sign) + 3)
+        val back = rearStreet(city, axis, standing)
+            ?: minOf(CROSS - gap, minOf(depth(rear.bounds.min), depth(rear.bounds.max)) - 5)
+        val ribbon = approach(axis, back)
+        // Two parallel paths with overlapping shoulders are one malformed street.
+        // Leave an existing corner to ordinary frontage growth rather than laying
+        // another centreline through the same narrow passage.
+        fun parallel(): Boolean {
+            for (shift in -2..2) if (shift != 0) {
+                var run = 0
+                for (d in -1 downTo back) {
+                    val p = point(axis + shift, d)
+                    val q = point(axis, d)
+                    if (civsTerrainKey(p.x, p.z) in standing && civsTerrainKey(q.x, q.z) !in standing) {
+                        if (++run >= 6) return true
+                    } else run = 0
+                }
+            }
+            return false
+        }
+        val open = courtY == exit.y && city.buildings.none { CivsAutonomousGeometry.overlaps(ribbon, it.bounds) } && !parallel()
+        // The principal avenue serves the first three homes and industries before infill.
+        val frontOpen = city.buildings.count { it.type == BuildingType.HOUSE } >= 3
+        fun bay(x: Int, street: Int, face: Int) {
+            val approach = if (street < 0) axis else 0
+            // Inside a three-wide junction, continue straight through or skip
+            // the bay. A tiny sideways jog would overlap the approach or turn back.
+            val column = if (abs(x - approach) < APRON) {
+                if (face != street.compareTo(0)) return
+                approach
+            } else x
+            val rotation = (hall.rotation / 90 + if (face > 0) 2 else 0) % 4
+            add(Lane(point(column, street + face * APRON) to rotation, approach, street))
+        }
+        // Put a store on the axis itself, facing the street it serves.
+        // Leave the central avenue and the gates open for future expansion.
+        if (current.type == BuildingType.WAREHOUSE) {
+            if (city.buildings.none { it.type == BuildingType.WAREHOUSE }) {
+                if (open) bay(axis, back, -1)
+            } else for (dir in listOf(-1, 1)) bay(dir * (3 + span.near(dir, 1)), south, 1)
+            return@buildList
+        }
+        for (dir in listOf(-1, 1)) for (i in 0..2) {
+            val offset = 3 + i * span.pitch
+            val northDoor = dir * (offset + span.near(dir, -1))
+            val southDoor = dir * (offset + span.near(dir, 1))
+            if (open) {
+                bay(northDoor, back, -1)
+                if (i > 0) bay(southDoor, back, 1)
+            }
+            if (frontOpen) {
+                bay(northDoor, south, -1)
+                bay(southDoor, south, 1)
+            }
+        }
+    }
+
+    /** At most 24 bays. Vary whole rows with relief, never a single doorstep. */
     fun bays(current: CivBuilding, future: CivBuilding): List<Pair<CivPosition, Int>> = buildList {
         fun bay(x: Int, z: Int, turns: Int) {
             add(point(x, z) to (hall.rotation / 90 + turns) % 4)
         }
-        // The layout guard supplies the dedicated front-facing board slots.
         if (current.type == BuildingType.PLAN_BOARD) return@buildList
         if (current.type == BuildingType.DECORATION) {
             // The authored garden has six blocks on one side of its entrance, three on the other.
             for (sign in listOf(-1, 1)) for (offset in 9..10) bay(sign * offset, 13, 2)
             return@buildList
         }
-        for (i in 0..2) {
-            val row = 21 + i * 11
-            if (pattern == Pattern.AVENUE) {
-                for (sign in listOf(-1, 1)) {
-                    // Some doors sit almost at a corner. Align the near edge of the
-                    // largest upgrade with the end of the square.
-                    val near = if (sign > 0) -minOf(current.bounds.min.x, future.bounds.min.x)
-                        else maxOf(current.bounds.max.x, future.bounds.max.x)
-                    for (shift in -1..1)
-                        bay(sign * (4 + abs(shift)), maxOf(row + shift * 2, COURT_END + 2 + near + shift),
-                            if (sign > 0) 1 else 3)
-                }
-            } else {
-                for (sign in listOf(-1, 1)) {
+        if (current.type == BuildingType.GUARD_TOWER) {
+            // Complete the paired frontage at the far end of the square.
+            for (sign in listOf(-1, 1)) bay(sign * (14 + 2 * PITCH), CROSS - APRON, 0)
+            return@buildList
+        }
+        if (current.type == BuildingType.BUILDER_HUT || !CivsAutonomousTerraform.compactTerrace(future)) {
+            for (i in 0..2) {
+                val row = 21 + i * PITCH
+                if (pattern == Pattern.AVENUE) {
+                    for (sign in listOf(-1, 1)) {
+                        val near = if (sign > 0) -minOf(current.bounds.min.x, future.bounds.min.x)
+                            else maxOf(current.bounds.max.x, future.bounds.max.x)
+                        for (shift in -1..1)
+                            bay(sign * (4 + abs(shift)), maxOf(row + shift * 2, COURT_END + 2 + near + shift),
+                                if (sign > 0) 1 else 3)
+                    }
+                } else for (sign in listOf(-1, 1)) {
                     if (pattern == Pattern.TERRACE && sign != flank) continue
                     for (face in listOf(-1, 1)) for (shift in 0..1)
                         bay(sign * (row - shift * 2 - if (face < 0) 5 else 0), CROSS + face * (4 + shift), if (face > 0) 2 else 0)
                 }
             }
+            if (pattern == Pattern.AVENUE && current.type != BuildingType.BUILDER_HUT)
+                for (sign in listOf(-1, 1)) for (x in listOf(13, 19, 24)) bay(sign * x, CROSS - 4, 0)
+            return@buildList
         }
-        // A short arm behind the square saves opening another block at the end of a long street.
-        if (pattern == Pattern.AVENUE && current.type != BuildingType.BUILDER_HUT)
-            for (sign in listOf(-1, 1)) for (x in listOf(13, 19, 24)) bay(sign * x, CROSS - 4, 0)
+        val span = Span(current, future)
+        for (sign in listOf(-1, 1)) {
+            val beside = maxOf(10, edge(hall, sign) + 6) + span.near(sign, -1)
+            val across = maxOf(18 + span.near(sign, 1), beside + span.pitch)
+            for (i in 0..1) {
+                bay(sign * (beside + i * span.pitch), CROSS - APRON, 0)
+                if (i == 0 || pattern == Pattern.SQUARE)
+                    bay(sign * (across + i * span.pitch), CROSS + APRON, 2)
+            }
+            if (pattern == Pattern.AVENUE) {
+                val near = span.near(sign, -1)
+                bay(sign * 4, maxOf(21, COURT_END + 2 + near), if (sign > 0) 1 else 3)
+            }
+        }
+    }
+
+    /** A store can also feed a branch across the same square. Walk back along
+     * its approved route only until the first common row. No new paving. */
+    fun supplyRoute(city: Settlement, access: CivAutonomousAccess, standing: Map<Long, CivPosition>,
+        path: List<CivPosition>): List<CivPosition> {
+        var best = path
+        for (store in city.buildings) {
+            if (store.type != BuildingType.WAREHOUSE || !CivsRules.isDepot(store)) continue
+            val route = access.routes[store.id] ?: continue
+            if (route.lastOrNull() != store.entrance) continue
+            // A street and its short approach fit in a single frontage.
+            for (n in 0..minOf(16, route.lastIndex)) {
+                val p = route[route.lastIndex - n]
+                if (standing[civsTerrainKey(p.x, p.z)] != p) break
+                val at = path.indexOf(p)
+                if (at < 0) continue
+                if (at <= path.lastIndex - APRON && path.size - at + n < best.size &&
+                    (n == 0 || path[at + 1] != route[route.lastIndex - n + 1])) {
+                    best = buildList(path.size - at + n) {
+                        for (i in 0 until n) add(route[route.lastIndex - i])
+                        addAll(path.subList(at, path.size))
+                    }
+                }
+                break
+            }
+        }
+        return best
     }
 
     /**
@@ -73,22 +230,39 @@ internal class CivsTownStreets private constructor(
      */
     fun route(building: CivBuilding, surface: CivTerrainSurface,
         standing: Map<Long, CivPosition>, paid: Set<Long> = standing.keys,
-        plannedFloors: Map<Long, CivPosition> = emptyMap()): List<CivPosition>? {
+        plannedFloors: Map<Long, CivPosition> = emptyMap(), lanes: List<Lane> = emptyList()): List<CivPosition>? {
         val target = building.entrance
         val s = side(target)
         val d = depth(target)
         val cross = (building.rotation - hall.rotation) % 180 == 0
         val path = ArrayList<CivPosition>(abs(s) + abs(d) + 12)
-        val bend = if (cross) CROSS else d
-        for (i in 0..bend) path += point(0, i)
-        for (i in 1..abs(s)) path += point(i * s.compareTo(0), bend)
-        if (cross) for (i in 1..abs(d - bend)) path += point(s, bend + i * d.compareTo(bend))
+        var lastCrossing: Int
+        var rear = false
+        if (lanes.isEmpty()) {
+            val bend = if (cross) CROSS else d
+            for (i in 0..bend) path += point(0, i)
+            for (i in 1..abs(s)) path += point(i * s.compareTo(0), bend)
+            lastCrossing = if (cross) CROSS + abs(s) else d
+            if (cross) for (i in 1..abs(d - bend)) path += point(s, bend + i * d.compareTo(bend))
+        } else {
+            val lane = lanes.firstOrNull { side(it.bay.first) == s && depth(it.bay.first) == d &&
+                it.bay.second * 90 == building.rotation } ?: return null
+            // The bay may face back along the approach. Its door can be clear
+            // while a wide or offset upgrade would straddle the street itself.
+            if (CivsAutonomousGeometry.overlaps(approach(lane.axis, lane.street), building.bounds)) return null
+            rear = lane.street < 0
+            for (i in 0..abs(lane.axis)) path += point(i * lane.axis.compareTo(0), 0)
+            for (i in 1..abs(lane.street)) path += point(lane.axis, i * lane.street.compareTo(0))
+            lastCrossing = path.lastIndex
+            for (i in 1..abs(s - lane.axis)) path += point(lane.axis + (s - lane.axis).compareTo(0) * i, lane.street)
+            for (i in 1..abs(d - lane.street)) path += point(s, lane.street + (d - lane.street).compareTo(0) * i)
+        }
         if (path.lastOrNull()?.copy(y = target.y) != target) return null
         val rise = target.y - courtY
         if ((building.type == BuildingType.PLAN_BOARD || building.type == BuildingType.DECORATION) && abs(rise) > 2) return null
         val length = abs(rise)
-        var earliest = CROSS + 2
-        var latest = (if (cross) CROSS + abs(s) else d) - 2 - length
+        var earliest = if (rear) lastCrossing + 2 else CROSS + 2
+        var latest = (if (rear) path.lastIndex - APRON else lastCrossing) - 2 - length
         if (length > 0) {
             for (i in CROSS..path.lastIndex) {
                 val p = path[i]
@@ -131,6 +305,8 @@ internal class CivsTownStreets private constructor(
 
     companion object {
         const val CROSS = 8
+        private const val APRON = 3
+        private const val PITCH = 11
         const val MAX_GRADING = 5
         const val COURT_END = 15
 
@@ -170,7 +346,7 @@ internal class CivsTownStreets private constructor(
         }
 
         /** Up to eighteen lookups in the captured height field. No world or chunk calls. */
-        fun plan(city: Settlement, surface: CivTerrainSurface): CivsTownStreets? {
+        fun plan(city: Settlement, surface: CivTerrainSurface, house: Pair<CivBuilding, CivBuilding>? = null): CivsTownStreets? {
             if (city.autonomy == null || city.inventory?.mode != CivStorageMode.PHYSICAL) return null
             val hall = city.buildings.firstOrNull { it.type == BuildingType.TOWN_HALL } ?: return null
             val front = CivsAutonomousGeometry.frontage(hall)
@@ -195,7 +371,8 @@ internal class CivsTownStreets private constructor(
                 change += delta
             }
             val grade = lead?.get(CROSS)?.y ?: (exit.y + change.compareTo(0) * (abs(change) / 3 - 2).coerceIn(0, 3))
-            val axes = CivsTownStreets(hall, Pattern.AVENUE, 1, grade)
+            val depth = house?.let { (a, b) -> (a.entrance.z - minOf(a.bounds.min.z, b.bounds.min.z)).coerceIn(9, 32) } ?: 9
+            val axes = CivsTownStreets(hall, Pattern.AVENUE, 1, grade, depth)
             fun relief(side: Int): Int {
                 var cost = 0
                 var previous = hall.entrance.y - 1
@@ -215,8 +392,8 @@ internal class CivsTownStreets private constructor(
             val right = relief(1)
             return when {
                 forward <= minOf(left, right) + 3 -> axes
-                abs(left - right) <= 6 -> CivsTownStreets(hall, Pattern.SQUARE, 1, grade)
-                else -> CivsTownStreets(hall, Pattern.TERRACE, if (left < right) -1 else 1, grade)
+                abs(left - right) <= 6 -> CivsTownStreets(hall, Pattern.SQUARE, 1, grade, depth)
+                else -> CivsTownStreets(hall, Pattern.TERRACE, if (left < right) -1 else 1, grade, depth)
             }
         }
     }

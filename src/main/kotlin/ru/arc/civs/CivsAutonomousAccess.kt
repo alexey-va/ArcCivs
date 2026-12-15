@@ -49,6 +49,7 @@ internal data class CivAutonomousAccess(val routes: Map<UUID, List<CivPosition>>
             val current = hallWitness ?: return null
             // A pre-avenue receipt still describes the former, longer landing.
             if (current.copy(sharedLanding = proof.sharedLanding, sideStairs = current.sideStairs && proof.sideStairs,
+                    onAxisGrades = current.onAxisGrades && proof.onAxisGrades,
                     streetLanding = current.streetLanding.takeIf { proof.streetLanding != null }) != proof) return null
         }
         val building = city.building(proof.founding.id) ?: return null

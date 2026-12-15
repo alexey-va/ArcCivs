@@ -2,8 +2,10 @@ package ru.arc.civs
 
 /** One payment for the entire cross-section. The centre is the ordinary target. */
 data class CivRoadStairRow(val wings: List<CivRoadUpkeep>, val fullDescent: Boolean = false,
-    val turnFlight: Boolean = false, val retiredGrade: CivRoadRouteOverride? = null) {
-    internal fun detached() = copy(wings = wings.map { it.detached() }, retiredGrade = retiredGrade?.detached())
+    val turnFlight: Boolean = false, val retiredGrade: CivRoadRouteOverride? = null, val deckPeer: CivRoadDeckPeer? = null,
+    val formerHallBank: Boolean = false) {
+    internal fun detached() = copy(wings = wings.map { it.detached() }, retiredGrade = retiredGrade?.detached(),
+        deckPeer = deckPeer?.detached())
 
     internal fun lanes(centre: CivRoadUpkeep): List<CivRoadUpkeep> =
         if (wings.size == 2) listOf(wings[0], centre.copy(stairRow = null), wings[1])
@@ -11,6 +13,8 @@ data class CivRoadStairRow(val wings: List<CivRoadUpkeep>, val fullDescent: Bool
 
     internal fun validate(city: Settlement, centre: CivRoadUpkeep) {
         require(city.inventory?.mode == CivStorageMode.PHYSICAL && centre.stairRow === this)
+        require(retiredGrade != null || deckPeer == null)
+        require(!formerHallBank || turnFlight && retiredGrade == null && centre.routeOverride == null)
         if (retiredGrade != null) {
             CivsRoadDeck.checked(city, centre)
             return
@@ -230,7 +234,24 @@ internal class CivsRoadStairRows private constructor(private val byFloor: Map<Ci
             return CivRoadStairRow(listOf(wing(-1) ?: return null, wing(1) ?: return null), fullDescent)
         }
 
-        fun compile(targets: List<CivRoadUpkeep>, turns: Map<CivPosition, CivRoadUpkeep> = emptyMap()): CivsRoadStairRows? {
+        /** Two parallel routes may share two of their three treads. The route
+         * that continued straight into the rise has priority over the branch
+         * that just turned alongside it, even if its plot was reserved later. */
+        private fun straightLead(c: CivRoadUpkeep): Int {
+            val route = c.route ?: return 0
+            val p = c.floor
+            val end = route.indexOf(p.copy(y = p.y + 1))
+            if (end < 1) return 0
+            val dx = p.x - route[end - 1].x
+            val dz = p.z - route[end - 1].z
+            var start = end - 1
+            while (start > 0 && route[start].x - route[start - 1].x == dx &&
+                route[start].z - route[start - 1].z == dz) start--
+            return end - start
+        }
+
+        fun compile(targets: List<CivRoadUpkeep>, turns: Map<CivPosition, CivRoadUpkeep> = emptyMap(),
+            buildings: List<CivBuilding> = emptyList()): CivsRoadStairRows? {
             val treads = targets.filter(::requiresRow)
             if (treads.isEmpty()) return null
             val candidates = treads.filter { it.routeOverride == null }.associateBy { it.floor }
@@ -245,6 +266,17 @@ internal class CivsRoadStairRows private constructor(private val byFloor: Map<Ci
                 if (c.floor in byFloor) continue
                 val wings = listOfNotNull(candidates[side(c, -1)], candidates[side(c, 1)])
                 if (wings.any { it.floor in byFloor } || !aligned(c, wings)) continue
+                // Only an adjacent, complete alternative needs a tie break.
+                // Keep the worker's distance order for every ordinary row.
+                if (buildings.isNotEmpty() && wings.size == 2 && c.route != null && wings.any { other ->
+                        if (other.source.id == c.source.id || other.route == null) return@any false
+                        val outer = candidates[side(other, if (other === wings.first()) -1 else 1)] ?: return@any false
+                        if (outer.floor in byFloor || !aligned(other, if (other === wings.first()) listOf(outer, c)
+                                else listOf(c, outer))) return@any false
+                        val lead = straightLead(c)
+                        val rival = straightLead(other)
+                        rival > lead || rival == lead && buildings.indexOf(other.source) < buildings.indexOf(c.source)
+                    }) continue
                 val job = c.copy(stairRow = CivRoadStairRow(wings))
                 byFloor[c.floor] = job
                 for (wing in wings) byFloor[wing.floor] = job

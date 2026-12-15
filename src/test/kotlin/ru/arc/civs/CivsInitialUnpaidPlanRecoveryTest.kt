@@ -141,11 +141,14 @@ class CivsCompatibleUnpaidPlanRecoveryTest : FunSpec({
                 every { CivsSettlementPlans.prepare(any(), any(), any(), any(), any(), any(), any(), any(), any()) } throws
                     CivsRejection("autonomy-layout-obstructed", conflict)
                 val paidRoads = s.acceptedAccess.roadColumns(s.before)
-                val unsafe = runCatching { s.forecastCompatibleExterior().join() }.exceptionOrNull()
+                // A stale forecast with an explicitly empty paid set must still
+                // fail the independent publication guard.
+                val unsafe = runCatching { s.forecastCompatibleExterior(emptySet()).join() }.exceptionOrNull()
                 unsafe?.let(CivsDiagnostics::rejection)?.values shouldBe mapOf("stage" to "deferred-perimeter-parcel")
                 requireNotNull(s.forecastTerrain).blocks.any { civsTerrainKey(it.position.x, it.position.z) in paidRoads } shouldBe true
 
-                val plan = s.forecastCompatibleExterior(protectPaidRoads = true).join()
+                val plan = s.forecastCompatibleExterior().join()
+                s.forecastCompatibleExterior(paidRoads).join() shouldBe plan
                 val selected = requireNotNull(s.selected)
                 val replacement = plan.plots.single { it.building.id == selected.id }
                 s.selectedRoute.any { civsTerrainKey(it.x, it.z) in paidRoads } shouldBe true
@@ -167,7 +170,7 @@ class CivsCompatibleUnpaidPlanRecoveryTest : FunSpec({
                 val mixed = conflict + ("chunks-unloaded" to "1")
                 every { CivsSettlementPlans.prepare(any(), any(), any(), any(), any(), any(), any(), any(), any()) } throws
                     CivsRejection("autonomy-layout-obstructed", mixed)
-                val failure = runCatching { s.forecastCompatibleExterior(protectPaidRoads = true).join() }.exceptionOrNull()
+                val failure = runCatching { s.forecastCompatibleExterior(s.acceptedAccess.roadColumns(s.before)).join() }.exceptionOrNull()
                 failure?.let(CivsDiagnostics::rejection)?.values shouldBe mixed
             } finally {
                 unmockkObject(CivsSettlementPlans)
@@ -1079,12 +1082,11 @@ private class InitialRecoveryScenario(val paper: MockBukkitTestRuntime, private 
         return candidate
     }
     /** Real draft/materialization and full forecast; this is detached fixture evidence, not a native World replay. */
-    fun forecastCompatibleExterior(protectPaidRoads: Boolean = false): CompletableFuture<CivSettlementPlan> {
+    fun forecastCompatibleExterior(paidRoads: Set<Long>? = null): CompletableFuture<CivSettlementPlan> {
         val shadow = city.copy(autonomy = city.autonomy!!.copy(plan = null, layoutHalfWidth = oldPlan.halfWidth))
         val remaining = oldPlan.plots.filter { it.building.id != oldTarget.id }.map { it.envelope }
         val obstacles = remaining + oldPlan.walls
         val gateSides = CivsSettlementLayout.gateConnectionObstacles(CivsSettlementLayout.frame(city))
-        val paidRoads = if (protectPaidRoads) acceptedAccess.roadColumns(city) else emptySet()
         val roads = oldPlan.routes.filterKeys { it != oldTarget.id.toString() && city.building(UUID.fromString(it)) == null }
             .values.flatten().groupBy { civsTerrainKey(it.x, it.z) }
         fun conflicts(building: CivBuilding, envelope: CivBox, terrain: CivTerraformPlan? = null): List<String> = buildList {

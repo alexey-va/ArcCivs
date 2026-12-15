@@ -514,7 +514,7 @@ internal class CivsAutonomousPlacement(
                     deferredExteriorParcel(type, deferred)))
                 access.roadColumns(nativeCity)
             else if (!infrastructure && nativeCity.inventory?.mode == CivStorageMode.PHYSICAL &&
-                nativeCity.building(buildingId)?.phase != BuildingPhase.ACTIVE && (adopted != null || initialPlan != null))
+                nativeCity.building(buildingId)?.phase != BuildingPhase.ACTIVE)
                 access.builtRoadColumns(nativeCity)
             else emptySet()
         }

@@ -220,16 +220,19 @@ class CivsService(
             commitMutation(id) { store.stageBatch(city, progress) }
         })
 
+    private fun verifyRoadReceipt(tx: CivInventoryTransaction, replay: Boolean): CompletableFuture<Unit> {
+        val source = cityPlans.verifyHallCaptures(tx, replay)
+        return if (tx.upkeep?.work?.upkeep?.waitingBatch == null) source
+        else source.thenCombine(construction.verifyRoadSite(tx)) { _, _ -> Unit }
+    }
+
     private val inventoryJournal: CivsInventoryJournal = CivsInventoryJournal(plugin, tasks, store, storage, { cities }, busy,
         unhealthy, { closed }, { city -> publish(city) }, { id, transform -> mutate(id, transform = transform) },
         ::track, { tx -> cargoRequests.validateNativeCollected(tx) }, ::resurrectionRejection, ::requestResurrectionAdmission,
         ::inventoryRetired, ::updateHealth, clock,
         verifyGateCaptures = { tx -> gateMaintenance.verifyCaptures(tx) },
-        verifyHallCaptures = { tx ->
-            val source = cityPlans.verifyHallCaptures(tx)
-            if (tx.upkeep?.work?.upkeep?.waitingBatch == null) source
-            else source.thenCombine(construction.verifyRoadSite(tx)) { _, _ -> Unit }
-        },
+        verifyHallCaptures = { tx -> verifyRoadReceipt(tx, replay = false) },
+        replayHallCaptures = { tx -> verifyRoadReceipt(tx, replay = true) },
         verifyWarehouseCaptures = { tx -> warehouseMaintenance.verifyCaptures(tx) },
         requireBufferedPickupArrival = citizens::requireStorageArrival,
         verifyAuthoredVegetationSource = { tx -> authoredVegetationRepair.verifySource(tx) },

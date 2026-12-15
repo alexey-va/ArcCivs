@@ -935,10 +935,10 @@ internal object CivsSettlementPlans {
         // Compare the entire multiset before adding projected ACTIVE warehouses or SITE walks.
         val bulk = profile.size == CivsAutonomy.completeProfile.size &&
             profile.groupingBy { it }.eachCount() == CivsAutonomy.completeProfile.groupingBy { it }.eachCount()
-        val streets = if (bulk) null else CivsTownStreets.plan(city, surface)
+        val streets = if (bulk && adopted == null) null else CivsTownStreets.plan(city, surface, templates[BuildingType.HOUSE])
         val protectedRoadColumns = when {
             deferPerimeter != null -> retained.roadColumns(city)
-            streets != null -> retained.builtRoadColumns(city)
+            streets != null || city.inventory?.mode == CivStorageMode.PHYSICAL -> retained.builtRoadColumns(city)
             else -> emptySet()
         }
         val routeObstacles = when {
@@ -1051,11 +1051,19 @@ internal object CivsSettlementPlans {
             var chosen: CivTerraformDraft? = null
             var firstAttempted: CivBuilding? = null
             val passes = buildList {
-                if (streets?.supports(current) == true) add("street")
+                if (streets?.supports(current) == true) {
+                    val useLanes = streets.supportsLanes(future, occurrence)
+                    if (useLanes && type == BuildingType.WAREHOUSE) add("lane")
+                    add("street")
+                    if (useLanes && type != BuildingType.WAREHOUSE) add("lane")
+                }
                 add("frontage")
                 if (!optional) add("infill")
             }
             for (stage in passes) {
+                val preset = stage == "street" || stage == "lane"
+                val lanes = if (stage == "lane") requireNotNull(streets).lanes(navigable, current, future, standing) else emptyList()
+                if (stage == "lane" && lanes.isEmpty()) continue
                 // Keep the same finite 64-option budget, after rejecting unusable native footprints.
                 // Otherwise the closest wet parcels can hide every dry plot farther from the square.
                 val eligible: (CivBuilding) -> Boolean = { candidate ->
@@ -1066,25 +1074,28 @@ internal object CivsSettlementPlans {
                         }).any(reachable)
                 }
                 val candidates = when (stage) {
-                    "street" -> CivsSettlementLayout.streetBays(projected, current, future, access, frame, requireNotNull(streets))
+                    "street", "lane" -> CivsSettlementLayout.streetBays(projected, current, future, access, frame,
+                        requireNotNull(streets), lanes)
                     "infill" -> CivsSettlementLayout.infill(projected, current, future, access, frame, eligible)
                     else -> CivsSettlementLayout.frontages(projected, current, future, access, frame, extendFarmFrontage, bulk, eligible)
                 }
-                if (stage == "street" && candidates.isEmpty()) continue
+                if (preset && candidates.isEmpty()) continue
                 stages["${stage}_candidates"] = candidates.size.toString()
-                val streetFeet = if (stage == "street") requireNotNull(streets).courtY else null
+                val streetFeet = if (preset) requireNotNull(streets).courtY else null
                 val options = CivsAutonomousTerraform.gradedOptions(navigable, candidates, surface, standing, streetFeet,
                     legacyForecast = bulk, rejected = { reason, at ->
                     rejected.merge(reason, 1, Int::plus)
                     rejected.merge("${stage}_footprint_$reason", 1, Int::plus)
                     if (samples.size < 4) samples += "$stage:$reason:${at.x},${at.y},${at.z}"
-                }).filter(reachable).take(if (optional || stage == "street") 8 else 64)
+                }).filter(reachable).take(if (optional || preset) 8 else 64)
                 stages["${stage}_options"] = options.size.toString()
                 for (option in CivsAutonomousTerraform.preferGentleEdges(navigable, options, surface)) {
                     if (firstAttempted == null) firstAttempted = option.building
-                    val direct = if (stage == "street") {
-                        requireNotNull(streets).route(option.building, surface, standing, protectedRoadColumns,
-                            plannedFloors) ?: continue
+                    val direct = if (preset) {
+                        val path = requireNotNull(streets).route(option.building, surface, standing, protectedRoadColumns,
+                            plannedFloors, lanes) ?: continue
+                        if (stage == "lane" || type == BuildingType.HOUSE)
+                            streets.supplyRoute(navigable, access, standing, path) else path
                     } else null
                     val draft = try { CivsAutonomousTerraform.draft(navigable, option, surface, access, routeObstacles,
                         reservedRoute = direct, preferredRoads = preferredRoads,

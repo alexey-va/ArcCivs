@@ -267,7 +267,7 @@ internal class CivsCityPlans(
     }
 
     /** Reuse the sealed projection for a fresh receipt; a restarted server reopens the retained plan journals. */
-    fun verifyHallCaptures(tx: CivInventoryTransaction): CompletableFuture<Unit> {
+    fun verifyHallCaptures(tx: CivInventoryTransaction, replay: Boolean = false): CompletableFuture<Unit> {
         val upkeep = requireNotNull(tx.upkeep?.work?.upkeep)
         val before = requireNotNull(tx.upkeep).before(tx.after)
         fun verifyColumn(routes: RetainedRoutes, upkeep: CivRoadUpkeep) {
@@ -323,9 +323,31 @@ internal class CivsCityPlans(
         }
         val generation = store.planGeneration(retainedSources[before.id]?.ids.orEmpty())
         val cached = retainedRoutes[before.id]?.takeIf { it.matchesAccess(before, generation, retainedEpoch) }
-        if (cached != null) return try { verify(cached); CompletableFuture.completedFuture(Unit) }
-            catch (failure: IllegalArgumentException) { CompletableFuture.failedFuture(failure) }
-        return loadRetainedRoutes(before).thenApply(::verify)
+        if (!replay || upkeep.stairRow == null || upkeep.stairRow.retiredGrade != null) {
+            if (cached != null) return try { verify(cached); CompletableFuture.completedFuture(Unit) }
+                catch (failure: IllegalArgumentException) { CompletableFuture.failedFuture(failure) }
+            return loadRetainedRoutes(before).thenApply(::verify)
+        }
+        val routes = cached?.let { CompletableFuture.completedFuture(it) } ?: loadRetainedRoutes(before)
+        return routes.thenCompose { current ->
+            if (current.upkeep.stairRows?.at(upkeep.floor) == upkeep.copy(waitingBatch = null)) {
+                verify(current)
+                return@thenCompose CompletableFuture.completedFuture(Unit)
+            }
+            // A restart can straddle the change of hall axis or street priority.
+            // Reopen the previous projection off-thread, then verify the exact
+            // centre, wings, generation and every original witness as usual.
+            val result = authority.tracked<Unit>()
+            CompletableFuture.supplyAsync({ CivsRoadMaintenance.formerRows(before, current.access) }, executor)
+                .whenCompleteSync(tasks) { former, failure ->
+                    if (result.isDone) return@whenCompleteSync
+                    if (records.closed) result.completeExceptionally(CivsRejection("not-ready"))
+                    else if (failure != null) result.completeExceptionally(failure)
+                    else runCatching { verify(current.copy(upkeep = requireNotNull(former))) }
+                        .fold(result::complete, result::completeExceptionally)
+                }
+            result
+        }
     }
 
     /** Queued upgrade captures are exact future geometry, never retained built access roads. */

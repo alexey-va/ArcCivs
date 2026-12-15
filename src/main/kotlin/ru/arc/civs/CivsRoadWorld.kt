@@ -254,7 +254,7 @@ internal class CivsRoadWorld(
         val retired = upkeep.stairRow?.retiredGrade
         val p = if (retired == null) upkeep.floor else {
             // The only unfinished row can be at the opposite end of the cut.
-            val walk = requireNotNull(retired.restored).single().walk
+            val walk = CivsRoadDeck.checked(city, upkeep).proof.walk
             val changed = changes.first().position
             if (walk[0].x == walk[1].x) changed.copy(x = upkeep.floor.x) else changed.copy(z = upkeep.floor.z)
         }

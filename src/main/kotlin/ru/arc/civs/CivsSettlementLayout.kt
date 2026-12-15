@@ -299,8 +299,10 @@ internal object CivsSettlementLayout {
     }
 
     fun streetBays(city: Settlement, current: CivBuilding, future: CivBuilding,
-        access: CivAutonomousAccess, frame: CivSettlementFrame, streets: CivsTownStreets): List<CivsAutonomousCandidate> =
-        selectCandidates(city, current, future, access, frame, streets.bays(current, future),
+        access: CivAutonomousAccess, frame: CivSettlementFrame, streets: CivsTownStreets,
+        lanes: List<CivsTownStreets.Lane> = emptyList()): List<CivsAutonomousCandidate> =
+        selectCandidates(city, current, future, access, frame,
+            if (lanes.isEmpty()) streets.bays(current, future) else lanes.map { it.bay },
             reserveUnbuiltStreets = true, eligible = { true }, preset = true)
 
     private fun selectCandidates(city: Settlement, current: CivBuilding, future: CivBuilding,

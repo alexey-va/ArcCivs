@@ -454,9 +454,11 @@ internal data class CivRoadUpkeepNetwork(val cityId: UUID, val worldId: UUID,
     val buildings: List<CivBuilding>, val targets: List<CivRoadUpkeep>,
     val routeOverrides: Map<String, CivRoadRouteOverride>? = null,
     val deferredDescent: CivRoadDescentDeferral? = null, val groupStairs: Boolean = false,
-    @Transient val turnRepairs: Map<CivPosition, CivRoadUpkeep> = emptyMap()) {
+    @Transient val turnRepairs: Map<CivPosition, CivRoadUpkeep> = emptyMap(),
+    @Transient private val replayFormerRows: Boolean = false) {
     // Keep individual witnesses for retained ownership and old receipts, offer jobs only to builders.
-    @Transient val stairRows = if (groupStairs) CivsRoadStairRows.compile(targets, turnRepairs) else null
+    @Transient val stairRows = if (groupStairs) CivsRoadStairRows.compile(targets, turnRepairs,
+        if (replayFormerRows) emptyList() else buildings) else null
     @Transient val jobs = stairRows?.let { rows -> targets.mapNotNull(rows::job) } ?: targets
     val waitingRepairs = jobs.filter { it.waitingRepair }
     @Transient val forkTargets = targets.filter { it.forkPartner != null }.associateBy { it.floor }
@@ -591,8 +593,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             missingSurfaces.remove(city.id)
             prepared.observedGrade = null
         }
-        if (previous == null || !previous.matches(city) ||
-            previous?.targets != prepared.targets) {
+        if (previous == null || !previous.matches(city) || previous.targets != prepared.targets) {
             releaseBuilder(city.id)
             preparedFinishes.remove(city.id)
             cursors.remove(city.id)
@@ -600,6 +601,12 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             city.workers.forEach { selected.remove(it.id) }
             gradeChecks[city.id] = ArrayDeque(gradeTargets(city, prepared))
             networkGenerations[city.id] = ++generation
+            // Report the detached schedule once per change. A candidate still needs a native capture and payment.
+            if (prepared.turnRepairs.isNotEmpty() || prepared.restoredColumns > 0) {
+                CivsDiagnostics.event("road_grade_schedule", "city" to city.id,
+                    "turn_columns" to prepared.turnRepairs.size, "restored_columns" to prepared.restoredColumns,
+                    "priority_jobs" to prepared.gradePrefix, "jobs" to prepared.jobs.size)
+            }
         } else if (previous !== prepared) prepared.waitingPass = previous.waitingPass
         awaitingGradeNetwork[city.id]?.takeIf { it.buildings == prepared.buildings && it.overrides == prepared.routeOverrides }
             ?.let { awaitingGradeNetwork.remove(city.id) }
@@ -1608,8 +1615,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             return CivsRules.validate(city.copy(stock = if (legacy) city.stock.copy(stone = city.stock.stone - 1) else city.stock,
                 workers = city.workers.map { if (it.id == worker.id) updated else it }, revision = city.revision + 1,
                 roadRouteOverrides = when {
-                    upkeep.stairRow?.retiredGrade != null -> (city.roadRouteOverrides.orEmpty() - upkeep.source.id.toString())
-                        .takeIf { it.isNotEmpty() }
+                    upkeep.stairRow?.retiredGrade != null -> CivsRoadDeck.remaining(city, upkeep)
                     upkeep.routeOverride != null -> city.roadRouteOverrides.orEmpty() + upkeep.overrides()
                     else -> city.roadRouteOverrides
                 }))
@@ -1673,7 +1679,14 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             prepare(city, CivAutonomousAccess.from(city, plans), proposeCuts, restrictTo)
 
         internal fun prepare(city: Settlement, access: CivAutonomousAccess, proposeCuts: Boolean = true,
-            restrictTo: Set<Long>? = null): CivRoadUpkeepNetwork {
+            restrictTo: Set<Long>? = null): CivRoadUpkeepNetwork = project(city, access, proposeCuts, restrictTo, false)
+
+        /** Recreate the pre-405 decision only for a sealed receipt. Never publish this view to builders. */
+        internal fun formerRows(city: Settlement, access: CivAutonomousAccess): CivRoadUpkeepNetwork =
+            project(city, access.copy(hallWitness = access.hallWitness?.copy(onAxisGrades = false)), true, null, true)
+
+        private fun project(city: Settlement, access: CivAutonomousAccess, proposeCuts: Boolean,
+            restrictTo: Set<Long>?, replayFormerRows: Boolean): CivRoadUpkeepNetwork {
             require(restrictTo == null || !proposeCuts && restrictTo.size <= 24)
             val accessContext = CivAutonomousAccessContext(city, access)
             val routeProfiles = access.routes.mapValues { CivsAutonomousTerraform.roadProfile(it.value) }
@@ -2008,13 +2021,13 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             // A paid inside corner used to keep two isolated path jobs. Reserve
             // both rows for one repair without changing any historic witness.
             val bends = if (city.inventory?.mode == CivStorageMode.PHYSICAL && restrictTo == null)
-                CivsRoadTurnFlight.repairs(city, targets, access, routeProfiles) { key ->
+                CivsRoadTurnFlight.repairs(city, targets, access, routeProfiles, replayFormerRows) { key ->
                     key in roadColumns || key in forkColumns || key in held || key in ambiguous || key in hallColumns
                 } else null
             val turns = bends?.jobs.orEmpty()
             val retiring = if (proposeCuts && city.roadRouteOverrides != null) hashSetOf<Long>() else null
             val decks = if (retiring == null) emptyList() else
-                CivsRoadDeck.repairs(city, access, routeProfiles, retiring) { key ->
+                CivsRoadDeck.repairs(city, access, routeProfiles, retiring, replayFormerRows) { key ->
                     key in roadColumns || key in forkColumns || key in held || key in ambiguous ||
                         key in hallColumns || key in unavailable
                 }
@@ -2076,7 +2089,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                     flatForks + verges + entrances.values.flatten() + remaining
             val admitted = if (unavailable.isEmpty()) ordered else ordered.filterNot { civsTerrainKey(it.floor.x, it.floor.z) in unavailable }
             return CivRoadUpkeepNetwork(city.id, city.worldId, city.buildings.toList(), admitted, city.roadRouteOverrides, deferredDescent,
-                groupStairs = city.inventory?.mode == CivStorageMode.PHYSICAL, turnRepairs = turns)
+                groupStairs = city.inventory?.mode == CivStorageMode.PHYSICAL, turnRepairs = turns, replayFormerRows = replayFormerRows)
                 .also { network ->
                     val grouping = network.stairRows
                     network.restoredColumns = decks.size + rows.count { grouping == null || grouping.job(it) != null }
