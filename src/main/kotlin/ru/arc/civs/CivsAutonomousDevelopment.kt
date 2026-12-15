@@ -929,8 +929,11 @@ internal class CivsAutonomousDevelopment(
                 }
             }.getOrElse { CompletableFuture.failedFuture<Unit>(it) }.whenCompleteSync(tasks) { _, commitFailure ->
                 if (autonomyRequests.remove(city.id, request)) {
-                    if (commitFailure == null) autonomyProgress[city.id] = CivsAutonomyView("queued", BuildingType.DECORATION, 1)
-                    else {
+                    if (commitFailure == null) {
+                        // Only a failed reservation needs backoff. The next wing owns a separate order.
+                        if (firstGarden != null) gardenRetryAt.remove(city.id)
+                        autonomyProgress[city.id] = CivsAutonomyView("queued", BuildingType.DECORATION, 1)
+                    } else {
                         val roadAdmission = CivsDiagnostics.rejection(commitFailure)?.reason == "city-busy"
                         if (!roadAdmission) developmentFinished(city.id)
                         if (firstGarden == null || roadAdmission)

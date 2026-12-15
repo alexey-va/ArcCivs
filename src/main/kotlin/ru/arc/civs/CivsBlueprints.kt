@@ -48,11 +48,11 @@ internal object CivsBlueprintGeometry {
     }
 
     fun alignment(snapshot: ArcSchematicSnapshot, placement: CivPosition, facing: Int, exactRotation: Int?,
-        fixedEntrance: CivPosition? = null): Alignment {
+        fixedEntrance: CivPosition? = null, knownPivot: ArcSchematicPoint? = null): Alignment {
         require(facing in 0..3)
         require(exactRotation == null || exactRotation in listOf(0, 90, 180, 270))
         val entry = entrance(snapshot)
-        val marker = controlMarker(snapshot)
+        val marker = knownPivot ?: controlMarker(snapshot)
         val turns = exactRotation?.div(90) ?: Math.floorMod(facing - entry.facing, 4)
         val entryOffset = rotate(ArcSchematicPoint(entry.position.x - snapshot.origin.x,
             entry.position.y - snapshot.origin.y, entry.position.z - snapshot.origin.z), turns)
@@ -139,15 +139,19 @@ class CivsBlueprints(
     }
 
     /** Encoded generated source only; decoded snapshots stay with the expiring caller and Core cache. */
-    private fun isPlanBoard(id: String) = id in CivsPlanBoardBlueprint.versions
+    private fun isBuiltin(id: String) = id in CivsPlanBoardBlueprint.versions || id == CivsHallGarden.ID
 
-    @Synchronized private fun planBoard(id: String): CompletableFuture<Builtin> {
+    private fun builtinPath(id: String) = if (id == CivsHallGarden.ID) "builtin/hall_garden/v1"
+        else "builtin/plan_board/${id.substringAfterLast('/')}"
+
+    @Synchronized private fun builtin(id: String): CompletableFuture<Builtin> {
         if (closed) return CompletableFuture.failedFuture(CivsRejection("not-ready"))
-        require(isPlanBoard(id))
+        require(isBuiltin(id))
         builtins[id]?.let { return it }
         val prepared = CompletableFuture.supplyAsync({
-            val bytes = CivsPlanBoardBlueprint.schematic(dataVersion, id)
-            val file = AtomicFileStore(capturedRoot, Path.of("builtin", "plan_board", "${id.substringAfterLast('/')}.schem"),
+            val bytes = if (id == CivsHallGarden.ID) CivsHallGarden.schematic(dataVersion)
+                else CivsPlanBoardBlueprint.schematic(dataVersion, id)
+            val file = AtomicFileStore(capturedRoot, Path.of("${builtinPath(id)}.schem"),
                 CivsStore.MAX_SCHEMATIC_BYTES.toLong(), { value: ByteArray -> value }, { it })
             file.write(bytes)
             val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -159,15 +163,15 @@ class CivsBlueprints(
     }
 
     private fun sourceSnapshot(id: String): CompletableFuture<ArcSchematicSnapshot> =
-        if (isPlanBoard(id)) planBoard(id).thenCompose {
-            captured.loadVerified("builtin/plan_board/${id.substringAfterLast('/')}", it.sha256, ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES)
+        if (isBuiltin(id)) builtin(id).thenCompose {
+            captured.loadVerified(builtinPath(id), it.sha256, ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES)
         }
         else catalog.entry(id)?.let { source.loadVerified(it.libraryId, it.hash, ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES) }
             ?: if (id.startsWith("civs/v2/") && "/workshop/" in id) CompletableFuture.failedFuture(CivsRejection("blueprint-unavailable"))
             else source.load(id, ArcSchematicContentPolicy.IGNORE_ENTITIES_AND_BIOMES)
 
     private fun sourceBytes(id: String, snapshot: ArcSchematicSnapshot): CompletableFuture<ByteArray> =
-        if (isPlanBoard(id)) planBoard(id).thenApply { it.bytes.copyOf() }
+        if (isBuiltin(id)) builtin(id).thenApply { it.bytes.copyOf() }
         else source.captureSource(catalog.entry(id)?.libraryId ?: id, snapshot.fileSha256)
 
     /** A marker lookup needs no material bill, transformed block palette or preview surface. */
@@ -337,6 +341,9 @@ class CivsBlueprints(
         prepareSource(identifier, type, level, buildingId, worldId, placement, facing, exactRotation, fixedEntrance)
     }
 
+    internal fun prepareHallGarden(buildingId: UUID, worldId: UUID, anchor: CivPosition, rotation: Int) =
+        prepareSource(CivsHallGarden.ID, BuildingType.DECORATION, 1, buildingId, worldId, anchor, rotation / 90, rotation, null)
+
     internal fun preparePlanBoardRefit(board: CivBuilding, worldId: UUID): CompletableFuture<CivBlueprint> =
         prepareSource(CivsPlanBoardBlueprint.refitId(board), board.type, board.level, board.id, worldId,
             board.anchor, board.rotation / 90, board.rotation, board.entrance).thenApply {
@@ -350,7 +357,11 @@ class CivsBlueprints(
             requireVolume(original)
             val entry = catalog.entry(id)
             if (entry != null && (entry.type != type || entry.level != level)) throw CivsRejection("blueprint-unavailable")
-            val (anchor, turns, entrance, worldControl) = CivsBlueprintGeometry.alignment(original, placement, facing, exactRotation, fixedEntrance)
+            // The generated garden has a known pivot and no control. Keep its actual
+            // air in the captured bytes, even when replacing cave air during a paste.
+            val knownPivot = if (id == CivsHallGarden.ID) original.origin else null
+            val (anchor, turns, entrance, worldControl) = CivsBlueprintGeometry.alignment(
+                original, placement, facing, exactRotation, fixedEntrance, knownPivot)
             if (entry?.workshop != null) {
                 val min = original.minimum
                 val origin = original.origin
@@ -361,7 +372,7 @@ class CivsBlueprints(
                     throw CivsRejection("control-location-changed")
             }
             sourceBytes(id, original).thenComposeAsync({ bytes ->
-                val library = if (isPlanBoard(id)) captured else source
+                val library = if (isBuiltin(id)) captured else source
                 library.transform(original, ArcSchematicTransform(turns, false)).thenComposeAsync({ transformed ->
                     val bounds = CivBox(
                         CivPosition(anchor.x + transformed.minimum.x, anchor.y + transformed.minimum.y, anchor.z + transformed.minimum.z),
@@ -390,10 +401,7 @@ class CivsBlueprints(
     }
 
     private fun preview(building: CivBuilding, worldId: UUID, snapshot: ArcSchematicSnapshot, bytes: ByteArray): CivBlueprint {
-        val cells = worldCells(snapshot, building.anchor).map { cell ->
-            if (building.type == BuildingType.DECORATION && cell.blockData.substringBefore('[') == "minecraft:structure_void")
-                cell.copy(blockData = "minecraft:air") else cell
-        }
+        val cells = worldCells(snapshot, building.anchor, decoration = building.type == BuildingType.DECORATION)
         rejectHazards(cells)
         val surface = exposedCells(cells)
         if (surface.size > 6_000) throw CivsRejection("preview-too-large")
@@ -592,8 +600,11 @@ class CivsBlueprints(
         }
 
         fun worldCells(snapshot: ArcSchematicSnapshot, anchor: CivPosition, decoration: Boolean = false): List<ArcSchematicBlock> = snapshot.blocks().map { cell ->
-            cell.copy(position = ArcSchematicPoint(cell.position.x + anchor.x, cell.position.y + anchor.y, cell.position.z + anchor.z),
-                blockData = if (decoration && cell.blockData.substringBefore('[') == "minecraft:structure_void") "minecraft:air" else cell.blockData)
+            val position = ArcSchematicPoint(cell.position.x + anchor.x, cell.position.y + anchor.y, cell.position.z + anchor.z)
+            // Decoration markers orient the source, then become ordinary air for both preview and native capture.
+            if (decoration && cell.blockData.substringBefore('[') == "minecraft:structure_void")
+                ArcSchematicBlock(position, "minecraft:air", isAir = true, isBarrier = false)
+            else cell.copy(position = position)
         }
 
         /** Curated origins are outside the box; an authored control is inside, distinct from the legacy origin control. */

@@ -1105,17 +1105,33 @@ walkers and a 20-tick retry delay per walker. A sidestep needs safe ground
 through the full arc. A narrow passage permits a short wait before normal
 travel resumes. This is best-effort separation with no new path search.
 Park visits score nearby destinations during ordinary leisure selection.
-For new plots the wide noticeboard faces the hall from the far bank of the
-cross street. The symmetry axis stays five blocks wide, with a garden on the
-other side. The board falls back to a normal plot
-if a building or a paid route obstructs both banks. When comparing new sites
+New physical towns can reserve two 7 × 12 gardens on either side of the
+town hall. Both use the longer distance from the entrance to a side wall,
+so even an offset doorway defines a single axis of symmetry. The main walk
+meets the cross street eight blocks from the exit. The board faces the exit
+with its reading point ten blocks from the door. Through traffic uses a side
+avenue. The full width of a road must clear each reserved garden. If either
+reservation fails, retry the founding plan without the pair.
+
+Existing single-garden plans keep their original plots and routes. They
+prefer a board on the other side of a five-wide avenue and can fall back
+to a normal plot if both banks are obstructed. When comparing new sites
 it checks a five-wide strip four to six blocks ahead of the entrance on the
 detached survey. A bank, drop or water where players stand to read the whole
 map adds a placement cost without reserving or editing any extra ground.
-Once the board, first house
-and core workplaces are active, a physical town can order its one reserved
-central garden through the normal construction queue. A refused attempt leaves
-ordinary growth eligible on the next turn. Existing boards and paid plots stay put.
+After the board, first house and core workplaces open, an eligible town can
+build its reserved gardens through the normal queue. Each wing has a distinct
+plot ID, captured bill and order. The second waits for the first to finish.
+A refused attempt leaves ordinary growth eligible on the next turn. Existing
+boards and paid plots stay put. The generated garden has a fixed origin and
+contains no control marker. Preview, paste and recovery use the same air cells.
+
+For level ground, the decoration bill projects to 9 wood and 142 stone per
+wing in closed Auto stock. The pair totals 18 wood and 284 stone compared
+with 15 wood and 244 stone for the previous compact acacia park. Road and
+grading work depend on the site and are excluded from this comparison.
+The change creates no player goods or payouts (0 Vault, 0 tokens, 0 XP).
+Contracts, shop transitions and catalogue prices are unchanged.
 An adopted town whose old paid board is out of view can also display a small
 north-up map and public bulletin on a free part of the hall lawn. It shares
 the main scene, costs at most twelve parts inside the same 256-part limit, and
@@ -1888,6 +1904,11 @@ that frame before the hall becomes active. Their entrance routes, paid plots,
 wall exclusions and native permissions still have to pass. When a new branch
 is redirected through a gate, its unaccepted target stays a draft during route
 search. This keeps the full three-lane stair check beside the hall and on turns.
+An unpaid gate connection must also retain the surveyed heights of paid
+shoulders, including the final approach to the entrance. During placement a
+single snow layer on an authorised unfinished bed may be cleared after the
+entire row passes validation. A read-only recovery probe never removes snow.
+Thicker snow, existing stairs and neighboring blocks retain their protection.
 
 The fallback places civic plots facing straight segments of retained streets inside the core,
 with the entire upgrade envelope and three-block street corridor reserved. The

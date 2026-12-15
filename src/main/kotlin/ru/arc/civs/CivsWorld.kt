@@ -744,6 +744,7 @@ class CivsWorld(
             checkPreservedControl()
             val after = parse(row.cells[1].after)
             var supported = 0
+            var snowfall: MutableList<Block>? = null
             val beds = row.cells.mapIndexed { lane, cell ->
                 val p = cell.position
                 checkTerrainOwnership(p)
@@ -766,7 +767,18 @@ class CivsWorld(
                             !fullTerraformSupport(bank)) rejectAt("autonomy-foundation", bed)
                     }
                 }
-                for (dy in 1..2) if (!read(p.copy(y = p.y + dy)).type.isAir) rejectAt("world-changed", bed)
+                for (dy in 1..2) {
+                    val position = p.copy(y = p.y + dy)
+                    val cover = read(position)
+                    if (cover.type.isAir) continue
+                    // A single weather layer can arrive after the approach was paid.
+                    // A saved stair, stacked snow, a carpet and the verge are never cleared.
+                    if (dy != 1 || data != CivsStreetStairs.BED || cover.type != Material.SNOW ||
+                        cover.blockData.asString != "minecraft:snow[layers=1]") rejectAt("world-changed", cover)
+                    checkTerrainOwnership(position)
+                    if (!ownerCanModify(cover)) rejectAt("lands-denied", cover)
+                    if (canAdvance != null) (snowfall ?: ArrayList<Block>(3).also { snowfall = it }).add(cover)
+                }
                 for (face in HORIZONTAL_FACES) {
                     val side = read(p.copy(x = p.x + face.modX, z = p.z + face.modZ))
                     if (!civsRoadSideSafe(side)) rejectAt("protected-terrain", side)
@@ -777,6 +789,10 @@ class CivsWorld(
             if (canAdvance != null) {
                 // All three cells must be safe before any change. Never leave a notch for a missing stair.
                 val changed = ArrayList<CivPlanBlock>(3)
+                snowfall?.let { blocks ->
+                    val air = parse("minecraft:air")
+                    for (block in blocks) writeObservedBlock(block, air)
+                }
                 for ((i, bed) in beds.withIndex()) if (bed.type == Material.COARSE_DIRT) {
                     writeObservedBlock(bed, after)
                     changed += row.cells[i]

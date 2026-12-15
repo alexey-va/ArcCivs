@@ -556,7 +556,7 @@ internal object CivsAutonomousTerraform {
             }
             val fill = if (preferLowerFill) fillAt(y) else 0L
             val alignedCourt = streetFeet != null && building.entrance.y == streetFeet &&
-                (building.schematicId == CivsParks.SMALL_PARK || building.schematicId == CivsPlanBoardBlueprint.SCHEMATIC_ID)
+                (CivsParks.isPublicGarden(building.schematicId) || building.schematicId == CivsPlanBoardBlueprint.SCHEMATIC_ID)
             if (limitFill && (if (alignedCourt) y.toLong() - lowest > COMPACT_FILL_DEPTH
                     else y.toLong() - lowest > fillDepth || fill > heights.size)) {
                 rejected("autonomy-slope", building.anchor)
@@ -584,7 +584,7 @@ internal object CivsAutonomousTerraform {
                 val drop = if (hall == null) 0 else abs(hall.y - building.entrance.y)
                 boardViewCost(building, surface) + (drop - 1).coerceAtLeast(0) * 48L
             } else 0L
-            val court = streetFeet != null && (b.type == BuildingType.PLAN_BOARD || b.schematicId == CivsParks.SMALL_PARK)
+            val court = streetFeet != null && (b.type == BuildingType.PLAN_BOARD || CivsParks.isPublicGarden(b.schematicId))
             val steps = if (court || levelFront) abs(building.entrance.y - requireNotNull(streetFeet)) else 0
             CivTerraformOption(building, earthwork + nearest * 4L + candidate.locationCost + apronCost + viewCost,
                 candidate.streetFrontage, candidate.spatialPriority + steps, gradeCost = if (preferLowerFill) earthwork else 0)
@@ -658,6 +658,15 @@ internal object CivsAutonomousTerraform {
         return cost
     }
 
+    // The full three-wide paid road outlives the forecast. Its centre cannot
+    // run flush with a reserved garden, even on a gate connector or a bend.
+    private fun streetObstacles(city: Settlement, owner: CivBuilding): List<CivBox> {
+        if (owner.schematicId != CivsHallGarden.ID) return civsRouteObstacles(city, owner)
+        val box = owner.bounds
+        return listOf(CivBox(box.min.copy(x = box.min.x - 1, z = box.min.z - 1),
+            box.max.copy(x = box.max.x + 1, z = box.max.z + 1)))
+    }
+
     fun draft(city: Settlement, option: CivTerraformOption, surface: CivTerrainSurface,
         access: CivAutonomousAccess = CivAutonomousAccess(), additionalObstacles: List<CivBox> = emptyList(),
         infrastructureFloors: Map<Long, Int> = emptyMap(), reservedRoute: List<CivPosition>? = null,
@@ -726,7 +735,7 @@ internal object CivsAutonomousTerraform {
         if (!building.type.isInfrastructure && standing.values.any { CivsAutonomousGeometry.horizontalContains(building.bounds, it) })
             throw CivsRejection("building-overlap")
         val obstacles = civsProtectedBuildings(city).filter { it.id != building.id }
-            .flatMap { civsRouteObstacles(city, it) }.distinct().toList()
+            .flatMap { streetObstacles(city, it) }.distinct().toList()
         // Port reservations own a future five-wide wall. Ordinary three-wide approaches keep one shoulder away too.
         val portObstacles = if (building.type.isInfrastructure) emptyList() else access.reservedFortificationPorts.map {
             CivBox(it.min.copy(x = it.min.x - 1, z = it.min.z - 1), it.max.copy(x = it.max.x + 1, z = it.max.z + 1))
@@ -940,11 +949,11 @@ internal object CivsAutonomousTerraform {
             // Never widen an old street in a maintenance pass or while scoring alternatives.
             if (reservedPlot && city.autonomy.plan.routes[building.id.toString()] == route) {
                 val farm = farmPlatform(building)
-                val garden by lazy { CivsStreetGrading.gardenCrossing(city, building) }
+                val crossings by lazy { CivsStreetGrading.gardenCrossings(city, building) }
                 capture += CivsStreetGrading.append(city, route, surface, columns, banks, MAXIMUM_CAPTURE_CELLS - capture) { p, walk ->
                     val key = civsTerrainKey(p.x, p.z)
                     key in profile || key in standing || key in protectedRoads || key in existingRoads || key in crossingRoadbed ||
-                        (key in preferredRoads || reserved(key)) && !(walk && garden == p) ||
+                        (key in preferredRoads || reserved(key)) && !(walk && p in crossings) ||
                         proposedPerimeter?.contains(key) == true || farm?.protects(p) == true ||
                         routeObstacles.any { CivsAutonomousGeometry.horizontalContains(it, p) }
                 }
@@ -1019,19 +1028,22 @@ internal object CivsAutonomousTerraform {
     internal fun connection(city: Settlement, building: CivBuilding, surface: CivTerrainSurface,
         access: CivAutonomousAccess, additionalObstacles: List<CivBox>,
         inspectRoute: (CivRouteSearchStats) -> Unit = {}, frontage: CivPosition? = null,
-        streets: List<CivRouteStreet> = emptyList()): List<CivPosition> {
+        streets: List<CivRouteStreet> = emptyList(), protectedRoadColumns: Set<Long> = emptySet()): List<CivPosition> {
         require(streets.size <= 8)
         val portObstacles = if (building.type.isInfrastructure) emptyList() else access.reservedFortificationPorts.map {
             CivBox(it.min.copy(x = it.min.x - 1, z = it.min.z - 1), it.max.copy(x = it.max.x + 1, z = it.max.z + 1))
         }
         val obstacles = city.buildings.filter { it.id != building.id }
-            .flatMap { civsRouteObstacles(city, it) } + additionalObstacles + portObstacles
+            .flatMap { streetObstacles(city, it) } + additionalObstacles + portObstacles
         val standing = access.standing(city, building.id)
         // Only actual previously calculated routes participate in the existing shared-road
         // discount. The preferred axes themselves never enter standing or surface authority.
         val preferred = if (streets.isEmpty()) emptySet() else access.publicRoutes(city).values.flatten()
             .mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }
-        val prepared = RoutePreparation(surface, standing, preferred, building, reserved = roadReservations(city, building))
+        // Gate alignment reroutes the *unpaid* proposal. Keep every paid shoulder
+        // and sidewalk at its captured grade, including the final approach to the door.
+        val checked = protectedRoadColumns as? LongOpenHashSet ?: LongOpenHashSet(protectedRoadColumns)
+        val prepared = RoutePreparation(surface, standing, preferred, building, checked, reserved = roadReservations(city, building))
         val arrival = frontage?.let { join ->
             val entry = building.entrance
             val length = abs(join.x - entry.x) + abs(join.z - entry.z)
@@ -1045,7 +1057,7 @@ internal object CivsAutonomousTerraform {
                 // Reconnected unpaid plots already appear as buildings in the projected city.
                 preferSharedTrunk = streets.isNotEmpty() || unpaidTerrace(city, building))
         }.firstOrNull() ?: throw CivsRejection("autonomy-no-path")
-        return freshEntranceRoute(city, building, candidate, surface, access, obstacles, standing)
+        return freshEntranceRoute(city, building, candidate, surface, access, obstacles, standing, checked)
     }
 
     internal fun freshEntranceRoute(city: Settlement, building: CivBuilding, candidate: List<CivPosition>,

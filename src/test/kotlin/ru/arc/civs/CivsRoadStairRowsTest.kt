@@ -9,6 +9,7 @@ import io.mockk.every
 import io.mockk.mockk
 import org.bukkit.Bukkit
 import org.bukkit.Material
+import org.mockbukkit.mockbukkit.block.data.BlockDataMock
 import ru.arc.core.LifecycleTaskScope
 import ru.arc.core.TestTaskScheduler
 import ru.arc.paper.testing.MockBukkitTestRuntime
@@ -130,8 +131,29 @@ class CivsRoadStairRowsTest : FunSpec({
                         verge.type shouldBe cover
                     }
                     city = city.copy(construction = order.copy(phase = ConstructionPhase.PAUSED, failure = "protected-terrain"))
+                    val cover = row.cells.take(2).map { at(it.position.copy(y = it.position.y + 1)) }
+                    // MockBukkit does not parse the layers property for snow.
+                    fun layer(n: Int): BlockDataMock = object : BlockDataMock(Material.SNOW) {
+                        override fun getAsString() = "minecraft:snow[layers=$n]"
+                        override fun getAsString(hideUnspecified: Boolean) = asString
+                        override fun clone(): BlockDataMock = layer(n)
+                    }
+                    val deep = layer(2)
+                    val snow = layer(1)
+                    val head = at(row.cells.first().position.copy(y = row.cells.first().position.y + 2))
+                    cover[0].setBlockData(snow, false)
+                    for (obstacle in listOf(deep, Bukkit.createBlockData(Material.MOSS_CARPET), Bukkit.createBlockData(Material.BARREL))) {
+                        cover[1].setBlockData(obstacle, false)
+                        run(false) shouldBe false
+                        cover[1].blockData.asString shouldBe obstacle.asString
+                    }
+                    cover[1].setBlockData(snow, false)
+                    head.type = Material.SNOW
+                    run(false) shouldBe false
+                    head.type = Material.AIR
                     run(false) shouldBe true
                     run(true) shouldBe false
+                    cover.all { it.type == Material.SNOW } shouldBe true
                     for (hazard in listOf(Material.WATER, Material.BARREL, Material.CHEST, Material.PALE_MOSS_CARPET)) {
                         verge.type = hazard
                         run(false) shouldBe false
@@ -169,6 +191,7 @@ class CivsRoadStairRowsTest : FunSpec({
                     run(true, row.copy(batch = n - 1)) shouldBe false
                     last.type = Material.WATER
                     run(true) shouldBe false
+                    cover.all { it.type == Material.SNOW } shouldBe true
                     placed.isEmpty() shouldBe true
                     row.cells.dropLast(1).all { at(it.position).type == Material.COARSE_DIRT } shouldBe true
                     last.setBlockData(Bukkit.createBlockData(row.cells.last().after), false)
@@ -176,6 +199,7 @@ class CivsRoadStairRowsTest : FunSpec({
                     run(true) shouldBe true
                     row.cells.all { at(it.position).blockData.asString == it.after } shouldBe true
                     placed shouldBe row.cells.dropLast(1)
+                    cover.all { it.type.isAir } shouldBe true
                     verge.type shouldBe Material.MOSS_CARPET
                     placed.clear()
                     run(true) shouldBe true

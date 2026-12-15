@@ -1030,7 +1030,12 @@ internal class CivsConstructionRuntime(
         }
         // The boot probe is read-only. Keep the original pause and its reason
         // when there is still an obstacle, without another write or a retry loop.
-        if (probe != null) return
+        if (probe != null) {
+            val rejection = causes.filterIsInstance<CivsRejection>().firstOrNull()
+            CivsDiagnostics.event("construction_stair_blocked", "reason" to (rejection?.reason ?: "placement-failed"),
+                "block" to rejection?.values?.get("block"))
+            return
+        }
         log("place construction $orderId", failure, cityId)
         val reason = causes.filterIsInstance<CivsRejection>().firstOrNull()?.reason
             ?: if (causes.filterIsInstance<ArcSchematicException>().any { it.reason == ArcSchematicFailure.PROTECTED_AREA }) "protected-area" else "placement-failed"

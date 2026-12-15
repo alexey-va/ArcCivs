@@ -86,7 +86,9 @@ internal object CivsSettlementLayout {
     val exteriorTypes = setOf(BuildingType.FORESTER, BuildingType.QUARRY, BuildingType.FARM)
 
     /** Before the first infrastructure receipt, prefer the largest clear bounded ring. */
-    fun frame(city: Settlement, halfWidth: Int? = city.autonomy?.layoutHalfWidth): CivSettlementFrame {
+    fun frame(city: Settlement, halfWidth: Int? = city.autonomy?.layoutHalfWidth) = frame(city, halfWidth, hallGarden = false)
+
+    fun frame(city: Settlement, halfWidth: Int?, hallGarden: Boolean): CivSettlementFrame {
         val hall = city.buildings.first { it.type == BuildingType.TOWN_HALL }
         val turns = hall.rotation / 90
         fun local(p: CivPosition) = rotate(CivPosition(p.x - city.center.x, p.y, p.z - city.center.z), -turns)
@@ -101,6 +103,8 @@ internal object CivsSettlementLayout {
         val half = halfWidth ?: adopted?.halfWidth ?: minOf(maximum, city.radius - 24).coerceAtLeast(24)
         val entry = local(hall.entrance)
         val plazaX = entry.x.coerceIn(-half + 12, half - 12)
+        // Align the gate with the left avenue. The centre line ends at the noticeboard.
+        val south = if (hallGarden) (entry.x - CivsTownStreets.SIDE).coerceIn(-half + 12, half - 12) else plazaX
         val plazaZ = (entry.z + 8).coerceIn(-half + 12, half - 12)
         val hallBack = corners(hall.bounds).minOf { local(it).z }
         val backStreet = (hallBack - 5).coerceIn(-half + 16, plazaZ - 12)
@@ -108,7 +112,7 @@ internal object CivsSettlementLayout {
         val northernFrontage = half > 56 && adopted == null
         val gates = listOf(
             CivSettlementGate(1, world(half, plazaZ), box(half - 2, plazaZ - GATE_HALF_WIDTH, half + 2, plazaZ + GATE_HALF_WIDTH)),
-            CivSettlementGate(2, world(plazaX, half), box(plazaX - GATE_HALF_WIDTH, half - 2, plazaX + GATE_HALF_WIDTH, half + 2)),
+            CivSettlementGate(2, world(south, half), box(south - GATE_HALF_WIDTH, half - 2, south + GATE_HALF_WIDTH, half + 2)),
             CivSettlementGate(3, world(-half, plazaZ), box(-half - 2, plazaZ - GATE_HALF_WIDTH, -half + 2, plazaZ + GATE_HALF_WIDTH)),
         ) + if (northernFrontage) listOf(CivSettlementGate(0, world(plazaX, -half),
             box(plazaX - GATE_HALF_WIDTH, -half - 2, plazaX + GATE_HALF_WIDTH, -half + 2))) else emptyList()
@@ -125,12 +129,12 @@ internal object CivsSettlementLayout {
             }
         }
         side(true, -half, plazaX.takeIf { northernFrontage })
-        side(true, half, plazaX)
+        side(true, half, south)
         side(false, -half, plazaZ)
         side(false, half, plazaZ)
         val streets = listOf(
             CivSettlementStreet(world(-half, plazaZ), world(half, plazaZ)),
-            CivSettlementStreet(world(plazaX, plazaZ), world(plazaX, half)),
+            CivSettlementStreet(world(south, plazaZ), world(south, half)),
             CivSettlementStreet(world(-sideStreet, backStreet), world(sideStreet, backStreet)),
             CivSettlementStreet(world(-sideStreet, backStreet), world(-sideStreet, plazaZ)),
             CivSettlementStreet(world(sideStreet, backStreet), world(sideStreet, plazaZ)),
@@ -172,6 +176,7 @@ internal object CivsSettlementLayout {
         val front = rotate(CivPosition(0, 0, 8), hall.rotation / 90)
         val square = hall.entrance.copy(x = hall.entrance.x + front.x, z = hall.entrance.z + front.z)
         val plot = center(candidate.bounds)
+        if (candidate.schematicId == CivsHallGarden.ID) return CivsHallGarden.facesCourt(hall, candidate)
         return manhattan(candidate.entrance, square) <= 16 && manhattan(plot, square) <= 23 &&
             (plot.x - hall.entrance.x) * front.x + (plot.z - hall.entrance.z) * front.z > 0
     }
@@ -300,9 +305,9 @@ internal object CivsSettlementLayout {
 
     fun streetBays(city: Settlement, current: CivBuilding, future: CivBuilding,
         access: CivAutonomousAccess, frame: CivSettlementFrame, streets: CivsTownStreets,
-        lanes: List<CivsTownStreets.Lane> = emptyList()): List<CivsAutonomousCandidate> =
+        lanes: List<CivsTownStreets.Lane> = emptyList(), wing: Int = 0): List<CivsAutonomousCandidate> =
         selectCandidates(city, current, future, access, frame,
-            if (lanes.isEmpty()) streets.bays(current, future) else lanes.map { it.bay },
+            if (wing != 0) listOf(streets.gardenWing(wing)) else if (lanes.isEmpty()) streets.bays(current, future) else lanes.map { it.bay },
             reserveUnbuiltStreets = true, eligible = { true }, preset = true)
 
     private fun selectCandidates(city: Settlement, current: CivBuilding, future: CivBuilding,
@@ -422,7 +427,7 @@ internal object CivsSettlementLayout {
         // Seed the first homes around the square. A long row should turn a corner where another frontage exists.
         val homes = if (levelStreets && current.type == BuildingType.HOUSE) neighbours.filter { it.type == BuildingType.HOUSE } else emptyList()
         val hub = if (levelStreets && current.type == BuildingType.HOUSE && homes.size < 4 &&
-            city.buildings.any { it.schematicId == CivsParks.SMALL_PARK }) center(frame.court) else null
+            city.buildings.any { CivsParks.isPublicGarden(it.schematicId) }) center(frame.court) else null
         fun outerBlock(b: CivBuilding) = if (hub != null && manhattan(b.entrance, hub) > 20) 1 else 0
         fun longRow(b: CivBuilding): Int {
             if (homes.size < 2) return 0
@@ -446,7 +451,10 @@ internal object CivsSettlementLayout {
         }
         // The map faces the player leaving the hall, across the cross street. Its eleven
         // blocks leave five clear down the centre. Paid and reserved streets still win.
-        val square = if (reserveUnbuiltStreets && current.type == BuildingType.PLAN_BOARD &&
+        val paired = city.buildings.count { it.schematicId == CivsHallGarden.ID } == 2
+        val gardenBay = preset && (current.schematicId == CivsHallGarden.ID ||
+            paired && current.type == BuildingType.PLAN_BOARD && choices.isNotEmpty())
+        val square = if (reserveUnbuiltStreets && !gardenBay && current.type == BuildingType.PLAN_BOARD &&
             current.schematicId == CivsPlanBoardBlueprint.SCHEMATIC_ID) {
             val hall = city.buildings.first { it.type == BuildingType.TOWN_HALL }
             val turns = hall.rotation / 90
@@ -467,13 +475,13 @@ internal object CivsSettlementLayout {
             legacyForecast && b.rotation != frame.rotation -> 1
             else -> 0
         }
-        // Keep both wings free until one is a garden and the other has a board.
-        // A constrained old town can still fall back to ordinary infill.
-        val readingSpace = if (!legacyForecast && reserveUnbuiltStreets && !exterior && !park && current.type != BuildingType.PLAN_BOARD &&
+        // Keep the board's sightline free even during a fallback infill search.
+        val readingSpace = if (!legacyForecast && (reserveUnbuiltStreets || paired) && !exterior && !park && current.type != BuildingType.PLAN_BOARD &&
             city.autonomy != null && city.inventory?.mode == CivStorageMode.PHYSICAL &&
             city.buildings.none { it.type == BuildingType.PLAN_BOARD }) {
             val exit = city.buildings.first { it.type == BuildingType.TOWN_HALL }.entrance
-            box(listOf(CivPosition(-15, 0, 10), CivPosition(15, 0, CivsTownStreets.COURT_END)).map { offset ->
+            val span = if (paired) 7 else 15
+            box(listOf(CivPosition(-span, 0, 10), CivPosition(span, 0, CivsTownStreets.COURT_END)).map { offset ->
                 val delta = rotate(offset, frame.rotation / 90)
                 exit.copy(x = exit.x + delta.x, z = exit.z + delta.z)
             })
@@ -488,7 +496,7 @@ internal object CivsSettlementLayout {
                 (if (exterior) !CivsAutonomousGeometry.overlaps(bounds, frame.core, 3) else
                     insideCore(frame, bounds.min, if (frame.fortified) 5 else 4) &&
                         insideCore(frame, bounds.max, if (frame.fortified) 5 else 4) &&
-                        (b in square || !CivsAutonomousGeometry.overlaps(bounds, frame.court))) &&
+                        (b in square || gardenBay || !CivsAutonomousGeometry.overlaps(bounds, frame.court))) &&
                 freeColumns(bounds) && CivsAutonomousGeometry.approach(b).all { p ->
                     city.contains(p.x, p.z) && occupied.none { contains(it, p) } && frame.wallObstacles.none { contains(it, p) }
                 } &&

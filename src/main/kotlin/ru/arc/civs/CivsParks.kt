@@ -5,7 +5,7 @@ internal object CivsParks {
     const val SMALL_PARK = "civs/v2/acacia/decorations-parks-smallpark/cfb1a1b9d54cff3b2cc3/level1"
     const val BENCH = "civs/v2/acacia/decorations-parks-bench/d00b2cf955ffcfd21556/level1"
     private val gardens = setOf(
-        SMALL_PARK,
+        SMALL_PARK, CivsHallGarden.ID,
         "civs/v2/ancientathens/decorations-parks-small_park1/6da13a10aa01a84c3f62/level1",
         "civs/v2/ancientathens/decorations-parks-small_park2/e1f66721c8c9b461e16a/level1",
         "civs/v2/ancientathens/decorations-parks-seating_area_rural/5b758eb754505b9445ac/level1",
@@ -17,15 +17,20 @@ internal object CivsParks {
 
     fun isPark(id: String) = id in gardens
 
+    fun isPublicGarden(id: String) = id == SMALL_PARK || id == CivsHallGarden.ID
+
     /** The accepted garden can follow the noticeboard, before the town finishes every outlying wall. */
     fun firstGarden(city: Settlement, plan: CivSettlementPlan): CivSettlementPlot? {
         val autonomy = city.autonomy ?: return null
         if (city.inventory?.mode != CivStorageMode.PHYSICAL || autonomy.paused ||
             autonomy.requestedWorkshop != null || plan.deferredPerimeter != null ||
-            !city.deferredConstruction.isNullOrEmpty() || city.buildings.any { it.phase != BuildingPhase.ACTIVE ||
-                isPark(it.schematicId) } || city.buildings.none { it.type == BuildingType.PLAN_BOARD }) return null
-        val park = plan.plots.singleOrNull { it.isGarden() } ?: return null
-        if (city.building(park.building.id) != null || !CivsSettlementLayout.centralPark(city, park.building) ||
+            !city.deferredConstruction.isNullOrEmpty() || city.buildings.any { it.phase != BuildingPhase.ACTIVE } ||
+            city.buildings.none { it.type == BuildingType.PLAN_BOARD }) return null
+        val park = plan.plots.firstOrNull { it.isGarden() && city.building(it.building.id) == null } ?: return null
+        // Only a completed sibling from this plan can precede the second wing.
+        if (city.buildings.any { b -> isPark(b.schematicId) && (b.schematicId != CivsHallGarden.ID ||
+                park.building.schematicId != CivsHallGarden.ID || plan.plots.none { it.isGarden() && it.building.id == b.id }) } ||
+            !CivsSettlementLayout.centralPark(city, park.building) ||
             plan.plots.any { !it.isGarden() && city.building(it.building.id) == null }) return null
         for (type in CivsAutonomy.baseProfile) {
             if (type == BuildingType.PLAN_BOARD) break

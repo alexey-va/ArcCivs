@@ -13,6 +13,7 @@ internal class CivsTownStreets private constructor(
     private val flank: Int,
     val courtY: Int = hall.entrance.y,
     private val houseDepth: Int = 9,
+    private val garden: Boolean = false,
 ) {
     enum class Pattern { AVENUE, SQUARE, TERRACE }
 
@@ -23,8 +24,22 @@ internal class CivsTownStreets private constructor(
     private fun side(p: CivPosition) = (p.x - exit.x) * front.z - (p.z - exit.z) * front.x
     private fun depth(p: CivPosition) = (p.x - exit.x) * front.x + (p.z - exit.z) * front.z
 
+    // The approach is centred on the door, even in a hall with an asymmetric upgrade lot.
+    fun withGarden() = CivsTownStreets(hall, pattern, flank, courtY, houseDepth, true)
+    fun readingGarden(): CivBox {
+        val a = point(-SIDE + 2, CROSS + 3)
+        val b = point(SIDE - 2, COURT_END + 2)
+        return CivBox(a.copy(x = minOf(a.x, b.x), z = minOf(a.z, b.z)),
+            b.copy(x = maxOf(a.x, b.x), z = maxOf(a.z, b.z)))
+    }
+    private val wingAxis = if (garden) CivsHallGarden.offset(hall) else 0
+    fun gardenWing(sign: Int): Pair<CivPosition, Int> {
+        require(garden && abs(sign) == 1)
+        return point(sign * wingAxis, CROSS - APRON) to (hall.rotation / 90)
+    }
+
     fun supports(building: CivBuilding): Boolean = when (building.type) {
-        BuildingType.DECORATION -> building.schematicId == CivsParks.SMALL_PARK
+        BuildingType.DECORATION -> CivsParks.isPublicGarden(building.schematicId)
         BuildingType.PLAN_BOARD -> building.schematicId == CivsPlanBoardBlueprint.SCHEMATIC_ID
         BuildingType.TOWN_HALL -> false
         BuildingType.GUARD_TOWER -> pattern == Pattern.SQUARE
@@ -85,7 +100,7 @@ internal class CivsTownStreets private constructor(
         val gap = 2 * houseDepth + 2 * APRON + 3
         val south = CROSS + gap
         val sign = if (pattern == Pattern.TERRACE || edge(rear, 1) <= edge(rear, -1)) flank else -1
-        val axis = sign * (edge(rear, sign) + 3)
+        val axis = sign * (if (garden) wingAxis + 6 else edge(rear, sign) + 3)
         val rearEdge = minOf(depth(rear.bounds.min), depth(rear.bounds.max))
         val back = rearStreet(city, axis, standing) ?: minOf(CROSS - gap, rearEdge - 5)
         val ribbon = approach(axis, back)
@@ -109,7 +124,7 @@ internal class CivsTownStreets private constructor(
         // The principal avenue serves the first three homes and industries before infill.
         val houses = city.buildings.count { it.type == BuildingType.HOUSE }
         fun bay(x: Int, street: Int, face: Int) {
-            val approach = if (street < 0) axis else 0
+            val approach = if (street < 0) axis else if (garden) SIDE * x.compareTo(0) else 0
             // Inside a three-wide junction, continue straight through or skip
             // the bay. A tiny sideways jog would overlap the approach or turn back.
             val column = if (abs(x - approach) < APRON) {
@@ -146,8 +161,9 @@ internal class CivsTownStreets private constructor(
                 if (i > 0) bay(southDoor, back, 1)
             }
             if (houses >= 3) {
-                bay(northDoor, south, -1)
-                bay(southDoor, south, 1)
+                val shift = if (garden) dir * SIDE else 0
+                bay(northDoor + shift, south, -1)
+                bay(southDoor + shift, south, 1)
             }
         }
     }
@@ -157,7 +173,10 @@ internal class CivsTownStreets private constructor(
         fun bay(x: Int, z: Int, turns: Int) {
             add(point(x, z) to (hall.rotation / 90 + turns) % 4)
         }
-        if (current.type == BuildingType.PLAN_BOARD) return@buildList
+        if (current.type == BuildingType.PLAN_BOARD) {
+            if (garden) bay(0, CROSS + 2, 2)
+            return@buildList
+        }
         if (current.type == BuildingType.DECORATION) {
             // The authored garden has six blocks on one side of its entrance, three on the other.
             for (sign in listOf(-1, 1)) for (offset in 9..10) bay(sign * offset, 13, 2)
@@ -176,7 +195,7 @@ internal class CivsTownStreets private constructor(
                         val near = if (sign > 0) -minOf(current.bounds.min.x, future.bounds.min.x)
                             else maxOf(current.bounds.max.x, future.bounds.max.x)
                         for (shift in -1..1)
-                            bay(sign * (4 + abs(shift)), maxOf(row + shift * 2, COURT_END + 2 + near + shift),
+                            bay(sign * ((if (garden) SIDE else 0) + 4 + abs(shift)), maxOf(row + shift * 2, COURT_END + 2 + near + shift),
                                 if (sign > 0) 1 else 3)
                     }
                 } else for (sign in listOf(-1, 1)) {
@@ -191,16 +210,16 @@ internal class CivsTownStreets private constructor(
         }
         val span = Span(current, future)
         for (sign in listOf(-1, 1)) {
-            val beside = maxOf(10, edge(hall, sign) + 6) + span.near(sign, -1)
-            val across = maxOf(18 + span.near(sign, 1), beside + span.pitch)
+            val beside = maxOf(10, if (garden) wingAxis + 9 else edge(hall, sign) + 6) + span.near(sign, -1)
+            val across = if (garden) SIDE + 4 + span.near(sign, 1) else maxOf(18 + span.near(sign, 1), beside + span.pitch)
             for (i in 0..1) {
                 bay(sign * (beside + i * span.pitch), CROSS - APRON, 0)
-                if (i == 0 || pattern == Pattern.SQUARE)
+                if (garden || i == 0 || pattern == Pattern.SQUARE)
                     bay(sign * (across + i * span.pitch), CROSS + APRON, 2)
             }
             if (pattern == Pattern.AVENUE) {
                 val near = span.near(sign, -1)
-                bay(sign * 4, maxOf(21, COURT_END + 2 + near), if (sign > 0) 1 else 3)
+                bay(sign * (if (garden) SIDE + 4 else 4), maxOf(21, COURT_END + 2 + near), if (sign > 0) 1 else 3)
             }
         }
     }
@@ -248,7 +267,17 @@ internal class CivsTownStreets private constructor(
         val path = ArrayList<CivPosition>(abs(s) + abs(d) + 12)
         var lastCrossing: Int
         var rear = false
-        if (lanes.isEmpty()) {
+        fun avenue(axis: Int, end: Int) {
+            for (i in 0..CROSS) path += point(0, i)
+            for (i in 1..abs(axis)) path += point(i * axis.compareTo(0), CROSS)
+            for (i in 1..abs(end - CROSS)) path += point(axis, CROSS + i * end.compareTo(CROSS))
+        }
+        if (garden && !cross && lanes.isEmpty() && d > CROSS && abs(s) > SIDE) {
+            val axis = SIDE * s.compareTo(0)
+            avenue(axis, d)
+            lastCrossing = path.lastIndex
+            for (i in SIDE + 1..abs(s)) path += point(i * s.compareTo(0), d)
+        } else if (lanes.isEmpty()) {
             val bend = if (cross) CROSS else d
             for (i in 0..bend) path += point(0, i)
             for (i in 1..abs(s)) path += point(i * s.compareTo(0), bend)
@@ -261,8 +290,11 @@ internal class CivsTownStreets private constructor(
             // while a wide or offset upgrade would straddle the street itself.
             if (CivsAutonomousGeometry.overlaps(approach(lane.axis, lane.street), building.bounds)) return null
             rear = lane.street < 0
-            for (i in 0..abs(lane.axis)) path += point(i * lane.axis.compareTo(0), 0)
-            for (i in 1..abs(lane.street)) path += point(lane.axis, i * lane.street.compareTo(0))
+            if (garden) avenue(lane.axis, lane.street)
+            else {
+                for (i in 0..abs(lane.axis)) path += point(i * lane.axis.compareTo(0), 0)
+                for (i in 1..abs(lane.street)) path += point(lane.axis, i * lane.street.compareTo(0))
+            }
             lastCrossing = path.lastIndex
             for (i in 1..abs(s - lane.axis)) path += point(lane.axis + (s - lane.axis).compareTo(0) * i, lane.street)
             for (i in 1..abs(d - lane.street)) path += point(s, lane.street + (d - lane.street).compareTo(0) * i)
@@ -271,7 +303,7 @@ internal class CivsTownStreets private constructor(
         val rise = target.y - courtY
         if ((building.type == BuildingType.PLAN_BOARD || building.type == BuildingType.DECORATION) && abs(rise) > 2) return null
         val length = abs(rise)
-        var earliest = if (rear) lastCrossing + 2 else CROSS + 2
+        var earliest = if (rear) lastCrossing + 2 else if (garden && d > COURT_END) CROSS + SIDE + 2 else CROSS + 2
         var latest = (if (rear) path.lastIndex - APRON else lastCrossing) - 2 - length
         if (length > 0) {
             for (i in CROSS..path.lastIndex) {
@@ -315,7 +347,8 @@ internal class CivsTownStreets private constructor(
 
     companion object {
         const val CROSS = 8
-        private const val APRON = 3
+        const val SIDE = 10
+        const val APRON = 3
         private const val PITCH = 11
         const val MAX_GRADING = 5
         const val COURT_END = 15

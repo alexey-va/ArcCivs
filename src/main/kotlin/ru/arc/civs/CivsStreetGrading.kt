@@ -11,12 +11,18 @@ internal object CivsStreetGrading {
     private val soil = CivsTerrainPolicy.PLATFORM_EDGE_GROUND.mapTo(hashSetOf()) { "minecraft:${it.name.lowercase()}" }
 
     /** The optional garden waits for its own order. Its crossing of the footway
-     * must be level now. Only the exact future floor at this one crossing can
+     * must be level now. Only the exact future floor at each crossing can
      * be shared, never an existing path, another reservation or a grass bank. */
-    fun gardenCrossing(city: Settlement, building: CivBuilding): CivPosition? {
-        val plan = city.autonomy?.plan ?: return null
-        val garden = plan.plots.singleOrNull { it.isGarden() }?.building ?: return null
-        if (garden.id == building.id || city.building(garden.id) != null) return null
+    fun gardenCrossings(city: Settlement, building: CivBuilding): List<CivPosition> {
+        val plan = city.autonomy?.plan ?: return emptyList()
+        return plan.plots.mapNotNull { plot ->
+            val garden = plot.building
+            if (plot.isGarden() && garden.id != building.id && city.building(garden.id) == null)
+                crossing(city, plan, building, garden) else null
+        }
+    }
+
+    private fun crossing(city: Settlement, plan: CivSettlementPlan, building: CivBuilding, garden: CivBuilding): CivPosition? {
         val branch = plan.routes[garden.id.toString()] ?: return null
         val hall = city.buildings.singleOrNull { it.type == BuildingType.TOWN_HALL } ?: return null
         val front = CivsAutonomousGeometry.frontage(hall)

@@ -352,6 +352,23 @@ class CivsAutonomousTerraformTest : FunSpec({
         searches.single().expanded shouldBe 0
     }
 
+    test("a gate connector retains the surveyed shoulder even on its last approach") {
+        val city = terraceCity()
+        val building = terraceBuilder(city)
+        val join = building.entrance.copy(z = 15)
+        val shoulder = civsTerrainKey(0, 17)
+        val flat = terraceSurface { _, _ -> 64 }
+        val hollow = flat.copy(columns = flat.columns + (shoulder to CivTerrainSurfaceColumn(61, true)))
+        fun connect(surface: CivTerrainSurface, paid: Set<Long>) = CivsAutonomousTerraform.connection(
+            city, building, surface, CivAutonomousAccess(), emptyList(), frontage = join, protectedRoadColumns = paid)
+        val approach = CivPosition(0, 65, 17)
+        connect(hollow, emptySet()).contains(approach) shouldBe true
+        connect(flat, setOf(shoulder)).contains(approach) shouldBe true
+        val detour = connect(hollow, setOf(shoulder))
+        detour.last() shouldBe building.entrance
+        detour.none { it.x == 0 && it.z == 17 && it.y != 62 } shouldBe true
+    }
+
     test("a source absent from the reverse field keeps the existing legal first step") {
         val city = terraceCity()
         val building = terraceBuilder(city)

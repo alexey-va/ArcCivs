@@ -163,9 +163,12 @@ internal class CivsAutonomousPlacement(
                     ?: blueprints.autonomousSource(city.style, type)
                 planTemplate(city, type, entry)
             }
-            // Optional public space uses the same verified template as manual placement. A missing
-            // park must never prevent a new settlement or change a previously adopted layout.
-            val park = if (seed == null &&
+            // New towns can reserve a matched pair from geometry alone. Previously adopted
+            // plans retain the original catalogue park, its quote and its placement.
+            val park = if (seed == null && surveyCity.autonomy?.plan == null && surveyCity.inventory?.mode == CivStorageMode.PHYSICAL &&
+                surveyCity.buildings.singleOrNull()?.type == BuildingType.TOWN_HALL)
+                CompletableFuture.completedFuture(CivsHallGarden.template to CivsHallGarden.template)
+            else if (seed == null &&
                 surveyCity.buildings.none { CivsParks.isPark(it.schematicId) } &&
                 surveyCity.autonomy?.plan?.plots.orEmpty().none { CivsParks.isPark(it.building.schematicId) } &&
                 blueprints.parks().any { it.id == CivsParks.SMALL_PARK })
@@ -901,6 +904,8 @@ internal class CivsAutonomousPlacement(
                         }
                         fortificationTemplate != null -> blueprints.prepareFortification(fortificationTemplate, buildingId, city.worldId,
                             draft.building.anchor, draft.building.rotation)
+                        type == BuildingType.DECORATION && reservation?.building?.schematicId == CivsHallGarden.ID ->
+                            blueprints.prepareHallGarden(buildingId, city.worldId, draft.building.anchor, draft.building.rotation)
                         resolvedCatalogEntry != null -> blueprints.prepareEntry(requireNotNull(resolvedCatalogEntry), buildingId, city.worldId,
                             draft.building.anchor, 2, draft.building.rotation)
                         else -> blueprints.prepare(city.style, type, level, buildingId, city.worldId,

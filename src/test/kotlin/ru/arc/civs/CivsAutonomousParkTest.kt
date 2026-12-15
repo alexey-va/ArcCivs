@@ -41,6 +41,62 @@ class CivsAutonomousParkTest : FunSpec({
         }
     }
 
+    test("new physical towns build both reserved wings once without a matching catalog or a second layout pass") {
+        serviceScenario { h ->
+            var city = settlementPlanCity().copy(worldId = h.world.uid, autonomy = CivAutonomy(layoutHalfWidth = 56),
+                inventory = CivInventory(CivStorageMode.PHYSICAL))
+            val surface = settlementPlanSurface(city)
+            val direct = Executor(Runnable::run)
+            val board = CivsSettlementPlans.at(planBoardFixtureBuilding(), CivPosition(-3, 0, -3), 0)
+                .copy(phase = BuildingPhase.CONSTRUCTING)
+            val templates = settlementPlanTemplates() + (BuildingType.PLAN_BOARD to (board to board))
+            val bill = mapOf("OAK_PLANKS" to 1L)
+            fun blueprint(building: CivBuilding) = CompletableFuture.completedFuture(
+                CivBlueprint(building, city.worldId, mockk(), emptyList(), emptyList(), byteArrayOf(1), bill))
+            every { h.blueprints.autonomousSource(any(), any()) } returns null
+            every { h.blueprints.prepare(any(), any(), any(), any(), any(), any(), any(), any(), any()) } answers {
+                val pair = templates.getValue(arg(1))
+                blueprint((if (arg<Int>(2) == 1) pair.first else pair.second).copy(id = arg(3)))
+            }
+            every { h.blueprints.prepareHallGarden(any(), any(), any(), any()) } answers {
+                blueprint(CivsSettlementPlans.at(CivsHallGarden.template, arg(2), arg(3), arg(0)))
+            }
+            every { h.worldAdapter.autonomousHeightField(any(), any(), any(), any()) } returns CompletableFuture.completedFuture(surface)
+            every { h.worldAdapter.captureTerraform(any(), any(), any(), any()) } answers {
+                val draft = arg<CivTerraformDraft>(1)
+                CompletableFuture.completedFuture(CivTerraformPlan(draft.building.bounds, emptyList(), draft.route, draft.groundY, 0, 0))
+            }
+            every { h.worldAdapter.autonomousRoute(any(), any(), any(), any(), any(), any()) } returns CompletableFuture.completedFuture(Unit)
+            CivsAutonomousPlacement(h.blueprints, h.worldAdapter, direct).use { planner ->
+                val founding = planner.plan(city).join()
+                val gardens = founding.plots.filter { it.isGarden() }
+                gardens.size shouldBe 2
+                val hut = founding.plots.single { it.building.type == BuildingType.BUILDER_HUT }.building
+                city = city.copy(buildings = city.buildings + hut.copy(phase = BuildingPhase.ACTIVE),
+                    autonomy = requireNotNull(city.autonomy).copy(plan = founding))
+                val next = CivsSettlementPlans.prepare(city, templates, surface, CivAutonomousAccess(),
+                    profile = CivsAutonomy.baseProfile)
+                next.plots.filter { it.isGarden() } shouldBe gardens
+                val ready = next.plots.filterNot { it.isGarden() }.map { it.building.copy(phase = BuildingPhase.ACTIVE) }
+                city = CivsRules.validate(city.copy(buildings = ready, autonomy = city.autonomy!!.copy(plan = next)))
+                for (garden in gardens) {
+                    CivsParks.firstGarden(city, next) shouldBe garden
+                    val design = planner.reserved(city, garden).join()
+                    val b = garden.building
+                    design.blueprint.building shouldBe b.copy(phase = BuildingPhase.CONSTRUCTING)
+                    design.terrain!!.route shouldBe founding.routes.getValue(b.id.toString())
+                    val queued = CivsRules.enqueue(CivsRules.placeSite(city, city.owner, design.blueprint.building),
+                        city.owner, b.id)
+                    queued.constructionQueue shouldBe listOf(b.id)
+                    city = CivsRules.validate(city.copy(buildings = city.buildings + b.copy(phase = BuildingPhase.ACTIVE)))
+                }
+                CivsParks.firstGarden(city, next) shouldBe null
+                verify(exactly = 2) { h.blueprints.prepareHallGarden(any(), any(), any(), any()) }
+                verify(exactly = 0) { h.blueprints.parks() }
+            }
+        }
+    }
+
     test("a finished town orders its adopted garden once and pays the captured bill through ordinary construction") {
         serviceScenario { h ->
             var city = settlementPlanCity().copy(worldId = h.world.uid, autonomy = CivAutonomy(layoutHalfWidth = 56),
@@ -74,8 +130,9 @@ class CivsAutonomousParkTest : FunSpec({
             }
             every { h.worldAdapter.autonomousRoute(any(), any(), any(), any(), any(), any()) } returns CompletableFuture.completedFuture(Unit)
             CivsAutonomousPlacement(h.blueprints, h.worldAdapter, direct).use { planner ->
-                // Reserve the square with the first hut, while the hall frontage is still open.
-                val founding = planner.plan(city).join()
+                // A saved single-park town keeps its original source even after new towns gain paired gardens.
+                val founding = CivsSettlementPlans.prepare(city, templates + (park.type to (garden to garden)),
+                    surface, CivAutonomousAccess(), profile = listOf(BuildingType.TOWN_HALL, BuildingType.BUILDER_HUT))
                 val reserved = founding.plots.single { it.building.schematicId == park.id }
                 val id = reserved.building.id
                 CivsSettlementLayout.centralPark(city, reserved.building) shouldBe true
