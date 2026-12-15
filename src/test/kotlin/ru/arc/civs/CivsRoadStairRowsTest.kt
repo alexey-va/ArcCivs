@@ -120,6 +120,27 @@ class CivsRoadStairRowsTest : FunSpec({
                 }
                 try {
                     run(true) shouldBe false
+                    // This is the fourth column, beyond the three block changes.
+                    // Thin ground cover on the bank must survive both checks.
+                    val verge = world.getBlockAt(-2, 64, 4)
+                    world.getBlockAt(-2, 63, 4).type = Material.DIRT
+                    for (cover in listOf(Material.SNOW, Material.TALL_GRASS, Material.DANDELION, Material.MOSS_CARPET)) {
+                        verge.type = cover
+                        run(false) shouldBe true
+                        verge.type shouldBe cover
+                    }
+                    city = city.copy(construction = order.copy(phase = ConstructionPhase.PAUSED, failure = "protected-terrain"))
+                    run(false) shouldBe true
+                    run(true) shouldBe false
+                    for (hazard in listOf(Material.WATER, Material.BARREL, Material.CHEST, Material.PALE_MOSS_CARPET)) {
+                        verge.type = hazard
+                        run(false) shouldBe false
+                    }
+                    verge.type = Material.MOSS_CARPET
+                    city = city.copy(construction = paused.copy(failure = "lands-denied"))
+                    run(false) shouldBe false
+                    city = city.copy(construction = order)
+                    placed.isEmpty() shouldBe true
                     val last = at(row.cells.last().position)
                     last.type = Material.BARREL
                     run(false) shouldBe false
@@ -155,6 +176,7 @@ class CivsRoadStairRowsTest : FunSpec({
                     run(true) shouldBe true
                     row.cells.all { at(it.position).blockData.asString == it.after } shouldBe true
                     placed shouldBe row.cells.dropLast(1)
+                    verge.type shouldBe Material.MOSS_CARPET
                     placed.clear()
                     run(true) shouldBe true
                     placed.isEmpty() shouldBe true

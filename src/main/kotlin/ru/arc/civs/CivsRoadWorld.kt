@@ -964,10 +964,16 @@ internal class CivsRoadWorld(
 
 }
 
-/** These ordinary plants attach below, never to the side of the changed column. */
-internal fun civsRoadSideSafe(block: Block): Boolean = block.type.isAir || naturalTerraform(block) && fullTerraformSupport(block) ||
-    civsRetainedRouteStep(block.blockData) || CivsRoadMaintenance.landing(block.blockData.asString) ||
-    block.type == Material.SHORT_GRASS || block.type == Material.FERN || block.type == Material.WILDFLOWERS ||
-    block.type == Material.LEAF_LITTER || block.type == Material.BUSH
+/** Read-only neighbours. Dry cover beside a flight is neither a tread nor a bearing. */
+internal fun civsRoadSideSafe(block: Block): Boolean {
+    val type = block.type
+    if (type.isAir) return true
+    // Pale moss can cling to the side that a stair would remove.
+    if (type == Material.PALE_MOSS_CARPET) return false
+    if (type in CivsTerrainPolicy.AUTONOMOUS_PLANTS)
+        return !block.isLiquid && (block.blockData as? Waterlogged)?.isWaterlogged != true
+    return naturalTerraform(block) && fullTerraformSupport(block) ||
+        civsRetainedRouteStep(block.blockData) || CivsRoadMaintenance.landing(block.blockData.asString)
+}
 
 private fun requireCivs(condition: Boolean, reason: String) { if (!condition) throw CivsRejection(reason) }

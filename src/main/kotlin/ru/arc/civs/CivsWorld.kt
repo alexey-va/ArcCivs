@@ -726,8 +726,9 @@ class CivsWorld(
             requireCivs(city.autonomy != null && city.pendingDeletion == null && order.id == plan.id &&
                 order.plannedBuilding == building && order.workDone == row.batch && order.batches?.stairStyle == city.style &&
                 row.matches(plan, city.style), "stale-construction")
-            if (canAdvance == null) requireCivs(payment.reservedBatch == null && order.phase in
-                setOf(ConstructionPhase.READY_TO_PLACE, ConstructionPhase.WAITING_MATERIALS), "stale-construction")
+            if (canAdvance == null) requireCivs(payment.reservedBatch == null &&
+                (order.phase == ConstructionPhase.READY_TO_PLACE || order.phase == ConstructionPhase.WAITING_MATERIALS ||
+                    CivsStreetStairs.checkPausedVerge(city, order)), "stale-construction")
             else requireCivs(payment.reservedBatch == order.workDone && order.phase == ConstructionPhase.PLACING,
                 "stale-construction")
         }

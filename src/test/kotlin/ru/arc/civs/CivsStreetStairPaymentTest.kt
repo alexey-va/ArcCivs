@@ -8,27 +8,165 @@ import java.util.concurrent.CompletableFuture
 import org.bukkit.Bukkit
 import ru.arc.paper.api.ArcSchematicSnapshot
 
+private class StairSite(h: ServiceScenario, stone: Int) {
+    init { h.world.loadChunk(0, -1) }
+    private val old = h.incrementalPlacement().city
+    val order = requireNotNull(old.construction)
+    private val route = (0..12).map { CivPosition(it, if (it < 7) 63 else 64, 0) }
+    private val caps = (-1..1).map { CivPlanBlock(CivPosition(7, 63, it), "minecraft:dirt", CivsStreetStairs.BED) }
+    private val land = CivTerraformPlan(CivBox(caps.first().position, caps.last().position), caps, route, 63, 0, 3)
+    val plan = requireNotNull(h.store.loadPlan(order.id).join()).copy(terrain = land)
+    val current = order.copy(batches = CivConstructionBatches(4, 16, true, old.style), workRequired = 4,
+        workDone = 1, workCredit = 3, blocksRequired = 8, blocksPlaced = 3, preparationWorkplace = route[5],
+        materials = order.materials.orEmpty() + CivsStreetStairs.bill)
+    val city = CivsRules.validate(old.copy(autonomy = CivAutonomy(), construction = current,
+        workers = old.workers.mapIndexed { i, w -> if (i == 0)
+            CivsEquipment.collectSupplies(w, mapOf("COBBLESTONE" to stone.toLong(), "STONE" to 1L)) else w }))
+    val row = requireNotNull(civsConstructionBatches(plan, current)[1].stair)
+    init {
+        val snapshot = mockk<ArcSchematicSnapshot>(relaxed = true)
+        every { h.store.load() } returns CompletableFuture.completedFuture(listOf(city))
+        every { h.store.loadPlan(order.id) } returns CompletableFuture.completedFuture(plan)
+        every { h.blueprints.recover(plan) } returns CompletableFuture.completedFuture(snapshot)
+        every { h.citizens.constructionReady(city.id, order.id) } returns true
+    }
+}
+
 class CivsStreetStairPaymentTest : FunSpec({
+    for (clear in listOf(false, true)) test("unpaid paused stair is rechecked once at boot, safe verge=$clear") {
+        serviceScenario(nativeGeometry = true) { h ->
+            val fixture = StairSite(h, 3)
+            val paused = fixture.current.copy(phase = ConstructionPhase.PAUSED, failure = "protected-terrain")
+            val city = CivsRules.validate(fixture.city.copy(construction = paused))
+            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(city))
+            var checks = 0
+            every { h.worldAdapter.streetStep(fixture.plan, h.owner, fixture.row, any(), any()) } answers {
+                arg<(() -> Boolean)?>(3) shouldBe null
+                checks++
+                if (clear) CompletableFuture.completedFuture(Unit)
+                else CompletableFuture.failedFuture(CivsRejection("protected-terrain"))
+            }
+            h.start()
+            h.tickUntil("check paused stair") { checks > 0 }
+            repeat(3) { h.tick() }
+            checks shouldBe 1
+            if (clear) {
+                val released = h.saves.single().first
+                released.construction shouldBe paused.copy(phase = ConstructionPhase.READY_TO_PLACE, failure = null)
+                released.workers shouldBe city.workers
+            } else {
+                h.saves.isEmpty() shouldBe true
+                h.service.settlements().single().construction shouldBe paused
+            }
+        }
+    }
+
+    test("an unloaded verge waits five seconds and a late failed recheck cannot release a changed pause") {
+        serviceScenario(nativeGeometry = true) { h ->
+            val fixture = StairSite(h, 3)
+            val paused = fixture.current.copy(phase = ConstructionPhase.PAUSED, failure = "protected-terrain")
+            val city = CivsRules.validate(fixture.city.copy(construction = paused))
+            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(city))
+            var checks = 0
+            every { h.worldAdapter.streetStep(fixture.plan, h.owner, fixture.row, any(), any()) } answers {
+                arg<(() -> Boolean)?>(3) shouldBe null
+                checks++
+                CompletableFuture.failedFuture(CivsRejection("chunk-unloaded"))
+            }
+            h.start()
+            h.tickUntil("first stair check") { checks == 1 }
+            h.time += 4_999L
+            h.tick()
+            h.saves.isEmpty() shouldBe true
+            checks shouldBe 1
+            h.time += 2L
+            h.tickUntil("delayed check after chunk wait") { checks == 2 }
+            repeat(6) { h.tick() } // The temporary failure has rearmed its timer.
+            val changed = paused.copy(failure = "lands-denied")
+            h.replaceCityInMemory(city.copy(construction = changed))
+            h.time += 5_001L
+            repeat(3) { h.tick() }
+            checks shouldBe 2
+            h.saves.isEmpty() shouldBe true
+            h.service.settlements().single().construction shouldBe changed
+        }
+    }
+
+    for (reason in listOf("chunk-capacity", "chunk-unavailable")) test("leased chunk waits before retrying verge after $reason") {
+        serviceScenario(nativeGeometry = true) { h ->
+            val fixture = StairSite(h, 3)
+            val paused = fixture.current.copy(phase = ConstructionPhase.PAUSED, failure = "protected-terrain")
+            val city = CivsRules.validate(fixture.city.copy(construction = paused))
+            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(city))
+            var checks = 0
+            every { h.worldAdapter.streetStep(fixture.plan, h.owner, fixture.row, any(), any()) } answers {
+                arg<(() -> Boolean)?>(3) shouldBe null
+                if (++checks == 1) CompletableFuture.failedFuture(CivsRejection(reason))
+                else CompletableFuture.completedFuture(Unit)
+            }
+            h.start()
+            h.tickUntil("first stair check") { checks == 1 }
+            repeat(6) { h.tick() }
+            h.time += 29_999L
+            repeat(3) { h.tick() }
+            checks shouldBe 1
+            h.saves.isEmpty() shouldBe true
+            h.time += 2L
+            h.tickUntil("resume after chunk lease") { h.saves.isNotEmpty() }
+            checks shouldBe 2
+            val released = h.saves.single().first
+            released.construction shouldBe paused.copy(phase = ConstructionPhase.READY_TO_PLACE, failure = null)
+            released.workers shouldBe city.workers
+        }
+    }
+
+    for (success in listOf(false, true)) test("late verge check success=$success cannot change a different pause") {
+        serviceScenario(nativeGeometry = true) { h ->
+            val fixture = StairSite(h, 3)
+            val paused = fixture.current.copy(phase = ConstructionPhase.PAUSED, failure = "protected-terrain")
+            val city = CivsRules.validate(fixture.city.copy(construction = paused))
+            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(city))
+            val check = CompletableFuture<Unit>()
+            var started = false
+            every { h.worldAdapter.streetStep(fixture.plan, h.owner, fixture.row, any(), any()) } answers {
+                started = true
+                check
+            }
+            h.start()
+            h.tickUntil("verge validation") { started }
+            val changed = paused.copy(failure = "lands-denied")
+            h.replaceCityInMemory(city.copy(construction = changed))
+            if (success) check.complete(Unit) else check.completeExceptionally(CivsRejection("world-changed"))
+            repeat(3) { h.tick() }
+            h.saves.isEmpty() shouldBe true
+            h.service.settlements().single().construction shouldBe changed
+        }
+    }
+
+    test("a protected building batch is not eligible just because the order contains a staircase") {
+        serviceScenario(nativeGeometry = true) { h ->
+            val fixture = StairSite(h, 3)
+            val paused = fixture.current.copy(phase = ConstructionPhase.PAUSED, failure = "protected-terrain",
+                workDone = 2, workCredit = 2, blocksPlaced = 6, materials = fixture.order.materials)
+            val city = CivsRules.validate(fixture.city.copy(construction = paused))
+            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(city))
+            h.start()
+            repeat(3) { h.tick() }
+            h.saves.isEmpty() shouldBe true
+            h.service.settlements().single().construction shouldBe paused
+            io.mockk.verify(exactly = 0) { h.worldAdapter.streetStep(any(), any(), any(), any(), any()) }
+        }
+    }
+
     for ((stone, retry) in listOf(2 to false, 3 to false, 3 to true))
         test("street row waits for both payment and chunk acknowledgement with $stone stone and retry=$retry") {
         lateinit var storage: CivsStorage
         serviceScenario(nativeGeometry = true, storageFactory = { CivsStorage(it) { emptyArray() }.also { storage = it } }) { h ->
-            h.world.loadChunk(0, -1)
-            val placement = h.incrementalPlacement()
-            val old = placement.city
-            val order = requireNotNull(old.construction)
-            val snapshot = mockk<ArcSchematicSnapshot>(relaxed = true)
-            val route = (0..12).map { CivPosition(it, if (it < 7) 63 else 64, 0) }
-            val caps = (-1..1).map { CivPlanBlock(CivPosition(7, 63, it), "minecraft:dirt", CivsStreetStairs.BED) }
-            val land = CivTerraformPlan(CivBox(caps.first().position, caps.last().position), caps, route, 63, 0, 3)
-            val plan = requireNotNull(h.store.loadPlan(order.id).join()).copy(terrain = land)
-            val current = order.copy(batches = CivConstructionBatches(4, 16, true, old.style), workRequired = 4,
-                workDone = 1, workCredit = 3, blocksRequired = 8, blocksPlaced = 3, preparationWorkplace = route[5],
-                materials = order.materials.orEmpty() + CivsStreetStairs.bill)
-            val city = CivsRules.validate(old.copy(autonomy = CivAutonomy(), construction = current,
-                workers = old.workers.mapIndexed { i, w -> if (i == 0)
-                    CivsEquipment.collectSupplies(w, mapOf("COBBLESTONE" to stone.toLong(), "STONE" to 1L)) else w }))
-            val row = requireNotNull(civsConstructionBatches(plan, current)[1].stair)
+            val fixture = StairSite(h, stone)
+            val city = fixture.city
+            val order = fixture.order
+            val row = fixture.row
+            val plan = fixture.plan
             val payments = mutableListOf<CivInventoryTransaction>()
             val events = mutableListOf<String>()
             val applied = CompletableFuture<Unit>()
@@ -39,10 +177,6 @@ class CivsStreetStairPaymentTest : FunSpec({
                 events += "saving chunks"
                 durable
             }
-            every { h.store.load() } returns CompletableFuture.completedFuture(listOf(city))
-            every { h.store.loadPlan(order.id) } returns CompletableFuture.completedFuture(plan)
-            every { h.blueprints.recover(plan) } returns CompletableFuture.completedFuture(snapshot)
-            every { h.citizens.constructionReady(city.id, order.id) } returns true
             every { h.store.saveInventoryTransaction(any()) } answers {
                 val receipt = firstArg<CivInventoryTransaction>()
                 payments += receipt

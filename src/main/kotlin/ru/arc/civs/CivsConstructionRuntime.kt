@@ -128,7 +128,10 @@ internal class CivsConstructionRuntime(
     private val terraformOperations = mutableMapOf<UUID, CompletableFuture<Unit>>()
     private val yieldedBuilderWaits = mutableMapOf<UUID, BuilderWait>()
     private val placementWaits = mutableMapOf<UUID, QueueWait>()
-    private val legacyPlacementRetries = mutableSetOf<UUID>()
+    // The order ID survives a change of hold. Only retry the exact pause we observed.
+    private val legacyPlacementRetries = mutableMapOf<UUID, CivConstruction>()
+    private val worldWaits = setOf("chunk-unloaded", "chunks-unloaded", "world-unavailable", "world-busy",
+        "chunk-unavailable", "chunk-capacity")
     private val materialTurns = CivsCityTurns()
     private var placementCursor = 0
     private data class QueueWait(val reason: String, val retryAt: Long, val delay: Long = 5_000L,
@@ -170,13 +173,16 @@ internal class CivsConstructionRuntime(
 
     fun loadLegacyRetries(records: Collection<Settlement>) {
         legacyPlacementRetries.clear()
-        legacyPlacementRetries.addAll(records.mapNotNull { city -> city.construction?.takeIf {
-            it.phase == ConstructionPhase.PAUSED && (it.failure in setOf("placement-failed", "chunk-unloaded",
-                "chunks-unloaded", "world-unavailable", "world-busy") || CivsStreetStairs.retryDeck(city, it))
-        }?.id })
+        for (city in records) {
+            val order = city.construction ?: continue
+            if (order.phase == ConstructionPhase.PAUSED && (order.failure == "placement-failed" ||
+                order.failure in worldWaits || CivsStreetStairs.retryDeck(city, order) ||
+                CivsStreetStairs.checkPausedVerge(city, order))) legacyPlacementRetries[city.id] = order
+        }
     }
 
     fun retain() {
+        legacyPlacementRetries.entries.removeIf { (cityId, order) -> cities[cityId]?.construction != order }
         constructionFocus.entries.removeIf { (cityId, focus) -> cities[cityId]?.construction?.id != focus.orderId }
         constructionSupplyNeeds.entries.removeIf { (cityId, needs) -> cities[cityId]?.construction?.id != needs.orderId }
         preparedPlans.removeIf { cityId, prepared -> cities[cityId]?.construction?.id != prepared.plan.id }
@@ -405,10 +411,14 @@ internal class CivsConstructionRuntime(
             val b = order.plannedBuilding ?: continue
             val w = plugin.server.getWorld(city.worldId) ?: continue
             if (!w.isChunkLoaded(b.entrance.x shr 4, b.entrance.z shr 4)) continue
-            if (order.phase == ConstructionPhase.PAUSED && order.id in legacyPlacementRetries) {
-                // Recheck the current paid batch once. This does not mark a
-                // single step complete or bypass its live placement checks.
-                legacyPlacementRetries -= order.id
+            if (order.phase == ConstructionPhase.PAUSED && legacyPlacementRetries.remove(city.id) == order) {
+                if (order.failure == "protected-terrain") {
+                    if (!CivsStreetStairs.checkPausedVerge(city, order)) continue
+                    // This reason also covers real protections. Reuse the normal
+                    // off-thread capture and check the row before changing state.
+                    startPlacement(city, order)
+                    continue
+                }
                 mutate(city.id) { CivsRules.retryConstruction(it, it.owner, order.id) }
                     .whenComplete { _, failure -> if (failure != null) log("resume legacy construction ${order.id}", failure, city.id) }
                 continue
@@ -510,7 +520,14 @@ internal class CivsConstructionRuntime(
         }
     }
 
+    private fun currentProbe(cityId: UUID, order: CivConstruction): Boolean {
+        val city = cities[cityId] ?: return false
+        return city.construction == order && city.pendingDeletion == null &&
+            CivsStreetStairs.checkPausedVerge(city, order)
+    }
+
     private fun startPlacement(city: Settlement, order: CivConstruction) {
+        val probe = order.takeIf { it.phase == ConstructionPhase.PAUSED }
         placing += city.id
         val run = UUID.randomUUID().also { placementRuns[city.id] = it }
         val retarget = civsAutonomousHallRetargetOrder(city) == order
@@ -553,12 +570,17 @@ internal class CivsConstructionRuntime(
             }, executor)
         }.whenCompleteSync(tasks) { recovered, failure ->
             if (closed || placementRuns[city.id] != run) return@whenCompleteSync
+            if (probe != null && !currentProbe(city.id, probe)) return@whenCompleteSync releasePlacement(city.id)
             if (failure != null) return@whenCompleteSync placementFailed(city.id, order.id, failure,
-                retryAdmission = true, preparingSchematic = true)
+                retryAdmission = true, preparingSchematic = true, probe = probe)
             if (releasePausedPreparation(city.id)) return@whenCompleteSync
             val (snapshot, access, batchPlan) = requireNotNull(recovered)
             val plan = access.plan
             val batch = access.batch
+            if (probe != null && batch?.stair == null) {
+                releasePlacement(city.id)
+                return@whenCompleteSync
+            }
             preparedPlans[city.id] = access.prepared
             val terrainBatch = batch?.preparation == true
             val validation = if (batch?.stair != null) {
@@ -569,7 +591,23 @@ internal class CivsConstructionRuntime(
             else world.revalidate(batchPlan, city.owner, terrainBatch)
             validation.whenCompleteSync(tasks) { _, validationFailure ->
                 if (closed || placementRuns[city.id] != run) return@whenCompleteSync
-                if (validationFailure != null) return@whenCompleteSync placementFailed(city.id, order.id, validationFailure)
+                if (probe != null && !currentProbe(city.id, probe)) return@whenCompleteSync releasePlacement(city.id)
+                if (validationFailure != null)
+                    return@whenCompleteSync placementFailed(city.id, order.id, validationFailure, probe = probe)
+                if (probe != null) {
+                    prepareWhenAvailable(city.id, run) { current ->
+                        if (!currentProbe(city.id, probe)) CompletableFuture.completedFuture(current)
+                        else mutate(city.id) { CivsRules.retryConstruction(it, it.owner, probe.id) }
+                    }.whenCompleteSync(tasks) { saved, problem ->
+                        if (placementRuns[city.id] != run) return@whenCompleteSync
+                        releasePlacement(city.id)
+                        if (problem != null) log("resume street row ${order.id}", problem, city.id)
+                        else if (saved?.construction?.let { it.id == probe.id && it.phase != ConstructionPhase.PAUSED } == true)
+                            CivsDiagnostics.event("construction_stair_recovered", "city" to city.id,
+                                "order" to probe.id, "batch" to probe.workDone)
+                    }
+                    return@whenCompleteSync
+                }
                 // A finished handoff only verifies the existing barrel on retry. Its active receipt owns recovery.
                 fun retryAdmission(): Boolean = !finalHallBatch || cities[city.id]?.let { current ->
                     current.construction == order && current.building(order.buildingId)?.control == plan.building.control &&
@@ -963,7 +1001,7 @@ internal class CivsConstructionRuntime(
     }
 
     private fun placementFailed(cityId: UUID, orderId: UUID, failure: Throwable,
-        retryAdmission: Boolean = false, preparingSchematic: Boolean = false) {
+        retryAdmission: Boolean = false, preparingSchematic: Boolean = false, probe: CivConstruction? = null) {
         releasePlacement(cityId)
         if (closed || cityId in unhealthy || cities[cityId]?.pendingDeletion != null || cities[cityId]?.construction?.id != orderId) return
         val causes = generateSequence(failure) { it.cause }.take(16).toList()
@@ -973,14 +1011,14 @@ internal class CivsConstructionRuntime(
             retryAdmission && causes.any { it is CivsStorageAdmissionRejected } -> "city-busy"
             preparingSchematic && (cause is RejectedExecutionException ||
                 (cause as? ArcSchematicException)?.reason == ArcSchematicFailure.BUSY) -> "planner-busy"
-            else -> causes.filterIsInstance<CivsRejection>().firstOrNull {
-                it.reason in setOf("chunk-unloaded", "chunks-unloaded", "world-unavailable", "world-busy")
-            }?.reason
+            else -> causes.filterIsInstance<CivsRejection>().firstOrNull { it.reason in worldWaits }?.reason
         }
         if (causes.filterIsInstance<ArcSchematicException>().any { it.reason == ArcSchematicFailure.WORLD_UNAVAILABLE } ||
             temporaryReason != null) {
             val reason = temporaryReason ?: "chunk-unloaded"
-            placementWaits[orderId] = QueueWait(reason, now() + 5_000L)
+            if (probe != null) legacyPlacementRetries[cityId] = probe
+            val delay = if (reason == "chunk-unavailable" || reason == "chunk-capacity") 30_000L else 5_000L
+            placementWaits[orderId] = QueueWait(reason, now() + delay, delay)
             val event = when (reason) {
                 "city-busy" -> "construction_waiting_storage"
                 "planner-busy" -> "construction_waiting_planner"
@@ -990,6 +1028,9 @@ internal class CivsConstructionRuntime(
                 "batch" to cities[cityId]?.construction?.workDone, "reason" to reason)
             return
         }
+        // The boot probe is read-only. Keep the original pause and its reason
+        // when there is still an obstacle, without another write or a retry loop.
+        if (probe != null) return
         log("place construction $orderId", failure, cityId)
         val reason = causes.filterIsInstance<CivsRejection>().firstOrNull()?.reason
             ?: if (causes.filterIsInstance<ArcSchematicException>().any { it.reason == ArcSchematicFailure.PROTECTED_AREA }) "protected-area" else "placement-failed"
@@ -1003,6 +1044,7 @@ internal class CivsConstructionRuntime(
     }
 
     override fun close() {
+        legacyPlacementRetries.clear()
         queuedAdmissions.clear()
         placementAccess.values.forEach { it.progressRetry?.cancel() }
         placementAccess.clear()

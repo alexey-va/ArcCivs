@@ -7,13 +7,20 @@ internal object CivsStreetStairs {
     const val BED = "minecraft:coarse_dirt"
     val bill = mapOf("COBBLESTONE" to 3L)
 
-    /** One boot-time retry of a pre-existing, signed autonomous street order.
-     * Manual pauses and unrelated building or water foundations stay paused. */
-    fun retryDeck(city: Settlement, order: CivConstruction): Boolean =
-        order.failure == "autonomy-foundation" && order.phase == ConstructionPhase.PAUSED &&
+    /** A pre-existing autonomous order signed for three-wide street batches. */
+    private fun pausedStreet(city: Settlement, order: CivConstruction): Boolean =
+        order.phase == ConstructionPhase.PAUSED &&
             order.workDone in 1 until order.workRequired && order.batches?.stairStyle == city.style &&
             order.payment != null && city.autonomy?.paused == false &&
             order.plannedBuilding?.let { it.level == 1 && !it.type.isInfrastructure } == true
+
+    fun retryDeck(city: Settlement, order: CivConstruction): Boolean =
+        order.failure == "autonomy-foundation" && pausedStreet(city, order)
+
+    /** Only a candidate for a read-only check. The captured batch must still
+     * prove it is a stair, and its entire live cross-section must pass. */
+    fun checkPausedVerge(city: Settlement, order: CivConstruction): Boolean =
+        order.failure == "protected-terrain" && order.payment?.reservedBatch == null && pausedStreet(city, order)
 
     data class Row(val batch: Int, val high: Int, val indices: List<Int>, val cells: List<CivPlanBlock>) {
         fun matches(plan: CivPlacementPlan, style: String): Boolean {
