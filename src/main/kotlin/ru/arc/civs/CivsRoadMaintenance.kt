@@ -1201,6 +1201,8 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         internal fun inputs(city: Settlement, work: CivWorldWork): Map<String, Long> =
             if (CivsAutonomy.legacyStock(city)) emptyMap()
             else if (work.upkeep?.raisedWalk() != null) mapOf("COBBLESTONE" to work.changes.size.toLong())
+            else if (work.upkeep?.loweredWalk() != null)
+                mapOf("COBBLESTONE" to work.changes.count { it.after != "minecraft:air" }.toLong())
             else mapOf("COBBLESTONE" to
                 (if (work.upkeep?.stairRow == null) 1L else
                     work.changes.mapTo(hashSetOf()) { civsTerrainKey(it.position.x, it.position.z) }.size.toLong()) +
@@ -1871,7 +1873,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                         val proposal = CivRoadUpkeep(city.id, city.worldId, city.owner, source.id, source, floor,
                             finish, repair.route, neighbours, repair, linkedRouteOverrides = linked.takeIf { it.isNotEmpty() },
                             previousRouteOverrides = city.roadRouteOverrides?.filterKeys { it in touched }?.takeIf { it.isNotEmpty() }, junction = witness)
-                        if (city.inventory?.mode == CivStorageMode.PHYSICAL && stair.matches(finish) &&
+                        if (city.inventory?.mode == CivStorageMode.PHYSICAL && (stair.matches(finish) || proposal.measuredDescent() != null) &&
                             CivsRoadStairRows.opening(proposal) == null) return@candidate null
                         proposal.validated(city)
                         altered.keys.forEach(held::add)

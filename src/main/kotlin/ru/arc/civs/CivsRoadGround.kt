@@ -218,6 +218,14 @@ internal object CivsRoadGrounds {
             val proof = if (measured in paid) goal.copy(priorWalk = measured.walk) else goal
             val first = capture.route.indexOf(proof.walk.first().copy(y = proof.oldFeet))
             if (first < 2 || proof.walk.size + first + 1 >= current.size) return@mapNotNull null
+            // A signed hollow under a level deck is not a request to undo the landing
+            // of an adjacent flight. Check both ends, including the block behind each
+            // future transition. Old paid sections still use their original proof.
+            if (proof.priorWalk == null && proof.walk.first().y < proof.oldFeet) {
+                val last = first + proof.walk.lastIndex
+                for (gap in 2..3) if (current.getOrNull(first - gap)?.y != proof.oldFeet ||
+                    current.getOrNull(last + gap)?.y != proof.oldFeet) return@mapNotNull null
+            }
             val next = current.toMutableList()
             proof.walk.forEachIndexed { index, p -> next[first + index] = p }
             if (current == next) return@mapNotNull null

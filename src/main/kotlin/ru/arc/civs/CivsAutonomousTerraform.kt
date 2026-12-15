@@ -255,7 +255,8 @@ internal object CivsAutonomousTerraform {
         }
     }
 
-    internal fun hallCover(state: String) = state == "minecraft:short_grass" || state == "minecraft:fern"
+    internal fun hallCover(state: String) = state == "minecraft:short_grass" || state == "minecraft:fern" ||
+        state == "minecraft:snow[layers=1]"
 
     private fun signedHallRim(cell: CivPlanBlock, cut: Boolean) =
         if (cut) air(cell.after) && cell.before.substringBefore('[') in platformGround

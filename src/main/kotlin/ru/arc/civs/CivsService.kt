@@ -984,11 +984,12 @@ class CivsService(
                 }
             } else roadMaintenance.upkeepRetired(tx.after, upkeep)
             val surfaceChange = work.changes.firstOrNull { it.position == upkeep.floor }
-            val raised = upkeep.raisedWalk() != null
+            val wholeGrade = upkeep.raisedWalk() != null || upkeep.loweredWalk() != null
             var surfaces = 0
             var foundation = 0
             for (change in work.changes) {
-                if (raised) {
+                if (wholeGrade) {
+                    if (change.after == "minecraft:air") continue
                     if (change.after == "minecraft:cobblestone") foundation++
                     else {
                         surfaces++
@@ -997,7 +998,7 @@ class CivsService(
                 } else if (change.position.y == upkeep.floor.y) surfaces++
                 else if (change.position.y < upkeep.floor.y) foundation++
             }
-            if (!raised && upkeep.after != CivsEntrancePath.GRASS) {
+            if (!wholeGrade && upkeep.after != CivsEntrancePath.GRASS) {
                 footTraffic.registerSurface(tx.cityId, upkeep.floor)
                 upkeep.stairRow?.wings?.forEach { footTraffic.registerSurface(tx.cityId, it.floor) }
             }

@@ -7,6 +7,66 @@ import io.kotest.matchers.shouldBe
 import java.util.UUID
 
 class CivsSettlementGrowthTest : FunSpec({
+    test("a cliff on a future wall leaves the first avenue and square intact while the perimeter waits") {
+        val base = growthCity()
+        val hall = base.buildings.single().copy(control = CivPosition(0, 65, -1))
+        val city = CivsAutonomy.found(base.id, base.owner, base.name, base.worldId, base.center, 96,
+            base.style, hall, 1_000).copy(inventory = CivInventory(CivStorageMode.PHYSICAL))
+        val garden = CivBuilding(UUID(982, 1), BuildingType.DECORATION, 1, CivPosition(0, 0, 0), 0,
+            CivsParks.SMALL_PARK, CivBox(CivPosition(-6, -1, -11), CivPosition(3, 5, -1)),
+            CivPosition(0, 1, 0), BuildingPhase.CONSTRUCTING)
+        val templates = growthTemplates() + (BuildingType.DECORATION to (garden to garden))
+        val profile = CivsSettlementGrowth.profile(city)
+        val flat = settlementPlanSurface(city)
+        fun grow(surface: CivTerrainSurface) = CivsSettlementPlans.prepareGrowth(city, templates, surface,
+            CivAutonomousAccess(), profile)
+        val clear = grow(flat)
+        clear.deferredPerimeter shouldBe null
+        clear.plots.count { it.isGarden() } shouldBe 1
+        for (protected in listOf(false, true)) {
+            val surface = flat.copy(columns = flat.columns.mapValues { (key, c) ->
+                val x = (key shr 32).toInt()
+                val z = key.toInt()
+                when {
+                    z < -28 && x < -5 -> CivTerrainSurfaceColumn(69, true)
+                    protected && z < -28 && x == 6 -> CivTerrainSurfaceColumn(64, false)
+                    else -> c
+                }
+            })
+            val refusal = shouldThrow<CivsRejection> {
+                CivsSettlementPlans.prepare(city, templates, surface, CivAutonomousAccess(),
+                    profile = profile, halfWidth = clear.halfWidth)
+            }
+            refusal.values["stage"] shouldBe "infrastructure"
+            refusal.values.containsKey("infrastructure-slope") shouldBe true
+            refusal.values.containsKey("protected-terrain") shouldBe protected
+            val plan = grow(surface)
+            val hut = clear.plots.single { it.building.type == BuildingType.BUILDER_HUT }.building
+            plan shouldBe clear.copy(deferredPerimeter = CivDeferredPerimeter("infrastructure", hut.id, hut.anchor))
+            val adopted = city.copy(autonomy = city.autonomy!!.copy(layoutHalfWidth = plan.halfWidth, plan = plan))
+            CivsSettlementPlans.next(adopted, BuildingType.BUILDER_HUT)?.building shouldBe hut
+            // A controlled founding hall needs these producers before it can become active.
+            var live = adopted
+            var current = plan
+            var access = CivAutonomousAccess()
+            for (type in listOf(BuildingType.BUILDER_HUT, BuildingType.FORESTER, BuildingType.QUARRY)) {
+                if (type != BuildingType.BUILDER_HUT) {
+                    current = planGrowthWithDiagnostics(live, templates, surface, access)
+                    for ((id, route) in access.routes) current.routes[id.toString()] shouldBe route
+                    live = live.copy(autonomy = live.autonomy!!.copy(layoutHalfWidth = current.halfWidth, plan = current))
+                }
+                val site = requireNotNull(CivsSettlementPlans.next(live, type)).building
+                val walk = current.routes.getValue(site.id.toString())
+                walk.last() shouldBe site.entrance
+                live = live.copy(buildings = live.buildings + site.copy(phase = BuildingPhase.ACTIVE))
+                access = access.copy(routes = access.routes + (site.id to walk))
+            }
+            CivsAutonomy.nextGoal(live)?.buildingId shouldBe hall.id
+            val missing = surface.copy(columns = surface.columns - civsTerrainKey(93, 93))
+            shouldThrow<CivsRejection> { grow(missing) }
+        }
+    }
+
     test("new Caledonia founding sizes only the first quarter for its square and the fifteen wide builder") {
         val base = growthCity()
         val hall = base.buildings.single()
@@ -174,6 +234,13 @@ class CivsSettlementGrowthTest : FunSpec({
         CivsSettlementGrowth.interior(oversized) shouldBe emptySet()
     }
 })
+
+private fun planGrowthWithDiagnostics(city: Settlement, templates: Map<BuildingType, Pair<CivBuilding, CivBuilding>>,
+    surface: CivTerrainSurface, access: CivAutonomousAccess) = try {
+    CivsSettlementPlans.prepareGrowth(city, templates, surface, access, CivsSettlementGrowth.profile(city))
+} catch (failure: CivsRejection) {
+    throw AssertionError("${CivsSettlementGrowth.profile(city)}: ${failure.reason} ${failure.values}", failure)
+}
 
 private fun growthCity(): Settlement {
     val base = settlementPlanCity()

@@ -138,11 +138,13 @@ class CivsTownStreetsTest : FunSpec({
 
     test("an actual terrace capture keeps a five-wide avenue across turf, low cover and a protected block") {
         failOnUnsupportedMockBukkitOperation {
-            MockBukkitTestRuntime.open().use { paper ->
+            MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use { paper ->
                 val world = CivsWorksiteWorldFixture("town-avenue").also(paper.server::addWorld)
                 for (cx in -2..2) for (cz in -2..2) world.loadChunk(cx, cz)
                 for (x in -20..20) for (z in -2..34) world.getBlockAt(x, 64, z).type = Material.GRASS_BLOCK
                 world.getBlockAt(2, 65, 6).type = Material.SHORT_GRASS
+                world.getBlockAt(2, 65, 7).blockData = org.bukkit.Bukkit.createBlockData("minecraft:snow[layers=1]")
+                world.getBlockAt(-2, 65, 5).blockData = org.bukkit.Bukkit.createBlockData("minecraft:snow[layers=2]")
                 world.getBlockAt(-2, 65, 8).type = Material.BARREL
                 world.getBlockAt(2, 65, 10).type = Material.DIRT
                 world.getBlockAt(2, 66, 10).type = Material.FERN
@@ -162,13 +164,14 @@ class CivsTownStreetsTest : FunSpec({
                     val edits = terrain.blocks.associate { it.position to it.after }
                     for (z in 1..13) for (x in listOf(-2, 2)) {
                         val p = CivPosition(x, 64, z)
-                        if (x == -2 && z == 8) edits.keys.none { it.x == x && it.z == z } shouldBe true
+                        if (x == -2 && (z == 5 || z == 8)) edits.keys.none { it.x == x && it.z == z } shouldBe true
                         else {
                             io.kotest.assertions.withClue("walk at $p") { edits[p] shouldBe "minecraft:andesite" }
                             (p in terrain.platformEdgeCells.orEmpty()) shouldBe true
                         }
                     }
                     edits[CivPosition(2, 65, 6)] shouldBe "minecraft:air"
+                    edits[CivPosition(2, 65, 7)] shouldBe "minecraft:air"
                     edits[CivPosition(2, 66, 10)] shouldBe "minecraft:air"
                     edits[CivPosition(2, 65, 10)] shouldBe "minecraft:air"
                     world.getBlockAt(-2, 65, 8).type shouldBe Material.BARREL
@@ -190,6 +193,41 @@ class CivsTownStreetsTest : FunSpec({
             }
         }
         return CivsAutonomousTerraform.materialize(draft, cells)
+    }
+
+    test("a thin snow layer cannot leave a two-block grass bank beside the landing") {
+        val surface = ground { x, z -> if (abs(x) >= 2 && z in 6..10) 62 else 64 }
+        val draft = build(first(), surface)
+        val cells = buildMap {
+            for (c in draft.columns) for (y in c.supportY..maxOf(c.groundY, c.surfaceY) + 2) {
+                val p = CivPosition(c.x, y, c.z)
+                val base = surface.at(c.x, c.z)!!.groundY
+                val state = when {
+                    y <= base -> "minecraft:dirt"
+                    y == base + 1 && base == 62 -> "minecraft:snow[layers=1]"
+                    else -> "minecraft:air"
+                }
+                put(p, CivTerraformCell(p, state, true, y <= base, y > base))
+            }
+        }
+        val terrain = CivsAutonomousTerraform.materialize(draft, cells)
+        val edits = terrain.blocks.associateBy { it.position }
+        for (dir in listOf(-1, 1)) {
+            val step = CivPosition(dir * 3, 63, 7)
+            val verge = CivPosition(dir * 2, 64, 7)
+            edits[verge]?.after shouldBe "minecraft:andesite"
+            edits[verge.copy(y = 63)]?.after shouldBe "minecraft:dirt"
+            edits[step]?.after shouldBe "minecraft:grass_block[snowy=false]"
+            for (p in listOf(verge, verge.copy(y = 63), step)) {
+                (p in terrain.platformEdgeCells.orEmpty()) shouldBe true
+                CivsStreetGrading.valid(draft.building, draft.route, edits.getValue(p)) shouldBe true
+            }
+        }
+        val bank = CivPosition(2, 63, 7)
+        val protected = cells + (bank to cells.getValue(bank).copy(safe = false))
+        CivsAutonomousTerraform.materialize(draft, protected).blocks.none {
+            it.position.z == 7 && it.position.x >= 2
+        } shouldBe true
     }
 
     test("a seven block hollow or bank has one common stair and a level crossing, with graded cheeks") {

@@ -721,8 +721,9 @@ class CivsStore(
                 "Ground item already has an inventory transaction"
             }
             consumedItems.admit(trustedRoot, snapshot, pending)
-            if (snapshot.platformEdge != null) {
-                if (current != snapshot.after.copy(revision = snapshot.beforeRevision)) throw CivsRejection("stale-city")
+            if (snapshot.platformEdge != null || snapshot.durableRoadGrade()) {
+                val before = snapshot.upkeep?.before(snapshot.after) ?: snapshot.after.copy(revision = snapshot.beforeRevision)
+                if (current != before) throw CivsRejection("stale-city")
                 // A split native write must recover against the exact city even before its next periodic checkpoint.
                 if ((fileRevisions[current.id] ?: -1L) < current.revision) writeCity(trustedRoot, current)
                 try {

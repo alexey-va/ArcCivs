@@ -121,6 +121,8 @@ class CivsStorage(private val plugin: Plugin,
     internal var persistPlatformEdgeNative: (CivInventoryTransaction) -> CompletableFuture<Unit> = { tx ->
         nativePersistence.persistPlatformEdge(tx)
     }
+    internal var persistRoadGradeNative: (CivInventoryTransaction, Boolean) -> CompletableFuture<Unit> =
+        { tx, before -> nativePersistence.persistRoadGrade(tx, before) }
     internal var persistStreetRowNative: (CivPlacementPlan, CivsStreetStairs.Row) -> CompletableFuture<Unit> =
         { plan, row -> nativePersistence.persistStreetRow(plan, row) }
     internal var persistCollectedNative: (CivInventoryTransaction, Boolean) -> CompletableFuture<Unit> = { tx, before ->
@@ -756,7 +758,9 @@ class CivsStorage(private val plugin: Plugin,
     }
 
     /** Read-only proof for retiring an already committed road receipt; no before or mixed endpoint is accepted. */
-    internal fun upkeepNativeApplied(transaction: CivInventoryTransaction): Boolean {
+    internal fun upkeepNativeApplied(transaction: CivInventoryTransaction): Boolean = upkeepMatches(transaction, false)
+
+    private fun upkeepMatches(transaction: CivInventoryTransaction, before: Boolean): Boolean {
         checkMain(); requireOpen()
         if (transaction.upkeep == null) return false
         transaction.validated()
@@ -782,6 +786,8 @@ class CivsStorage(private val plugin: Plugin,
             val after = try { Bukkit.createBlockData(cell.after) } catch (_: IllegalArgumentException) { return false }
             cells[cell.position] = block to after
         }
+        if (before) return classify(transaction, sources, fresh = true) !is CivInventoryApplyResult.Conflict &&
+            classifyWorld(transaction, cells, fresh = true) !is CivInventoryApplyResult.Conflict
         return classify(transaction, sources) == CivInventoryApplyResult.Applied &&
             classifyWorld(transaction, cells) == CivInventoryApplyResult.Applied
     }
@@ -1055,6 +1061,13 @@ class CivsStorage(private val plugin: Plugin,
                 return CivInventoryApplyResult.Conflict(details(transaction.after, change, "trade-container-slot-drift"))
         }
         return CivInventoryApplyResult.Applied
+    }
+
+    internal fun persistRoadGrade(tx: CivInventoryTransaction, before: Boolean): CompletableFuture<Unit> = nativeBarrier({
+        persistRoadGradeNative(tx, before)
+    }) {
+        require(tx.durableRoadGrade())
+        if (!upkeepMatches(tx, before)) throw CivsNativePersistenceRetry("Road or builder supplies changed")
     }
 
     internal fun persistPlatformEdge(tx: CivInventoryTransaction): CompletableFuture<Unit> = nativeBarrier({

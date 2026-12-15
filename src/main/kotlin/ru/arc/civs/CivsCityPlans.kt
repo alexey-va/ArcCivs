@@ -296,7 +296,16 @@ internal class CivsCityPlans(
             val row = upkeep.stairRow ?: return verifyColumn(routes, upkeep)
             // A new plan may have claimed one shoulder or changed a crossing since selection.
             require(routes.epoch == retainedEpoch && routes.generation == store.planGeneration(retainedIds(before)))
-            require(routes.upkeep.matches(before) && routes.upkeep.stairRows?.at(upkeep.floor) == upkeep.copy(waitingBatch = null))
+            require(routes.upkeep.matches(before))
+            if (!row.fullDescent && upkeep.measuredDescent() != null) {
+                // A sealed first row from before full descents can no longer be offered
+                // by the scheduler. Recheck its exact wings and original owners just
+                // like an already paid single column, including every shared approach.
+                upkeep.validated(before)
+                verifyColumn(routes, upkeep.copy(stairRow = null))
+                return
+            }
+            require(routes.upkeep.stairRows?.at(upkeep.floor) == upkeep.copy(waitingBatch = null))
             if (upkeep.routeOverride != null) verifyColumn(routes, upkeep.copy(stairRow = null))
             else for (lane in row.lanes(upkeep)) verifyColumn(routes, lane.copy(waitingBatch = upkeep.waitingBatch))
         }

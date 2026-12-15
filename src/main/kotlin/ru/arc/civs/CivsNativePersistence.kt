@@ -106,6 +106,27 @@ internal class CivsNativePersistence(
         return persistBlocks(plan.cityId, plan.id, plan.worldId, row.cells, "street-row")
     }
 
+    /** A builder may use the hut's chest as well as a personal stack. Save each loaded
+     * chunk once, even when both the road and the debit occupy that same chunk. */
+    fun persistRoadGrade(tx: CivInventoryTransaction, before: Boolean): CompletableFuture<Unit> {
+        check(Bukkit.isPrimaryThread())
+        check(!closed && tx.durableRoadGrade())
+        val world = plugin.server.getWorld(tx.after.worldId) ?: throw CivsNativePersistenceRetry("Road world is unloaded")
+        val slots = tx.changes.groupBy { (it.container.x shr 4) to (it.container.z shr 4) }
+        val cells = requireNotNull(tx.worldChanges).groupBy { (it.position.x shr 4) to (it.position.z shr 4) }
+        val targets = (cells.keys + slots.keys).map { key ->
+            val items = slots[key].orEmpty().map { change ->
+                val item = if (before) change.before else change.after
+                val proof = ItemProof(item?.let { CivResidentItem(it.material, it.amount).stack().serializeAsBytes() })
+                SlotProof(change.container, change.containerType, change.slot, proof)
+            }
+            val blocks = cells[key].orEmpty()
+            Target(key.first, key.second, false, emptyList(), items,
+                blocks = if (before) blocks.map { it.copy(after = it.before) } else blocks)
+        }
+        return persistTargets(tx.cityId, tx.id, world, targets, if (before) "road-before" else "road-after")
+    }
+
     private fun persistBlocks(city: UUID, receipt: UUID, worldId: UUID, edits: List<CivPlanBlock>,
         phase: String): CompletableFuture<Unit> {
         check(Bukkit.isPrimaryThread())
@@ -353,10 +374,11 @@ internal class CivsNativePersistence(
                     else -> error("External or oversized native record cannot be acknowledged")
                 }
             }
-            when {
-                target.entities -> verifyGround(data, target)
-                target.blocks.isNotEmpty() -> verifyBlocks(data, target)
-                else -> verifySlots(data, target)
+            if (target.entities) verifyGround(data, target)
+            else {
+                if (target.blocks.isNotEmpty()) verifyBlocks(data, target)
+                if (target.blocks.isEmpty() || target.slots.isNotEmpty() || target.absentContainers.isNotEmpty())
+                    verifySlots(data, target)
             }
         }
 

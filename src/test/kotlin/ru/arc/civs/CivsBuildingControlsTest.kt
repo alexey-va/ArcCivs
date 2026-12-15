@@ -269,6 +269,18 @@ class CivsBuildingControlsTest : FunSpec({
             val proof = CivsControlRouteProof(route)
             proof.advance(world) shouldBe null
             result(proof) shouldBe true
+            // The authored porch starts one column before the first real riser.
+            val porch = route.map { if (it.x == 7) it.copy(y = 65) else it }
+            result(CivsControlRouteProof(porch)) shouldBe true
+            val recessed = (2..6).map { CivPosition(it, if (it < 4) 64 else 65, 2) }
+            for (x in 5..6) world.getBlockAt(x, 64, 2).type = Material.STONE
+            result(CivsControlRouteProof(recessed)) shouldBe true
+            result(CivsControlRouteProof(recessed.asReversed())) shouldBe true
+            for (x in 5..6) world.getBlockAt(x, 64, 2).type = Material.AIR
+            result(CivsControlRouteProof(route.dropLast(1) + route.last().copy(y = 65))) shouldBe false
+            world.getBlockAt(7, 63, 2).type = Material.WATER
+            result(CivsControlRouteProof(porch)) shouldBe false
+            world.getBlockAt(7, 63, 2).type = Material.STONE
             world.getBlockAt(6, 64, 2).type = Material.STONE
             world.getBlockAt(6, 65, 2).type = Material.STONE
             result(CivsControlRouteProof(route)) shouldBe false

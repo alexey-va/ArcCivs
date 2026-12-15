@@ -225,15 +225,20 @@ internal class CivsInventoryJournal(
         if (receipt?.work?.upkeep?.let { it.stairRow != null || it.forkPartner != null || CivsRoadGrounds.needsProof(tx.after, it) } == true) {
             // Missing ground or shared approaches must reject fresh work before it can block recovery.
             // Hold the sealed city claim across lookup and save. Restarted receipts still recheck the journal.
+            fun admit(failure: Throwable?, persisted: Boolean) {
+                if (failure != null || closed || result.isCancelled || cities[cityId] != receipt.before(tx.after)) {
+                    storage.unlock(tx.id)
+                    busy -= cityId
+                    result.completeExceptionally(CivsRejection(if (closed) "not-ready" else "stale-worksite")
+                        .also { if (failure != null) it.initCause(failure) })
+                    updateHealth()
+                } else if (!persisted && tx.durableRoadGrade()) {
+                    runCatching { storage.persistRoadGrade(tx, before = true) }.getOrElse { CompletableFuture.failedFuture(it) }
+                        .whenCompleteSync(tasks) { _, problem -> admit(problem, true) }
+                } else saveReceipt(tx, result, proofVerified = true)
+            }
             runCatching { verifyHallCaptures(tx) }.getOrElse { CompletableFuture.failedFuture(it) }
-                .whenCompleteSync(tasks) { _, failure ->
-                    if (failure != null || closed || result.isCancelled || cities[cityId] != receipt.before(tx.after)) {
-                        storage.unlock(tx.id)
-                        busy -= cityId
-                        result.completeExceptionally(CivsRejection(if (closed) "not-ready" else "stale-worksite"))
-                        updateHealth()
-                    } else saveReceipt(tx, result, proofVerified = true)
-                }
+                .whenCompleteSync(tasks) { _, failure -> admit(failure, false) }
         } else saveReceipt(tx, result)
         return result
     }
@@ -241,7 +246,7 @@ internal class CivsInventoryJournal(
     private fun saveReceipt(tx: CivInventoryTransaction, result: CompletableFuture<Settlement>, proofVerified: Boolean = false) {
         val cityId = tx.cityId
         val id = tx.id
-        if (tx.platformEdge == null) activeRamReceipts += id
+        if (tx.platformEdge == null && !tx.durableRoadGrade()) activeRamReceipts += id
         store.saveInventoryTransaction(tx).whenCompleteSync(tasks) { _, failure ->
             if (failure != null) {
                 val admission = failure.storageAdmissionRejection()
@@ -316,8 +321,8 @@ internal class CivsInventoryJournal(
     private fun applyInventory(tx: CivInventoryTransaction, result: CompletableFuture<Settlement>?, proofVerified: Boolean = false) {
         if (closed) { result?.completeExceptionally(CivsRejection("not-ready")); return }
         val local = tx.id in localReceipts
-        val freshLocal = local && result != null
-        var nativeStarted = !freshLocal
+        val fresh = (local || tx.durableRoadGrade()) && result != null
+        var nativeStarted = !fresh
         fun fail(error: Throwable, retry: Boolean = false) {
             if (!nativeStarted) return abortUntouchedInventory(tx, result, error)
             busy -= tx.cityId
@@ -346,7 +351,7 @@ internal class CivsInventoryJournal(
                 if (tx.collected?.food != null) {
                     val state = storage.collectedBeforeState(tx)
                     if (state is CivInventoryApplyResult.Retry)
-                        return fail(CivsRejection(if (freshLocal) "storage-unavailable" else "inventory-recovery", state.values), retry = true)
+                        return fail(CivsRejection(if (fresh) "storage-unavailable" else "inventory-recovery", state.values), retry = true)
                 }
                 // This invocation has not written any native endpoint yet; fresh absence is never our own debit.
                 val failure = runCatching { requireFreshNative(tx, fence) }.exceptionOrNull()
@@ -373,7 +378,7 @@ internal class CivsInventoryJournal(
                 }.exceptionOrNull()
                 if (failure != null) return abortUntouchedInventory(tx, result, failure)
             }
-            val applied = if (freshLocal) storage.applyFreshLocal(tx) { nativeStarted = true }
+            val applied = if (fresh) storage.applyFreshLocal(tx) { nativeStarted = true }
                 else storage.reconcile(tx, persistPlayer = tx.id !in activeRamReceipts)
             when (applied) {
                 is CivInventoryApplyResult.Retry -> return fail(CivsRejection(
@@ -445,8 +450,10 @@ internal class CivsInventoryJournal(
                 // RAM mode performs the after-state check synchronously and never schedules native persistence.
                 storage.persistCollected(tx, durable = false)
                 commit()
-            } else if (tx.platformEdge != null) {
-                storage.persistPlatformEdge(tx).whenCompleteSync(tasks) { _, persistenceFailure ->
+            } else if (tx.platformEdge != null || tx.durableRoadGrade()) {
+                val persisted = if (tx.platformEdge != null) storage.persistPlatformEdge(tx)
+                    else storage.persistRoadGrade(tx, before = false)
+                persisted.whenCompleteSync(tasks) { _, persistenceFailure ->
                     if (persistenceFailure != null) fail(CivsRejection("inventory-recovery").also { it.initCause(persistenceFailure) },
                         retry = isNativePersistenceRetry(persistenceFailure))
                     else commit()
@@ -483,7 +490,7 @@ internal class CivsInventoryJournal(
         generateSequence(failure) { it.cause }.take(8).any { it is CivsNativePersistenceRetry }
 
     private fun deferNativeRecovery(tx: CivInventoryTransaction) {
-        if (tx.nativeItemFence() != null || tx.platformEdge != null || tx.id in localReceipts)
+        if (tx.nativeItemFence() != null || tx.platformEdge != null || tx.durableRoadGrade() || tx.id in localReceipts)
             inventoryRetryAt[tx.id] = now() + 5_000
     }
 

@@ -220,6 +220,8 @@ internal class CivsWorkerCommits(
         }
 
     private fun autonomousUpkeepMutation(city: Settlement, work: CivWorldWork, at: Long): CompletableFuture<Settlement> {
+        // A legacy column or row is valid for replay only. Never start a new partial cut.
+        rejectIf(work.upkeep?.measuredDescent() != null && work.upkeep.stairRow?.fullDescent != true, "stale-worksite")
         rejectIf(CivsAutonomy.legacyStock(city) && city.stock.stone <= (CivsAutonomy.nextGoal(city, blueprints::maximumLevel)?.cost?.stone ?: 0L), "materials-missing")
         val worker = city.workers.firstOrNull { it.id == work.workerId } ?: throw CivsRejection("worker-not-found")
         rejectIf(worker.completedCycles != work.cycle || worker.assignment != work.buildingId, "stale-delivery")

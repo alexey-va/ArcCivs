@@ -83,6 +83,14 @@ internal class CivsRoadWorld(
                     return null
                 return offer(city, world, worker, upkeep, complete, rejectedStandings, waitingSite, false, emptyMap())
             }
+            upkeep.loweredWalk()?.let { cut ->
+                val complete = cut.loweredChanges(city.style) { at ->
+                    if (at.y !in world.minHeight until world.maxHeight || !world.isChunkLoaded(at.x shr 4, at.z shr 4) ||
+                        waitingSite?.outside(at) == false) null
+                    else world.getBlockAt(at.x, at.y, at.z).blockData.asString
+                } ?: return null
+                return offer(city, world, worker, upkeep, complete, rejectedStandings, waitingSite, false, emptyMap())
+            }
             val changes = arrayListOf<CivPlanBlock>()
             for (lane in row.lanes(upkeep)) {
                 if (waitingSite?.outside(lane.floor) == false) return null
@@ -233,7 +241,11 @@ internal class CivsRoadWorld(
         // An active building and its planned upgrade can share an ID but have different bounds.
         val protectedBounds by lazy(LazyThreadSafetyMode.NONE) { IdentityHashMap<CivBuilding, CivBox>() }
         val standingHeights = listOf(1, 0, 2, 3) + if (foundation) listOf(-1, -2, -3) else emptyList()
-        val offsets = if (upkeep.stairRow == null) SIDES else ROW_STANDS
+        val offsets = when {
+            upkeep.stairRow == null -> SIDES
+            upkeep.loweredWalk() != null -> CUT_STANDS
+            else -> ROW_STANDS
+        }
         for (dy in standingHeights) for ((dx, dz) in offsets) {
             val standing = CivPosition(p.x + dx, p.y + dy, p.z + dz)
             if (upkeep.stairRow != null && changes.any { it.position.x == standing.x && it.position.z == standing.z }) continue
@@ -262,6 +274,8 @@ internal class CivsRoadWorld(
     private companion object {
         val SIDES = listOf(1 to 0, 0 to 1, -1 to 0, 0 to -1)
         val ROW_STANDS = SIDES + listOf(-1 to 1, 1 to 1, -1 to -1, 1 to -1)
+        // The entire first row and the lip behind it belong to the same payment.
+        val CUT_STANDS = SIDES.map { (x, z) -> x * 2 to z * 2 }
     }
 
     /** Sealed receipts recheck native authority on both first application and recovery. No arrival fiction. */
@@ -276,7 +290,7 @@ internal class CivsRoadWorld(
         val row = upkeep.stairRow
         if (row == null) return validateColumn(city, upkeep, work, null)
         val projected = work.changes.associateBy { it.position }
-        if (upkeep.raisedWalk() != null) {
+        if (upkeep.raisedWalk() != null || upkeep.loweredWalk() != null) {
             // The full cut already checks every original cap, clearance, claim and
             // both walking directions. Fresh work must also prove the exact images.
             val world = plugin.server.getWorld(city.worldId) ?: throw CivsRejection("world-unloaded")
@@ -286,6 +300,14 @@ internal class CivsRoadWorld(
                 val cell = world.getBlockAt(p.x, p.y, p.z)
                 val now = cell.blockData.asString
                 requireCivs(now == before || now == after, "world-changed")
+                if (now != after && after != "minecraft:air" && after != "minecraft:cobblestone") {
+                    for ((dx, dz) in SIDES) {
+                        val x = p.x + dx
+                        val z = p.z + dz
+                        requireCivs(world.isChunkLoaded(x shr 4, z shr 4), "chunks-unloaded")
+                        requireCivs(civsRoadSideSafe(world.getBlockAt(x, p.y, z)), "protected-terrain")
+                    }
+                }
                 requireCivs(canModify(city.owner, cell, Bukkit.createBlockData(after).material), "lands-denied")
             }
         }

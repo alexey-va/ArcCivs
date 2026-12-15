@@ -1881,6 +1881,14 @@ for an accepted order. The older complete 34-site forecast keeps its original
 search order because unfinished orders can depend on that geometry.
 Each immutable layout frame shares a single interior flood fill across its plots.
 
+On a complete founding survey, a steep or protected future wall can wait when
+the hall, hut and optional garden already fit. Retain the checked street and mark
+the unbuilt perimeter as deferred. The first forester and quarry can then reuse
+that frame before the hall becomes active. Their entrance routes, paid plots,
+wall exclusions and native permissions still have to pass. When a new branch
+is redirected through a gate, its unaccepted target stays a draft during route
+search. This keeps the full three-lane stair check beside the hall and on turns.
+
 The fallback places civic plots facing straight segments of retained streets inside the core,
 with the entire upgrade envelope and three-block street corridor reserved. The
 frontage preference survives terrain-option sorting. A facing plot connects with
@@ -2062,9 +2070,21 @@ third. A missing witness or protected block cannot reduce the required width.
 The builder checks the entire row, stands outside it and pays only for the
 unfinished columns. Full rows share one receipt. Recovery still accepts older
 single-column receipts, and verifies the retained network for new rows.
-An optional lift of an existing flat section opens in one receipt for at most
-eight measured rows. Apply each lane in order so the other lanes remain open.
-Longer optional lifts leave the existing grade alone.
+An optional change to the height of a signed flat section fits in one receipt
+for at most eight measured rows. Lowering includes both three-wide transitions.
+Keep clear landings at both ends. Never lower a single path block behind a
+crest where a player would face a 17/16 step. Apply each lane in order so the
+other two remain open. Longer optional changes leave the existing grade alone.
+The charge for a descent is one cobblestone per finished column including
+both lips, with no charge for the removed cover. A lift also pays for bedding.
+Prior one-column and first-row receipts keep their own width, debit and replay.
+
+Only these whole-section changes need an extra durable grade receipt. Check
+the affected blocks and any debited builder slots on disk before accepting
+the payment. Save the exact before-city and intent before the first block.
+After the native writes, check the affected chunks again before publishing
+the new walk and retiring the receipt. The two passes each save at most one
+loaded holder per tick. Ordinary surface maintenance keeps its RAM checkpoint.
 
 On a new, reserved physical street the builder first finishes a continuous
 coarse dirt bed. Where the accepted survey covers all three new caps, a
@@ -2099,7 +2119,9 @@ the hall allow up to seven. The optional pass captures at most 640
 additional cells, plus bounded neighbour checks. Every changed block uses the
 ordinary construction journal and is rechecked before a write. Retained
 footways come only from the accepted survey and remain protected when a new
-branch crosses them. This adds no periodic road painting or terrain survey.
+branch crosses them. A single snow layer is removable surface cover on the
+graded verge. Thicker snow and unverified support still veto that column.
+This adds no periodic road painting or terrain survey.
 
 On a new street the grader may join two sustained levels over a short dry
 gap of up to five rows. It keeps both outer landings and excludes turns,

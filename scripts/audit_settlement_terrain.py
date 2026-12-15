@@ -123,13 +123,88 @@ def roads(scan, area):
     return coverage, findings
 
 
+def incomplete_stair_rows(straight, top, paved):
+    """Look across a flight, including an empty middle between two aligned treads.
+
+    Both three-wide landings must be visible in this scan. Allow another stair
+    on either landing, but require pavement to distinguish a street from a roof.
+    """
+    complete, possible = set(), {}
+    for (x, z), (y, facing) in straight.items():
+        dx, dz = FACING[facing]
+        sx, sz = abs(dz), abs(dx)
+        name = top[x, z]["name"]
+        for offset in (-1, 0, 1):
+            row = tuple((x + i*sx, z + i*sz) for i in range(offset-1, offset+2))
+            matching = tuple(p for p in row if straight.get(p) == (y, facing) and top[p]["name"] == name)
+            if len(matching) == 3:
+                complete.update(row)
+                continue
+            gaps = [p for p in row if p not in matching]
+            if any(p not in top or top[p]["y"] not in (y-1, y) for p in gaps):
+                continue
+            if any(p not in paved and not (top[p]["name"].endswith("_stairs")
+                    and (top[p].get("properties") or {}).get("facing") in FACING) for p in gaps):
+                continue
+            low = [(a-dx, b-dz) for a, b in row]
+            high = [(a+dx, b+dz) for a, b in row]
+            if not any(p in paved for p in low + high):
+                continue
+            if not all(p in paved and paved[p]["y"] == y-1 or straight.get(p) == (y-1, facing) for p in low):
+                continue
+            if not all(p in paved and paved[p]["y"] == y or straight.get(p) == (y+1, facing) for p in high):
+                continue
+            if len(matching) == 1:
+                # One tread does not establish a width. Require a bounded path
+                # and two visible pavement cells, never infer them from air.
+                a, b = low[1]
+                edges = [(a + sign*2*sx, b + sign*2*sz) for sign in (-1, 1)]
+                if not all(p in paved for p in low + gaps) or not all(
+                        p in top and top[p]["name"] in SOIL - PAVEMENT for p in edges):
+                    continue
+            # At a wide junction both edges can be paved. Prefer the actual
+            # recess or a conflicting stair over a flush shoulder.
+            rank = (sum(top[p]["y"] for p in gaps), sum(p in paved for p in gaps), row)
+            if matching not in possible or rank < possible[matching][0]:
+                possible[matching] = rank, dict(kind="incomplete_stair_row", evidence="review",
+                    at=xyz(top[matching[0]]), facing=facing, material=name, aligned=len(matching),
+                    gaps=[xyz(top[p]) for p in gaps])
+    for group in sorted(possible, key=lambda g: (-len(g), g)):
+        if complete.isdisjoint(group):
+            yield possible[group][1]
+            complete.update(group)
+
+
+def stair_crests(straight, top, paved):
+    """Look for a three-wide rise immediately followed by a descent, without a landing."""
+    for (x, z), (y, facing) in sorted(straight.items()):
+        # Inspect a pair from one side only. Both outer rows must be observed.
+        if facing not in ("east", "south"):
+            continue
+        dx, dz = FACING[facing]
+        reverse = "west" if dx else "north"
+        def row(i):
+            return [(x+i*dx+l*dz, z+i*dz-l*dx) for l in (-1, 0, 1)]
+        if not (all(straight.get(p) == (y, facing) for p in row(0))
+                and all(straight.get(p) == (y, reverse) for p in row(1))):
+            continue
+        if not any(p in paved for p in row(-1) + row(2)):
+            continue
+        if all((p in paved and paved[p]["y"] in (y-1, y)) or straight.get(p) == (y-1, direction)
+               for i, direction in ((-1, facing), (2, reverse)) for p in row(i)):
+            yield dict(kind="stair_crest", evidence="review", at=xyz(top[x, z]),
+                       adjacent=xyz(top[x+dx, z+dz]), facing=facing)
+
+
 def stair_checks(stairs, top, material, paved, area):
     straight = {}
     for p, stair in stairs.items():
         props = stair.get("properties") or {}
         if (props.get("shape", "straight") == "straight" and props.get("half", "bottom") == "bottom"
-                and props.get("facing") in FACING):
+                and props.get("waterlogged") not in (True, "true") and props.get("facing") in FACING):
             straight[p] = stair["y"], props["facing"]
+    yield from incomplete_stair_rows(straight, top, paved)
+    yield from stair_crests(straight, top, paved)
     for (x, z), step in sorted(straight.items()):
         stair = stairs[x, z]
         height, facing = step
@@ -139,12 +214,14 @@ def stair_checks(stairs, top, material, paved, area):
         if foot and foot["name"] in PAVEMENT and foot["y"] == height - 1:
             approach = paved.get((x - 2*dx, z - 2*dz))
             edges = [paved.get((x - dx + sign*dz, z - dz + sign*dx)) for sign in (-1, 1)]
-            if approach and approach["y"] == foot["y"] and all(edges):
+            if approach and approach["y"] in (foot["y"], height) and all(edges):
                 high = [edge for edge in edges if edge["y"] == height]
                 notch = len(high) == 2
+                if notch and approach["y"] == height:
+                    high.append(approach)
                 # One of the two shoulders can already be paved at the lower grade.
                 # Require the entire upper row and the landing behind the displaced tread.
-                if len(high) == 1 and min(edge["y"] for edge in edges) == foot["y"]:
+                if len(high) == 1 and approach["y"] == foot["y"] and min(edge["y"] for edge in edges) == foot["y"]:
                     upper = [paved.get((x + sign*dz, z - sign*dx)) for sign in (-1, 1)]
                     upper.append(paved.get((x + dx, z + dz)))
                     notch = all(b and b["y"] == height for b in upper)

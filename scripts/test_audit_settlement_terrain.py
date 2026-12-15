@@ -22,6 +22,81 @@ def rim_layout():
 
 
 class TerrainAuditTest(unittest.TestCase):
+    def test_auto4_a_complete_flight_can_still_end_at_a_reverse_lip_and_a_trap(self):
+        for facing, (dx, dz, reverse) in {"north": (0, -1, "south"), "east": (1, 0, "west"),
+                                        "south": (0, 1, "north"), "west": (-1, 0, "east")}.items():
+            def at(lane, i, y, name="coarse_dirt", **props):
+                return block(i*dx+lane*dz, y, i*dz-lane*dx, name, **props)
+            def issues(rows):
+                return [f for f in features(rows) if f["kind"] in {"stair_notch", "stair_crest"}]
+            road = [at(lane, i, 70+i, "oak_stairs", facing=facing)
+                    for lane in (-1, 0, 1) for i in (-2, -1, 0)]
+            rear = [at(lane, 3, 70) for lane in (-1, 0, 1)]
+            lip = [at(lane, 1, 70, "oak_stairs", facing=reverse) for lane in (-1, 0, 1)]
+            bad = [at(0, 2, 69, "dirt_path"), at(-1, 2, 70), at(1, 2, 70)]
+            hits = issues(road + lip + bad + rear)
+            self.assertCountEqual([h["kind"] for h in hits], ["stair_crest", "stair_notch"])
+            hole = next(h for h in hits if h["kind"] == "stair_notch")
+            self.assertEqual((hole["at"], len(hole["higher_neighbours"])), ([2*dx, 69, 2*dz], 3))
+            self.assertFalse(issues(road + lip + bad[:1] + rear))
+            self.assertCountEqual([h["kind"] for h in issues(road + lip + bad + rear[:1])], ["stair_crest"])
+            self.assertCountEqual([h["kind"] for h in issues(road + lip[1:] + bad + rear)], ["stair_notch"])
+            self.assertFalse(issues(road + lip + [at(lane, 2, 69, "oak_stairs", facing=reverse)
+                                                 for lane in (-1, 0, 1)]))
+            self.assertFalse(issues(road + rear + [at(lane, i, 70) for lane in (-1, 0, 1) for i in (1, 2)]))
+
+    def test_three_lane_flight_catches_the_last_unfinished_tread_and_checks_the_same_row_again(self):
+        # Auto1. Both landings are wider than three blocks at the junction.
+        for facing, (dx, dz) in {"north": (0, -1), "east": (1, 0), "south": (0, 1), "west": (-1, 0)}.items():
+            def at(lane, depth, y, name="dirt_path", **props):
+                return block(depth*dx + lane*abs(dz), y, depth*dz + lane*abs(dx), name, **props)
+
+            def defects(row):
+                return [f for f in features(landings + row) if f["kind"] == "incomplete_stair_row"]
+
+            landings = [at(lane, depth, 66 if depth < 0 else 67)
+                        for lane in range(-2, 3) for depth in (-1, 1)]
+            steps = [at(i, 0, 67, "spruce_stairs", facing=facing) for i in (-1, 0, 1)]
+            for gap in (-1, 0, 1):
+                pair = [step for i, step in enumerate(steps, -1) if i != gap]
+                low = at(gap, 0, 66)
+                finding, = defects(pair + [low, at(-2, 0, 67), at(2, 0, 67)])
+                self.assertEqual((finding["aligned"], finding["facing"], finding["gaps"]),
+                                 (2, facing, [[low["x"], 66, low["z"]]]))
+                self.assertEqual(defects(pair), [])
+            self.assertEqual(defects(steps + [at(-2, 0, 67), at(2, 0, 67)]), [])
+
+    def test_row_checks_material_direction_height_and_both_landings_without_guessing_past_a_wall(self):
+        steps = [block(0, 9, z, "oak_stairs", facing="east") for z in (-1, 0)]
+        lower = [block(-1, 8, z) for z in (-1, 0, 1)]
+        upper = [block(1, 10, z, "oak_stairs", facing="east") for z in (-1, 0, 1)]
+        for bad in (block(0, 9, 1), block(0, 9, 1, "oak_stairs", facing="north"),
+                    block(0, 9, 1, "spruce_stairs", facing="east"),
+                    block(0, 8, 1, "oak_stairs", facing="east"),
+                    block(0, 9, 1, "oak_stairs", facing="east", shape="inner_right")):
+            hit, = features(steps + lower + upper + [bad])
+            self.assertEqual((hit["kind"], hit["aligned"]), ("incomplete_stair_row", 2))
+        for other in (block(0, 9, 1, "oak_stairs", facing="east"), block(0, 9, 1, "oak_stairs"),
+                      block(0, 9, 1, "birch_planks"), block(0, 9, 1, "grass_block")):
+            self.assertEqual(features(steps + lower + upper + [other]), [])
+        gap = block(0, 8, 1)
+        self.assertEqual(features(steps + lower[:-1] + upper + [gap]), [])
+        self.assertEqual(features(steps + lower + upper[:-1] + [gap]), [])
+        self.assertEqual(audit([dict(blocks=steps + lower + [gap]), dict(blocks=upper)])["findings"], [])
+
+    def test_a_single_tread_needs_measured_three_wide_pavement_and_visible_verges(self):
+        landings = [block(x, 8 + int(x > 0), z) for x in (-1, 1) for z in range(-1, 2)]
+        verges = [block(-1, 8, z, "grass_block") for z in (-2, 2)]
+        for lane in (-1, 0, 1):
+            step = block(0, 9, lane, "oak_stairs", facing="east")
+            ground = [block(0, 9, z) for z in range(-1, 2) if z != lane]
+            row = landings + [step] + ground
+            hit, = features(row + verges)
+            self.assertEqual((hit["kind"], hit["aligned"], hit["gaps"]),
+                             ("incomplete_stair_row", 1, [[0, 9, z] for z in range(-1, 2) if z != lane]))
+            self.assertEqual(features(row + verges[:1]), [])
+            self.assertEqual(features(row + [verges[0], block(-1, 8, 2)]), [])
+
     def test_notch_at_join_with_one_open_side_and_solid_floor(self):
         sides = [block(-1, 8, 0), block(1, 7, 0), block(0, 8, -1), block(0, 8, 1)]
         low = block(0, 7, 0)

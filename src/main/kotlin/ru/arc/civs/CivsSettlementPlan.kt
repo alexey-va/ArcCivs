@@ -504,6 +504,10 @@ internal object CivsSettlementPlans {
         val prior = current(city)
         val actual = city.buildings.filter { !it.type.isInfrastructure && it.type != BuildingType.DECORATION }.map { it.type }
         val paidInfrastructure = city.buildings.filter { it.type.isInfrastructure }.mapTo(hashSetOf()) { it.id }
+        val foundingStreet = compactFounding && city.buildings.singleOrNull()?.let { civsAutonomousHallSite(city, it) } == true &&
+            profile == listOf(BuildingType.TOWN_HALL, BuildingType.BUILDER_HUT) &&
+            city.construction == null && city.constructionQueue.isNullOrEmpty() && city.deferredConstruction.isNullOrEmpty() &&
+            city.pendingControls.isNullOrEmpty() && retained.infrastructure.isEmpty() && retained.routes.isEmpty()
         var civicFallbackAvailable = paidCivicStage(city, surface, retained, profile) != null
         val exteriorTarget = profile.lastOrNull()?.takeIf { type ->
             prior != null && type in CivsSettlementLayout.exteriorTypes && profile.dropLast(1) == actual &&
@@ -513,6 +517,14 @@ internal object CivsSettlementPlans {
         }
         val freshExteriorTarget = exteriorTarget?.takeIf { prior?.deferredPerimeter == null }
         val continuingExterior = exteriorTarget?.let { prior?.deferredExterior(city) }
+        // The founding hall cannot become active without timber and stone. On the
+        // same deferred, unpaid ring try those two streets before another wall search.
+        if (exteriorTarget != null && prior != null && prior.deferredPerimeter?.stage == "infrastructure" &&
+            city.buildings.any { civsAutonomousHallSite(city, it) } &&
+            foundingProducer(city, prior, exteriorTarget)) {
+            val reason = CivsRejection("autonomy-layout-obstructed", mapOf("stage" to "infrastructure"))
+            continueDeferredExterior(city, prior, templates, surface, retained, profile, reason)?.let { return it }
+        }
         val civicTarget = profile.lastOrNull()?.takeIf {
             profile.dropLast(1) == actual && !it.isInfrastructure && it !in CivsSettlementLayout.exteriorTypes && it != BuildingType.DECORATION &&
                 city.buildings.all { building -> building.phase == BuildingPhase.ACTIVE } &&
@@ -549,6 +561,14 @@ internal object CivsSettlementPlans {
             var forecast: CivSettlementPlan? = null
             var steepUnbuiltRing = false
             val inspect: ((CivSettlementPlan, CivSettlementInfrastructure) -> Unit)? = when {
+                // The optional park can cause a second attempt. Keep the first complete street,
+                // never a partial diagnostic snapshot from an unplaced plot or failed gate.
+                foundingStreet -> { plan, layout ->
+                    if (forecast == null && !layout.perimeterClosed && layout.pieces.size <= CivsRules.MAX_INFRASTRUCTURE &&
+                        layout.rejected.isNotEmpty() && layout.rejected.keys.all {
+                            it == "infrastructure-slope" || it == "protected-terrain"
+                        }) forecast = plan
+                }
                 freshExteriorTarget != null -> { plan, layout ->
                     if ("gate-connection-failed" in layout.rejected) forecast = plan
                     steepUnbuiltRing = freshExteriorTarget == BuildingType.QUARRY && width == prior?.halfWidth &&
@@ -577,6 +597,9 @@ internal object CivsSettlementPlans {
                 if ((continuingExterior != null || freshExteriorTarget == BuildingType.QUARRY) && width == prior?.halfWidth)
                     currentWidthRefusal = failure
                 val original = forecast
+                if (foundingStreet && original != null && !routeBudget && failure.reason == "autonomy-layout-obstructed" &&
+                    failure.values["stage"] == "infrastructure" && civicObstruction(failure) && fullyLoadedSurvey(city, surface))
+                    ordinaryGrowth(city, original, retained, BuildingType.BUILDER_HUT, failure, founding = true)?.let { return it }
                 if (prior != null && freshExteriorTarget != null && original != null)
                     deferExteriorGate(city, prior, original, retained, freshExteriorTarget, failure)?.let { return it }
                 // Do not wait for a speculative wider ring before the quarry that supplies the founding hall.
@@ -767,19 +790,25 @@ internal object CivsSettlementPlans {
         return frame.copy(gates = listOf(gate.copy(side = local)))
     }
 
+    private fun foundingProducer(city: Settlement, prior: CivSettlementPlan, next: BuildingType): Boolean {
+        val marker = prior.deferredPerimeter ?: return false
+        val built = city.building(marker.plotId) ?: return false
+        if (built.anchor != marker.plotAnchor || built.phase != BuildingPhase.ACTIVE) return false
+        return next == BuildingType.FORESTER && built.type == BuildingType.BUILDER_HUT ||
+            next == BuildingType.QUARRY && built.type == BuildingType.FORESTER
+    }
+
     /** An unbuilt perimeter can wait for another exterior parcel inside the same adopted plan. */
     private fun continueDeferredExterior(city: Settlement, prior: CivSettlementPlan,
         templates: Map<BuildingType, Pair<CivBuilding, CivBuilding>>, surface: CivTerrainSurface,
         retained: CivAutonomousAccess, profile: List<BuildingType>, failure: CivsRejection,
         frontage: CivSettlementFrame? = null): CivSettlementPlan? {
         if (!fullyLoadedSurvey(city, surface)) return null
-        // The founding hall itself waits for stone from this first quarry.
-        val foundingQuarry = profile.last() == BuildingType.QUARRY &&
-            (frontage != null || prior.deferredPerimeter?.plotId?.let(city::building)?.type == BuildingType.FORESTER)
+        val founding = frontage != null && profile.last() == BuildingType.QUARRY || foundingProducer(city, prior, profile.last())
         val retainedPlots = prior.plots.map { old ->
             if (old.isGarden() && city.building(old.building.id) == null) return@map old
             val existing = city.building(old.building.id) ?: return null
-            if (existing.phase != BuildingPhase.ACTIVE && !(foundingQuarry && civsAutonomousHallSite(city, existing))) return null
+            if (existing.phase != BuildingPhase.ACTIVE && !(founding && civsAutonomousHallSite(city, existing))) return null
             // A completed control relocation updates the active building before its adopted parcel.
             old.copy(building = old.building.copy(control = existing.control))
         }
@@ -833,7 +862,7 @@ internal object CivsSettlementPlans {
     }
 
     private fun ordinaryGrowth(city: Settlement, forecast: CivSettlementPlan, retained: CivAutonomousAccess,
-        target: BuildingType, failure: CivsRejection): CivSettlementPlan? {
+        target: BuildingType, failure: CivsRejection, founding: Boolean = false): CivSettlementPlan? {
         val prior = current(city)
         // A deferred forecast cannot replace exact perimeter membership or its completed history.
         if (prior?.perimeterEntrances != null || !prior?.completedPerimeters.isNullOrEmpty()) return null
@@ -845,7 +874,8 @@ internal object CivsSettlementPlans {
         val garden = prior?.plots?.singleOrNull { it.isGarden() && city.building(it.building.id) == null }
         if (garden != null && (garden !in forecast.plots ||
                 forecast.routes[garden.building.id.toString()] != prior.routes[garden.building.id.toString()])) return null
-        val next = forecast.plots.filter { it != garden && city.building(it.building.id) == null }.singleOrNull()
+        val reserved = if (founding) forecast.plots.singleOrNull { it.isGarden() } else garden
+        val next = forecast.plots.filter { it != reserved && city.building(it.building.id) == null }.singleOrNull()
             ?.takeIf { it.building.type == target && it.building.level == 1 && it.fortification == null } ?: return null
         if (!city.buildings.filterNot { it.type.isInfrastructure }.all { actual ->
                 civsSameBuildingGeometry(forecast.plots.singleOrNull { it.building.id == actual.id }?.building,
@@ -1141,7 +1171,10 @@ internal object CivsSettlementPlans {
                 val target = requireNotNull(projected.building(id))
                 // Keep the original source's admission: an early worksite cannot acquire a new
                 // dependency on a forecast warehouse merely because its approach was redirected.
-                val navigable = projected.copy(buildings = projected.buildings.map { building ->
+                // This new plot is still a draft. Passing it as a paid SITE disables
+                // the three-lane flight check when a gate redirects its approach.
+                val navigable = projected.copy(buildings = projected.buildings.mapNotNull { building ->
+                    if (building.id == id) return@mapNotNull null
                     if (building.type == BuildingType.WAREHOUSE && city.building(building.id)?.let(CivsRules::isDepot) != true &&
                         building.entrance != previous.first()) building.copy(phase = BuildingPhase.SITE) else building
                 })

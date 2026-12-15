@@ -47,6 +47,23 @@ internal fun assertRoadProofRejectedBeforeSave(paper: MockBukkitTestRuntime, plu
 }
 
 class CivsRoadGroundTest : FunSpec({
+    test("Auto4 keeps a level landing instead of digging a reverse stair just after the crest") {
+        val (city, plan) = groundStreet(-1)
+        val terrain = requireNotNull(plan.terrain)
+        for (reversed in listOf(false, true)) {
+            // Three steps up, one flat block, then an eight-row signed hollow.
+            val route = terrain.route.mapIndexed { i, p ->
+                p.copy(y = p.y - (4 - i).coerceIn(0, 3))
+            }.let { if (reversed) it.asReversed() else it }
+            val source = plan.building.copy(entrance = route.last(), rotation = if (reversed) 0 else 180)
+            val measured = CivsRoadGrounds.capture(plan.copy(building = source, terrain = terrain.copy(route = route)))
+            measured.single().walk.size shouldBe 8
+            val owner = city.copy(buildings = city.buildings.dropLast(1) + source)
+            val capture = CivSharedRoadCapture(source, measured.single().capture, route, terrain.blocks, earthworks = measured)
+            CivsRoadGrounds.proposals(owner, capture, route) shouldBe emptyList()
+        }
+    }
+
     test("each contour of the raised access needs its own long run in either direction") {
         val proof = CivsRoadGrounds.capture(groundStreet(3).second).single()
         fun heights(vararg steps: Int): List<Int> {
@@ -221,7 +238,8 @@ class CivsRoadGroundTest : FunSpec({
     test("one live grade leaves the next probe to its worker even before background retry, available=$available") {
         val (city, saved) = groundStreet(-1)
         val network = CivsRoadMaintenance.prepare(city, listOf(saved))
-        val cut = network.targets.single { it.routeOverride != null }
+        val cut = network.jobs.single { it.routeOverride != null }
+        cut.stairRow?.wings?.size shouldBe 2
         val native = mockk<CivsWorld>()
         var tick = 0
         val probes = mutableListOf<Int>()
@@ -352,6 +370,14 @@ class CivsRoadGroundTest : FunSpec({
                 val changedFloors = work.changes.filter { it.after == "minecraft:dirt_path" || "_stairs[" in it.after }
                     .map { it.position }
                 val paidBefore = paid.size
+                changedFloors.size shouldBe sectionSize
+                if (height < 0) {
+                    val missing = work.copy(changes = work.changes.dropLast(1))
+                    shouldThrowAny { native.validateRoadUpkeep(city, missing) }
+                    val bad = work.changes.map { if (it == work.changes.last()) it.copy(after = "minecraft:air") else it }
+                    shouldThrowAny { native.validateRoadUpkeep(city, work.copy(changes = bad)) }
+                    shouldThrowAny { CivsRoadMaintenance.complete(city, work.copy(inputs = mapOf("COBBLESTONE" to 1L)), 3_000L) }
+                }
                 if (paid.size < sectionSize) {
                     if (target.stairRow != null) {
                         for (row in changedFloors.groupBy { it.z }.values) {
@@ -373,8 +399,9 @@ class CivsRoadGroundTest : FunSpec({
                 val at = tick * 3_000L
                 val after = CivsRoadMaintenance.complete(city, work, at)
                 CivRoadUpkeepReceipt(city.workers.single(), city.stock, work, at).validated(after)
-                for (change in work.changes.asReversed()) with(change.position) {
+                for ((i, change) in work.changes.asReversed().withIndex()) with(change.position) {
                     world.getBlockAt(x, y, z).setBlockData(Bukkit.createBlockData(change.after), false)
+                    if (i == work.changes.size / 2) native.validateRoadUpkeep(city, work)
                     (walkable().size >= 2) shouldBe true
                 }
                 if (paid.size >= sectionSize || paid.size == laneSize && height > 0) walkable() shouldBe listOf(-1, 0, 1)
@@ -383,8 +410,66 @@ class CivsRoadGroundTest : FunSpec({
                 roads.upkeepRetired(city, target)
                 if (paidBefore == 0) roads = load()
             }
-            paid.size shouldBe if (height < 0) sectionSize + 1 else sectionSize * 2
+            paid.size shouldBe sectionSize * 2
             CivsEquipment.usableCount(city.workers.single(), "COBBLESTONE") shouldBe 64 - paid.size
+        }
+    }
+
+    test("a deep trough pays all three lanes once or leaves the entire flat road usable") {
+        MockBukkitTestRuntime.open().use { paper ->
+            val world = CivsWorksiteWorldFixture("dipped", ground = Material.AIR, collisionForData = { data ->
+                if (CivsRoadMaintenance.surface(data.asString) || data.material == Material.GRASS_BLOCK)
+                    roadUpkeepBoxes(data).map { it.at(CivPosition(0, 0, 0)) } else null
+            }).also(paper.server::addWorld)
+            val (city, saved) = groundStreet(-1, world.uid)
+            val terrain = requireNotNull(saved.terrain)
+            val measured = terrain.blocks.flatMap { cap ->
+                listOf(cap, cap.copy(position = cap.position.copy(y = 63), after = "minecraft:dirt"),
+                    cap.copy(position = cap.position.copy(y = 62), after = "minecraft:dirt"))
+            }
+            val plan = saved.copy(terrain = terrain.copy(blocks = measured))
+            val network = CivsRoadMaintenance.prepare(city, listOf(plan))
+            val start = network.jobs.single { it.routeOverride != null }
+            val worker = city.workers.single()
+            var veto = true
+            val native = CivsRoadWorld(paper.createSimplePlugin("DeepGrade"), { listOf(city) },
+                { _, block, _ -> !veto || block.x != 1 || block.z != 14 }, { false })
+            for (x in -1..0) for (z in 0..1) world.loadChunk(x, z)
+            for (x in -2..2) for (z in 1..18) {
+                for (y in 60..63) world.getBlockAt(x, y, z).type = Material.DIRT
+                world.getBlockAt(x, 64, z).type = if (x in -1..1) Material.COARSE_DIRT else Material.GRASS_BLOCK
+            }
+            fun capture() = native.captureRoadUpkeep(city, worker, start)
+            capture() shouldBe null
+            veto = false
+            val far = world.getBlockAt(1, 63, 10)
+            for (block in listOf(Material.BRICKS, Material.AIR, Material.WATER)) {
+                far.type = block
+                capture() shouldBe null
+                world.getBlockAt(0, 64, 6).type shouldBe Material.COARSE_DIRT
+            }
+            far.type = Material.DIRT
+            val captured = requireNotNull(capture())
+            val work = captured.copy(inputs = CivsRoadMaintenance.inputs(city, captured))
+            work.changes.count { it.after == "minecraft:air" } shouldBe 54
+            work.inputs shouldBe mapOf("COBBLESTONE" to 30L)
+            val after = CivsRoadMaintenance.complete(city, work, 3_000L)
+            val receipt = CivRoadUpkeepReceipt(worker, city.stock, work, 3_000L)
+            val gson = Gson()
+            gson.fromJson(gson.toJson(receipt), CivRoadUpkeepReceipt::class.java).validated(after)
+            val changes = work.changes
+            for (part in listOf(changes.filterIndexed { i, _ -> i % 2 == 0 }, changes.filterIndexed { i, _ -> i % 2 != 0 })) {
+                for (change in part) with(change.position) {
+                    world.getBlockAt(x, y, z).setBlockData(Bukkit.createBlockData(change.after), false)
+                }
+                native.validateRoadUpkeep(city, work)
+            }
+            val grade = requireNotNull(start.route).subList(4, 16)
+            for (x in -1..1) {
+                val lane = grade.map { it.copy(x = x) }
+                (roadHalfStepWalk(world, lane) != null && roadHalfStepWalk(world, lane.asReversed()) != null) shouldBe true
+            }
+            CivsEquipment.usableCount(after.workers.single(), "COBBLESTONE") shouldBe 34
         }
     }
 
