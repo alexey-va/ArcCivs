@@ -34,7 +34,7 @@ internal class CivsTownStreets private constructor(
     fun supportsLanes(future: CivBuilding, occurrence: Int) = when (future.type) {
         BuildingType.DECORATION, BuildingType.PLAN_BOARD, BuildingType.BUILDER_HUT, BuildingType.GUARD_TOWER -> false
         BuildingType.WAREHOUSE -> true
-        BuildingType.HOUSE -> occurrence > 0
+        BuildingType.HOUSE -> occurrence > 0 || pattern == Pattern.TERRACE && !CivsAutonomousTerraform.compactTerrace(future)
         else -> CivsAutonomousTerraform.compactTerrace(future)
     }
 
@@ -86,8 +86,8 @@ internal class CivsTownStreets private constructor(
         val south = CROSS + gap
         val sign = if (pattern == Pattern.TERRACE || edge(rear, 1) <= edge(rear, -1)) flank else -1
         val axis = sign * (edge(rear, sign) + 3)
-        val back = rearStreet(city, axis, standing)
-            ?: minOf(CROSS - gap, minOf(depth(rear.bounds.min), depth(rear.bounds.max)) - 5)
+        val rearEdge = minOf(depth(rear.bounds.min), depth(rear.bounds.max))
+        val back = rearStreet(city, axis, standing) ?: minOf(CROSS - gap, rearEdge - 5)
         val ribbon = approach(axis, back)
         // Two parallel paths with overlapping shoulders are one malformed street.
         // Leave an existing corner to ordinary frontage growth rather than laying
@@ -107,7 +107,7 @@ internal class CivsTownStreets private constructor(
         }
         val open = courtY == exit.y && city.buildings.none { CivsAutonomousGeometry.overlaps(ribbon, it.bounds) } && !parallel()
         // The principal avenue serves the first three homes and industries before infill.
-        val frontOpen = city.buildings.count { it.type == BuildingType.HOUSE } >= 3
+        val houses = city.buildings.count { it.type == BuildingType.HOUSE }
         fun bay(x: Int, street: Int, face: Int) {
             val approach = if (street < 0) axis else 0
             // Inside a three-wide junction, continue straight through or skip
@@ -127,6 +127,16 @@ internal class CivsTownStreets private constructor(
             } else for (dir in listOf(-1, 1)) bay(dir * (3 + span.near(dir, 1)), south, 1)
             return@buildList
         }
+        // After the terrace frontage failed, try a single doorway facing the
+        // side street, just past the hall. Do not start a parallel row here.
+        if (current.type == BuildingType.HOUSE && houses == 0 && supportsLanes(future, 0)) {
+            if (open) {
+                val corner = rearEdge - 1
+                val turn = (hall.rotation / 90 + if (sign > 0) 1 else 3) % 4
+                add(Lane(point(axis + sign * APRON, corner) to turn, axis, corner))
+            }
+            return@buildList
+        }
         for (dir in listOf(-1, 1)) for (i in 0..2) {
             val offset = 3 + i * span.pitch
             val northDoor = dir * (offset + span.near(dir, -1))
@@ -135,7 +145,7 @@ internal class CivsTownStreets private constructor(
                 bay(northDoor, back, -1)
                 if (i > 0) bay(southDoor, back, 1)
             }
-            if (frontOpen) {
+            if (houses >= 3) {
                 bay(northDoor, south, -1)
                 bay(southDoor, south, 1)
             }

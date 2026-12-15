@@ -110,6 +110,15 @@ class CivsTownStreetsTest : FunSpec({
         }
     }
 
+    fun terrace(hall: CivBuilding, sign: Int): CivTerrainSurface {
+        val front = CivsAutonomousGeometry.frontage(hall)
+        return ground { x, z ->
+            val side = x * front.z - z * front.x
+            val depth = x * front.x + z * front.z
+            64 + maxOf(depth - 13, -sign * side - 3).coerceIn(0, 5)
+        }
+    }
+
     test("rear streets follow the gentle flank in all orientations and cannot squeeze past a reserved shoulder") {
         val local = town.buildings.single().copy(anchor = CivPosition(0, 0, 0), entrance = CivPosition(0, 1, 0),
             bounds = CivBox(CivPosition(-4, 0, -8), CivPosition(4, 12, -1)))
@@ -118,11 +127,7 @@ class CivsTownStreetsTest : FunSpec({
             val city = town.copy(buildings = listOf(hall))
             val front = CivsAutonomousGeometry.frontage(hall)
             fun at(x: Int, z: Int) = hall.entrance.copy(x = x * front.z + z * front.x, z = z * front.z - x * front.x)
-            val slope = ground { x, z ->
-                val side = x * front.z - z * front.x
-                val depth = x * front.x + z * front.z
-                64 + maxOf(depth - 13, -sign * side - 3).coerceIn(0, 5)
-            }
+            val slope = terrace(hall, sign)
             val streets = requireNotNull(CivsTownStreets.plan(city, slope))
             streets.pattern shouldBe CivsTownStreets.Pattern.TERRACE
             val pair = templates.getValue(BuildingType.WAREHOUSE)
@@ -148,6 +153,35 @@ class CivsTownStreetsTest : FunSpec({
             streets.route(site, slope, mapOf(key to pin.copy(y = 66)), lanes = lanes) shouldBe null
             val flooded = slope.copy(columns = slope.columns + (key to CivTerrainSurfaceColumn(64, true, waterTopY = 65)))
             streets.route(site, flooded, emptyMap(), lanes = lanes) shouldBe null
+        }
+    }
+
+    test("a large first house on a terrace can face the side lane just beyond the hall corner") {
+        val local = town.buildings.single().copy(anchor = CivPosition(0, 0, 0), entrance = CivPosition(0, 1, 0),
+            bounds = CivBox(CivPosition(-11, 0, -22), CivPosition(11, 13, -1)))
+        val compact = templates.getValue(BuildingType.HOUSE).first
+        val house = compact.copy(bounds = CivBox(CivPosition(-10, 0, -16), CivPosition(7, 10, -1)))
+        requireNotNull(CivsTownStreets.plan(town, flat)).supportsLanes(house, 0) shouldBe false
+        for (rotation in listOf(0, 90, 180, 270)) for (sign in listOf(1, -1)) {
+            val hall = CivsSettlementPlans.at(local, town.center, rotation)
+            val city = town.copy(buildings = listOf(hall))
+            val front = CivsAutonomousGeometry.frontage(hall)
+            fun at(x: Int, z: Int) = hall.entrance.copy(x = x * front.z + z * front.x, z = z * front.z - x * front.x)
+            val slope = terrace(hall, sign)
+            val streets = requireNotNull(CivsTownStreets.plan(city, slope, house to house))
+            streets.pattern shouldBe CivsTownStreets.Pattern.TERRACE
+            streets.supportsLanes(compact, 0) shouldBe false
+            streets.supportsLanes(house, 0) shouldBe true
+            val lanes = streets.lanes(city, house, house, emptyMap())
+            val (door, turn) = lanes.single().bay
+            door shouldBe at(sign * 17, -23)
+            val site = CivsSettlementPlans.at(house, door.copy(y = 64), turn * 90)
+            val route = requireNotNull(streets.route(site, slope, emptyMap(), lanes = lanes))
+            route shouldBe (0..14).map { at(sign * it, 0) } + (1..23).map { at(sign * 14, -it) } +
+                (15..17).map { at(sign * it, -23) }
+            val block = at(sign * 14, -11)
+            val hut = CivsSettlementPlans.at(templates.getValue(builder).first, block.copy(y = 64), rotation)
+            streets.lanes(city.copy(buildings = listOf(hall, hut)), house, house, emptyMap()).isEmpty() shouldBe true
         }
     }
 
