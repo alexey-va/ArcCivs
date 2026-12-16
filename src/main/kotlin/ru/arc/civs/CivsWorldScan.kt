@@ -42,6 +42,8 @@ internal abstract class CivsWorldScan<T>(
     private val seenTerrain = HashSet<CivPosition>()
     private var farmPlatform: CivsAutonomousTerraform.FarmPlatform? = null
     private var profiledRoute: List<CivPosition>? = null
+    private var profiledCity: Settlement? = null
+    private var crossing: CivsGateCrossing? = null
     private var roadFloors: Map<Long, CivPosition> = emptyMap()
     private val treeSupports = HashMap<Long, CivPosition>()
     private var treeProbe: CivPosition? = null
@@ -86,6 +88,10 @@ internal abstract class CivsWorldScan<T>(
         val all = access.scanCities()
         val city = all.firstOrNull { it.id == cityId }
         requireCivs(city == null || city.owner == owner && city.worldId == worldId, "not-authorized")
+        if (city?.autonomy?.plan !== profiledCity?.autonomy?.plan || city?.buildings !== profiledCity?.buildings) {
+            profiledCity = city
+            profiledRoute = null
+        }
         requireCivs(city != null || building.type == BuildingType.TOWN_HALL && building.level == 1, "not-authorized")
         if (city != null) {
             requireCivs(city.contains(min.x, min.z) && city.contains(max.x, max.z) &&
@@ -191,18 +197,51 @@ internal abstract class CivsWorldScan<T>(
     protected fun roadFloors(route: List<CivPosition>): Map<Long, CivPosition> {
         if (profiledRoute !== route) {
             roadFloors = CivsAutonomousTerraform.roadProfile(route)
+            crossing = CivsGateCrossing.from(profiledCity, building.type, route)
             profiledRoute = route
         }
         return roadFloors
     }
 
     private fun foundationInfill(material: Material, p: CivPosition, route: List<CivPosition>): Boolean {
-        val roadFloor = if (route.isNotEmpty() && (material == Material.WATER || material == Material.LAVA))
-            roadFloors(route)[civsTerrainKey(p.x, p.z)] else null
+        val roadFloor = if (route.isNotEmpty() && (material == Material.WATER || material == Material.LAVA ||
+                material == Material.ICE)) {
+            val lane = roadFloors(route)[civsTerrainKey(p.x, p.z)]
+            val gate = crossing
+            when {
+                lane != null && (material != Material.ICE || gate?.covers(p.x, p.z) == true) -> lane
+                gate != null && material != Material.LAVA && gate.footing(p.x, p.z) ->
+                    gate.level(route)?.let { p.copy(y = it) }
+                else -> null
+            }
+        } else null
         return CivsTerrainPolicy.foundationInfill(material, building, p, roadFloor)
     }
 
-    // Only displaced fluid and ice require an exact before-image. Ordinary edits keep their remodel policy.
+    /** Natural freeze/thaw of source water at the same signed elevation.
+     * Flowing water, other ice, lava and arbitrary changes stay exact. */
+    protected fun gateSource(cell: CivPlanBlock, current: String, route: List<CivPosition>): Boolean {
+        if (!CivsGateCrossing.seasonal(cell) || current != cell.before &&
+            !(current == "minecraft:ice" && CivsGateCrossing.source(cell.before) ||
+                cell.before == "minecraft:ice" && CivsGateCrossing.source(current))) return false
+        val p = cell.position
+        val lanes = roadFloors(route)
+        val gate = crossing ?: return false
+        if (!gate.covers(p.x, p.z)) return false
+        val floor = if (gate.footing(p.x, p.z)) gate.level(route)
+            else lanes[civsTerrainKey(p.x, p.z)]?.y
+        return floor != null && p.y in (floor - CivsGateCrossing.DEPTH + 1)..floor
+    }
+
+    // Post strips are outside the street. Preserve the entire captured gap,
+    // including the air above the water, through admission and the first write.
+    protected fun exactTerrainSource(cell: CivPlanBlock, route: List<CivPosition>): Boolean {
+        if (capturedInfill(cell)) return true
+        if (route.isEmpty() || building.type !in CivsSettlementLayout.exteriorTypes ||
+            profiledCity?.autonomy?.plan?.grid == null) return false
+        roadFloors(route)
+        return crossing?.footing(cell.position.x, cell.position.z) == true
+    }
     protected fun capturedInfill(cell: CivPlanBlock): Boolean =
         (cell.after == "minecraft:dirt" || cell.after == "minecraft:coarse_dirt" || cell.after == "minecraft:stone") &&
             (cell.before == "minecraft:ice" || cell.before == "minecraft:water" || cell.before.startsWith("minecraft:water[") ||
@@ -217,7 +256,10 @@ internal abstract class CivsWorldScan<T>(
             rejectAt("container-not-empty", block)
         if (block.type in PROTECTED_TERRAIN || state is TileState) rejectAt("protected-terrain", block)
         val infill = foundation?.takeIf { capturedInfill(it) }
-        if (infill != null && block.blockData.asString != infill.before) rejectAt("world-changed", block)
+        if (foundation != null && exactTerrainSource(foundation, route)) {
+            val current = block.blockData.asString
+            if (current != foundation.before && !gateSource(foundation, current, route)) rejectAt("world-changed", block)
+        }
         if (!acceptedPlan && !naturalTerraform(block) &&
             (infill == null || !foundationInfill(block.type, infill.position, route))) rejectAt("autonomy-terrain", block)
         if (!acceptedPlan && tree && Tag.LOGS.isTagged(block.type)) {

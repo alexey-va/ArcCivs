@@ -602,8 +602,14 @@ internal class CivsConstructionRuntime(
                 val terrainStart = batch?.takeUnless { it.stair != null }?.terrainStart
                     ?: return@whenCompleteSync releasePlacement(city.id)
                 val edges = plan.terrain?.platformEdgeCells.orEmpty()
-                if (plan.adminPlacement || batchPlan.blocks.none { it.position in edges })
-                    return@whenCompleteSync releasePlacement(city.id)
+                val terrain = plan.terrain ?: return@whenCompleteSync releasePlacement(city.id)
+                if (plan.adminPlacement) return@whenCompleteSync releasePlacement(city.id)
+                if (batchPlan.blocks.none { it.position in edges }) {
+                    val crossing = CivsGateCrossing.from(city, plan.building.type, terrain.route)
+                        ?: return@whenCompleteSync releasePlacement(city.id)
+                    if (batchPlan.blocks.none { CivsGateCrossing.seasonal(it) && crossing.covers(it.position.x, it.position.z) })
+                        return@whenCompleteSync releasePlacement(city.id)
+                }
                 world.checkPausedEarthwork(plan, city.owner, batchPlan.blocks, terrainStart).also {
                     terraformOperations[city.id] = it
                 }

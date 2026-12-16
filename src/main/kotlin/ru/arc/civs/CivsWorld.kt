@@ -904,12 +904,16 @@ class CivsWorld(
                     regrownPrefix = regrownPrefix || turfChanged
                     if (++index < cells.size) return
                 }
-                requireCivs(turfChanged || (regrownPrefix && (applied || block.blockData.asString == cell.before)),
-                    "world-changed")
+                val current = block.blockData.asString
+                requireCivs(turfChanged || regrownPrefix && (applied || current == cell.before) ||
+                    gateSource(cell, current, terraform.route), "world-changed")
                 return finish(Unit)
             }
             if (!applied) {
-                if (capturedInfill(cell) && block.blockData.asString != cell.before) rejectAt("world-changed", block)
+                if (exactTerrainSource(cell, terraform.route)) {
+                    val current = block.blockData.asString
+                    if (current != cell.before && !gateSource(cell, current, terraform.route)) rejectAt("world-changed", block)
+                }
                 // No breakNaturally, inventory transfer or physics: earthwork never drops items.
                 writeObservedBlock(block, after)
                 changed++

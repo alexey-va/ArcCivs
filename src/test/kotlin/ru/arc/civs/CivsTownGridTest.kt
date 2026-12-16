@@ -262,6 +262,118 @@ class CivsTownGridTest : FunSpec({
         }
     }
 
+    test("a straight gate crosses a partially thawed inlet without taking a detour or a short dip") {
+        val blocks = CivsTownBlocks(town.buildings.single(), grid)
+        val gate = blocks.frame(town.center).gates.single { it.side == 1 && it.center.z == 8 }
+        val x = gate.center.x
+        val line = (0..8).map { CivPosition(0, 65, it) } + (1..x + 5).map { CivPosition(it, 65, 8) }
+        val target = shape(BuildingType.QUARRY).copy(entrance = line.last())
+        val plain = settlementPlanSurface(town)
+        fun street(points: List<CivPosition> = line, col: CivTerrainSurfaceColumn? = null,
+            u: Int = x, shape: CivBuilding = target): List<CivPosition>? {
+            val data = plain.copyColumns()
+            if (col != null) data.put(civsTerrainKey(u, 8), col)
+            else for (offset in -4..3) for (dz in -1..1) {
+                val frozen = dz == 0 && offset in listOf(-3, -2, 2)
+                data.put(civsTerrainKey(x + offset, 8 + dz),
+                    if (frozen) CivTerrainSurfaceColumn(62, true)
+                    else CivTerrainSurfaceColumn(62, false, waterTopY = 62))
+            }
+            return blocks.grade(CivTerrainSurface(-64, 320, data), 65)
+                .street(points, shape, 65, emptyMap(), emptySet(), emptyMap())
+        }
+        street() shouldBe line
+        val water = CivTerrainSurfaceColumn(62, false, waterTopY = 62)
+        street(col = water, u = x + 3) shouldBe line
+        street(col = water.copy(waterBottomY = 57)) shouldBe line
+        street(col = water.copy(waterTopY = null)) shouldBe null
+        street(col = water.copy(loaded = false)) shouldBe null
+        street(col = water.copy(topY = 63)) shouldBe null
+        street(col = water.copy(dirtPath = true)) shouldBe null
+        street(col = water.copy(groundY = 66, topY = 66, waterTopY = 66)) shouldBe null
+        street(col = water, u = x - 7) shouldBe null
+        street(col = water, shape = target.copy(type = BuildingType.HOUSE)) shouldBe null
+        val short = line.dropLast(4)
+        street(short, water, shape = target.copy(entrance = short.last())) shouldBe null
+    }
+
+    test("thawed gate foundations fill from real bearing without acquiring the strips reserved for posts") {
+        val plan = founding()
+        val city = town.copy(autonomy = town.autonomy!!.copy(plan = plan, layoutHalfWidth = plan.halfWidth))
+        val blocks = CivsTownBlocks(city.buildings.single(), grid)
+        val frame = blocks.frame(city.center, plan)
+        val gate = frame.gates.single { it.side == 1 && it.center.z == 8 }
+        val cx = gate.center.x
+        val route = (0..8).map { CivPosition(0, 65, it) } + (1..cx + 6).map { CivPosition(it, 65, 8) }
+        val entrance = route.last()
+        val anchor = entrance.copy(x = entrance.x + 1, y = 64)
+        val goal = shape(BuildingType.QUARRY).copy(id = UUID(1, 2), entrance = entrance, anchor = anchor,
+            bounds = CivBox(anchor, anchor.copy(y = 69)), control = null, rotation = 90)
+        val flat = settlementPlanSurface(city)
+        val wet = flat.copyColumns()
+        for (u in -4..3) for (v in -2..2) {
+            wet.put(civsTerrainKey(cx + u, 8 + v), CivTerrainSurfaceColumn(62, false, waterTopY = 62))
+        }
+        val surface = CivTerrainSurface(-64, 320, wet)
+        val masks = frame.wallObstacles + CivsSettlementLayout.gateConnectionObstacles(frame)
+        val post = CivPosition(cx, 64, 6)
+        fun draft(extra: List<CivBox> = emptyList(), paid: Set<Long> = emptySet(),
+            terrain: CivTerrainSurface = surface, line: List<CivPosition> = route) =
+            CivsAutonomousTerraform.draft(city, CivTerraformOption(goal, 0), terrain,
+                additionalObstacles = masks + extra, reservedRoute = line, protectedRoadColumns = paid)
+        val work = draft()
+        val profile = CivsAutonomousTerraform.roadProfile(work.route)
+        val footprint = work.columns.filter { it.x in cx - 6..cx + 6 && it.z in 6..10 }
+        footprint.size shouldBe 49
+        footprint.count { civsTerrainKey(it.x, it.z) in profile } shouldBe 39
+        val data = buildMap {
+            for (c in work.columns) for (y in c.supportY..maxOf(c.surfaceY, c.groundY) + 2) {
+                val p = CivPosition(c.x, y, c.z)
+                val block = when {
+                    !surface.at(c.x, c.z)!!.openWater() -> if (y <= 64) "dirt" else "air"
+                    y <= 38 -> "stone"
+                    y <= 62 -> "water"
+                    else -> "air"
+                }
+                put(p, CivTerraformCell(p, "minecraft:$block", true, block == "dirt" || block == "stone", block == "air"))
+            }
+        }
+        val terrain = CivsAutonomousTerraform.materialize(work, data)
+        terrain.blocks.map { it.position }.distinct().size shouldBe terrain.blocks.size
+        for (u in -2..2) for (v in -2..2) {
+            val changes = terrain.blocks.filter { it.position.x == cx + u && it.position.z == 8 + v }
+            changes.map { it.position.y } shouldBe (39..64).toList()
+            changes.last().after shouldBe if (abs(v) == 2) "minecraft:grass_block[snowy=false]" else CivsStreetStairs.BED
+        }
+        val hidden = post.copy(y = 38)
+        val bottomless = data.toMutableMap()
+        for (y in 36..38) {
+            val p = hidden.copy(y = y)
+            bottomless[p] = CivTerraformCell(p, "minecraft:water", true, false, false)
+        }
+        fun refused(f: () -> Any) = (runCatching(f).exceptionOrNull() as? CivsRejection)?.reason
+        refused { CivsAutonomousTerraform.materialize(work, bottomless) } shouldBe "autonomy-foundation"
+        refused { draft(listOf(CivBox(post, post))) } shouldBe "building-overlap"
+        refused { draft(paid = setOf(civsTerrainKey(post.x, post.z))) } shouldBe "building-overlap"
+
+        val blocked = surface.copyColumns()
+        blocked.put(civsTerrainKey(cx, 9), CivTerrainSurfaceColumn(64, false))
+        refused { draft(terrain = CivTerrainSurface(-64, 320, blocked)) } shouldBe "autonomy-no-path"
+        val rail = post.copy(y = 63)
+        val obstruction = data + (rail to CivTerraformCell(rail, "minecraft:rail", true, false, false))
+        refused { CivsAutonomousTerraform.materialize(work, obstruction) } shouldBe "autonomy-terrain"
+
+        // A dogleg just outside the opening still owns its diagonal shoulder.
+        // The middle lane can be perfectly dry while one post is in water.
+        val side = flat.copyColumns()
+        side.put(civsTerrainKey(cx + 2, 10), CivTerrainSurfaceColumn(62, false, waterTopY = 62))
+        val inlet = CivTerrainSurface(-64, 320, side)
+        val bent = route.dropLast(3) + (3..5).map { CivPosition(cx + it, 65, 9) } + route.takeLast(2)
+        val grader = blocks.grade(inlet, 65)
+        grader.street(route, goal, 65, emptyMap(), emptySet(), emptyMap()) shouldBe route
+        grader.street(bent, goal, 65, emptyMap(), emptySet(), emptyMap()) shouldBe null
+        refused { draft(terrain = inlet, line = bent) } shouldBe "autonomy-no-path"
+    }
     test("a paid obstruction cannot be bypassed off the grid or by a jump") {
         val blocks = CivsTownBlocks(town.buildings.single(), grid)
         val house = shape(BuildingType.HOUSE)

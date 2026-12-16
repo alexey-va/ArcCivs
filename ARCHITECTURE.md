@@ -237,15 +237,28 @@ Ordinary materials, including ores, are eligible without a material allowlist;
 bedrock, technical blocks, liquids and data-bearing cells remain protected.
 An autonomous building and its doorstep treat ordinary ice, water and lava at
 or below their own grade as gaps. A cut through a hill can also expose a
-flooded cavity under the approach. Only the three-wide route profile authorizes
-liquid fill there, up to each lane's floor. Capture finds solid bearing and
-journals bottom-up fill before the schematic, using the existing scan budget,
-ownership checks and restart cursor. A liquid must still match its captured
-state at site acceptance, route validation and the first write. Recovery accepts
-an already completed fill. Explicit administrator placements keep their optional
-earthworks policy when an existing site starts. Above-grade fluids, roadside
-banks, decorations, walls and waterlogged blocks retain their normal protection.
-Native authority, physical support, headroom and exact before-images still apply.
+flooded cavity under the approach. The three-wide route profile authorizes
+liquid fill up to each lane's floor. Capture finds solid bearing and journals
+bottom-up fill before the schematic, using the existing scan budget, ownership
+checks and restart cursor. Recovery accepts an already completed fill.
+
+A grid street leaving the town must clear both post strips of its gate, including
+the diagonal shoulders of a turn. An exposed inlet can be crossed on the fixed
+axis. Keep the five-row opening and its four-row aprons level above the observed
+water. Capture can look down up to 28 blocks under those 39 road columns and
+the ten post positions. Only low, submerged or icy gaps at the posts may be
+filled. Dry strips remain untouched. No post is assigned to the paid street.
+The existing detached survey retains the observed water level. The native
+capture still has to find a bed and prove the full width through the gate.
+
+Displaced liquids and the complete gaps under the posts must match the capture
+at site acceptance, route validation and the first write. At a signed crossing,
+ordinary ice and a water source may replace one another at the same position.
+A paused builder may resume that paid slice without taking its supplies again.
+Flowing water, lava, other ice and new obstructions do not qualify. Explicit
+administrator placements keep their optional earthworks policy when an existing
+site starts. Above-grade fluids, roadside banks, decorations, walls and
+waterlogged blocks retain their normal protection.
 Accepted earthworks may replace eligible terrain through the same paid receipt
 without drops or refunds. The construction output palette remains separate.
 

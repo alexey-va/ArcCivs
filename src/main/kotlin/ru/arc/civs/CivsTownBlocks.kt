@@ -58,8 +58,14 @@ internal class CivsTownBlocks(private val hall: CivBuilding, private val grid: C
             box(-7, 1, 7, cross + 2), passages, adopted?.walls ?: walls, streets)
     }
 
+    private val gateAxes by lazy(LazyThreadSafetyMode.NONE) {
+        frame(exit).gates.map { it.center to ((it.side + hall.rotation / 90) % 2 != 0) }
+    }
+
     fun grade(surface: CivTerrainSurface, court: Int): CivsBlockGrade {
-        val result = CivsBlockGrade(surface)
+        val result = CivsBlockGrade(surface) { route ->
+            gateAxes.firstNotNullOfOrNull { (center, alongX) -> CivsGateCrossing.find(route, center, alongX) }
+        }
         for (x in xs) for (z in zs) result.landing(point(x, z))
         result.landing(point(0, cross), court)
         for (sign in listOf(-1, 1)) result.landing(point(sign * CivsHallGarden.offset(hall, sign), cross), court)

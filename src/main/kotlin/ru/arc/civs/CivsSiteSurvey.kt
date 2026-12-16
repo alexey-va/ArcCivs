@@ -51,9 +51,13 @@ internal fun CivTerrainSurface.copyColumns() = when (val source = columns) {
 internal class AutonomousHeightField(access: CivsWorld, private val citySnapshot: Settlement, envelope: CivBuilding,
     private val previous: CivBuilding?, waterColumns: Set<Long>,
     private val prospective: Boolean = false, private val requested: List<CivPosition>? = null,
-    private val localFootprint: Boolean = false, private val markWaterTop: Boolean = false) :
+    private val localFootprint: Boolean = false, markWaterTop: Boolean = false) :
     CivsWorldScan<CivTerrainSurface>(access, citySnapshot.id, citySnapshot.owner, citySnapshot.worldId, envelope) {
     private val shore = requested != null && !prospective
+    // A thawed gate apron can extend past the old wall depth mask. Retain the
+    // observed material in the existing survey, without another downward probe.
+    private val markWaterTop = markWaterTop || requested == null && !localFootprint &&
+        !prospective && citySnapshot.autonomy?.plan?.grid != null
     private val radius = citySnapshot.radius.coerceIn(0, 127)
     private val width = if (localFootprint) building.bounds.max.x - building.bounds.min.x + 1 else radius * 2 + 1
     private val depth = if (localFootprint) building.bounds.max.z - building.bounds.min.z + 1 else width

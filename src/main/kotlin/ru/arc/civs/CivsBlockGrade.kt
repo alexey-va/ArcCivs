@@ -5,7 +5,8 @@ import kotlin.math.abs
 
 /** Street levels are decided on the detached height field. Every active floor
  * is a hard pin. Future doorways constrain the road before the house exists. */
-internal class CivsBlockGrade(private val surface: CivTerrainSurface) {
+internal class CivsBlockGrade(private val surface: CivTerrainSurface,
+    private val gate: ((List<CivPosition>) -> CivsGateCrossing?)? = null) {
     private val caps = Long2IntOpenHashMap().apply { defaultReturnValue(Int.MAX_VALUE) }
 
     fun landing(p: CivPosition, ceiling: Int = 4095) {
@@ -47,6 +48,11 @@ internal class CivsBlockGrade(private val surface: CivTerrainSurface) {
         val n = line.size
         val approach = CivsTownStreets.CROSS
         if (n <= approach) return null
+        // A grid exterior must actually fit the gate, including both shoulders.
+        // Falling back to an ordinary dry street would assign a post to the road.
+        val crossing = if (gate != null && target.type in CivsSettlementLayout.exteriorTypes)
+            gate(line) ?: return null else null
+        val water = crossing?.water(surface)
         val lo = IntArray(n)
         val hi = IntArray(n)
         val ground = IntArray(n)
@@ -69,10 +75,18 @@ internal class CivsBlockGrade(private val surface: CivTerrainSurface) {
             val tolerance = CivsTownStreets.gradeLimit(i)
             if (key in paid) {
                 if (!column.mayRetainFloor(requireNotNull(pin) - 1)) return null
-            } else if (key !in standing && (column.waterTopY != null || !column.natural ||
-                pin != null && abs(ground[i] - pin) > tolerance)) return null
+            } else if (key !in standing) {
+                if ((column.waterTopY != null || !column.natural) &&
+                    !(column.openWater() && crossing?.covers(p.x, p.z) == true)) return null
+                if (pin != null && abs(ground[i] - pin) > tolerance) return null
+            }
             lo[i] = pin ?: ground[i] - tolerance
             hi[i] = pin ?: ground[i] + tolerance
+            if (water != null && crossing.covers(p.x, p.z)) {
+                lo[i] = maxOf(lo[i], water + 1)
+                if (lo[i] > hi[i]) return null
+                if (i > 0 && crossing.covers(line[i - 1].x, line[i - 1].z)) flats[i] = true
+            }
             limit[i] = caps.get(key)
             val turn = i in 1 until n - 1 && line[i - 1].x != line[i + 1].x && line[i - 1].z != line[i + 1].z
             if (i >= approach && (limit[i] != Int.MAX_VALUE || turn)) {

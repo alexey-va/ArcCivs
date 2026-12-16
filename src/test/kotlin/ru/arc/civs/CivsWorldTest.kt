@@ -2491,6 +2491,117 @@ class CivsWorldTest : FunSpec({
         }
     }
 
+    test("an ordinary street retains its ice floor even over water deeper than the normal capture") {
+        worldScenario(collisionWorld = true) { s ->
+            val (base, saved) = groundStreet(0, s.world.uid)
+            val city = base.copy(buildings = base.buildings.filter { it.id != saved.building.id })
+            s.cities += city
+            val building = saved.building.copy(phase = BuildingPhase.CONSTRUCTING)
+            val draft = CivTerraformDraft(building, listOf(CivTerraformColumn(0, 8, 64, 64, 64)),
+                requireNotNull(saved.terrain).route, 64)
+            for (y in 40..63) s.world.getBlockAt(0, y, 8).type = Material.WATER
+            s.world.getBlockAt(0, 64, 8).type = Material.ICE
+            val capture = s.subject.captureTerraform(city, draft, java.util.concurrent.Executor(Runnable::run))
+            s.scheduler.tick()
+            completed(capture).blocks.map { it.position } shouldBe listOf(CivPosition(0, 64, 8))
+        }
+    }
+
+    test("a finished earthwork slice remembers a regrown edge before its unchanged last cell") {
+        worldScenario(collisionWorld = true) { s ->
+            val cells = (0..1).map { z ->
+                CivPlanBlock(CivPosition(1, 65, z), "minecraft:air", "minecraft:grass_block[snowy=false]")
+            }
+            val hall = worldBuilding(CivBox(CivPosition(0, 64, 0), CivPosition(0, 64, 1)))
+            val original = worldTerraformPlan(s, cells, hall)
+            val plan = original.copy(terrain = original.terrain!!.copy(platformEdgeCells = cells.map { it.position }.toSet()))
+            val city = worldTerraformCity(s, plan)
+            s.cities[0] = city.copy(construction = city.construction!!.copy(phase = ConstructionPhase.PAUSED,
+                failure = "world-changed"))
+            fun retry() = s.subject.checkPausedEarthwork(plan, city.owner, cells, 0).also { s.scheduler.tick() }
+            val left = s.world.getBlockAt(1, 65, 0)
+            s.world.getBlockAt(1, 65, 1).type = Material.GRASS_BLOCK
+            left.type = Material.GRASS_BLOCK
+            failureReason(retry()) shouldBe "world-changed"
+            left.type = Material.DIRT
+            completed(retry()) shouldBe Unit
+            left.type shouldBe Material.DIRT
+        }
+    }
+
+    test("a gate footing cannot replace a block placed in the air gap over the captured water") {
+        worldScenario(collisionWorld = true) { s ->
+            val source = Bukkit.createBlockData(Material.WATER).asString
+            val cells = listOf(CivPlanBlock(CivPosition(6, 62, 2), source, "minecraft:dirt"),
+                CivPlanBlock(CivPosition(6, 63, 2), "minecraft:air", "minecraft:dirt"))
+            val (city, plan) = wetGateOrder(s, cells)
+            val lower = s.world.getBlockAt(6, 62, 2)
+            val upper = s.world.getBlockAt(6, 63, 2)
+            for (type in listOf(Material.RAIL, Material.LAVA, Material.OAK_PLANKS, Material.PACKED_ICE, Material.WATER)) {
+                lower.type = Material.WATER
+                upper.type = Material.AIR
+                val apply = s.subject.applyTerraform(plan, city.owner, cells, 0, { true }) {
+                    if (it == cells.first()) upper.type = type
+                }
+                repeat(6) { if (!apply.isDone) s.scheduler.tick() }
+                failureReason(apply) shouldBe "world-changed"
+                lower.type shouldBe Material.DIRT
+                upper.type shouldBe type
+            }
+            lower.type = Material.WATER
+            upper.type = Material.OAK_PLANKS
+            s.cities[0] = city.copy(construction = null, buildings = city.buildings.filter { it.id != plan.building.id })
+            val capture = s.subject.captureAutonomousSite(city.id, city.owner, city.worldId, plan.building,
+                worldSchematicCells(plan.building), requireNotNull(plan.terrain))
+            s.scheduler.tick()
+            failureReason(capture) shouldBe "world-changed"
+            upper.type shouldBe Material.OAK_PLANKS
+        }
+    }
+
+    test("a paid gate fill can resume over frozen source water without rewriting the completed prefix") {
+        worldScenario(collisionWorld = true) { s ->
+            val base = CivPosition(6, 60, 0)
+            val water = Bukkit.createBlockData(Material.WATER).asString
+            val cells = listOf(CivPlanBlock(base.copy(y = 59), water, "minecraft:stone"),
+                CivPlanBlock(base, water, "minecraft:stone"))
+            val (active, plan) = wetGateOrder(s, cells)
+            val paused = active.copy(construction = active.construction!!.copy(phase = ConstructionPhase.PAUSED,
+                failure = "world-changed"))
+            fun check() = s.subject.checkPausedEarthwork(plan, active.owner, cells, 0).also { s.scheduler.tick() }
+            val placed = mutableListOf<CivPlanBlock>()
+            fun apply() = s.subject.applyTerraform(plan, active.owner, cells, 0, { true }, placed::add)
+                .also { repeat(6) { s.scheduler.tick() } }
+            val block = s.world.getBlockAt(6, 60, 0)
+            val paid = s.world.getBlockAt(6, 59, 0)
+            paid.type = Material.STONE
+            s.cities[0] = paused
+            for (type in listOf(Material.LAVA, Material.AIR, Material.BLUE_ICE, Material.PACKED_ICE, Material.OAK_PLANKS)) {
+                block.type = type
+                failureReason(check()) shouldBe "world-changed"
+                block.type shouldBe type
+            }
+            block.type = Material.ICE
+            s.cities[0] = paused.copy(autonomy = CivAutonomy())
+            failureReason(check()) shouldBe "world-changed"
+            s.cities[0] = paused
+            completed(check()) shouldBe Unit
+            block.type shouldBe Material.ICE
+            block.type = Material.WATER
+            completed(check()) shouldBe Unit
+            block.type = Material.ICE
+            s.cities[0] = active
+            completed(apply()) shouldBe Unit
+            // The cursor acknowledges both cells, including the already applied prefix.
+            placed shouldBe cells
+            placed.clear()
+            completed(apply()) shouldBe Unit
+            placed shouldBe cells
+            paid.type shouldBe Material.STONE
+            block.type shouldBe Material.STONE
+        }
+    }
+
     test("a street cut above a flooded cavity backfills only the signed three-wide approach") {
         worldScenario(collisionWorld = true) { s ->
             val building = worldBuilding(worldBox(4, 4)).copy(type = BuildingType.BUILDER_HUT, entrance = CivPosition(3, 65, 0))
@@ -3705,6 +3816,23 @@ private fun controlTreeCells(building: CivBuilding): List<ArcSchematicBlock> = w
 
 private fun controlTreeItems(s: WorldScenario, point: CivPosition): List<ItemStack?> =
     (s.world.getBlockAt(point.x, point.y, point.z).state as Barrel).inventory.contents.map { it?.clone() }
+
+private fun wetGateOrder(s: WorldScenario, cells: List<CivPlanBlock>): Pair<Settlement, CivPlacementPlan> {
+    val route = (0..12).map { CivPosition(it, 65, 0) }
+    val quarry = worldBuilding(worldBox(13, 14)).copy(type = BuildingType.QUARRY, entrance = route.last())
+    val original = worldTerraformPlan(s, cells, quarry)
+    val plan = original.copy(terrain = original.terrain!!.copy(route = route))
+    val city = worldTerraformCity(s, plan)
+    val gate = CivBox(CivPosition(4, 65, -2), CivPosition(8, 65, 2))
+    val grid = CivTownGrid(listOf(-64, -20, 20, 64), listOf(-64, -22, 8, 59), emptyList())
+    val intent = CivSettlementPlan(1, 1, 72, emptyList(), emptyMap(), emptyList(), listOf(gate),
+        listOf(1), grid = grid)
+    val hall = worldBuilding(worldBox(-4, -2)).copy(phase = BuildingPhase.ACTIVE, entrance = route.first())
+    val active = city.copy(buildings = listOf(hall) + city.buildings, inventory = CivInventory(CivStorageMode.PHYSICAL),
+        autonomy = CivAutonomy(plan = intent))
+    s.cities[0] = active
+    return active to plan
+}
 
 private fun worldBox(minX: Int, maxX: Int) = CivBox(CivPosition(minX, 64, 0), CivPosition(maxX, 64, 0))
 private fun worldBuilding(box: CivBox) = CivBuilding(UUID.randomUUID(), BuildingType.TOWN_HALL, 1,

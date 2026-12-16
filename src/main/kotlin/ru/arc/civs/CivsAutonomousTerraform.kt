@@ -42,7 +42,7 @@ internal data class CivTerraformColumn(val x: Int, val z: Int, val groundY: Int,
     val surfaceY: Int, val preserve: Boolean = false,
     val supportY: Int = floorY - CivsAutonomousTerraform.MAXIMUM_CHANGE,
     val platformShoulderFrom: CivPosition? = null, val bankCut: CivRoadBankCut? = null,
-    val streetEdge: CivStreetEdge? = null, val verifyUnpavedVerge: Boolean = false) {
+    val streetEdge: CivStreetEdge? = null, val verifyUnpavedVerge: Boolean = false, val gatePost: Boolean = false) {
     val retainsClearance: Boolean get() = preserve && platformShoulderFrom == null
 
     fun checkRetainedClearance(cell: CivTerraformCell) {
@@ -809,6 +809,11 @@ internal object CivsAutonomousTerraform {
         }
         val centerline = route.associateBy { civsTerrainKey(it.x, it.z) }
         val profile = roadProfile(route)
+        val crossing = CivsGateCrossing.from(city, building.type, route, profile)
+        val crossingFloor = crossing?.level(route)
+        val wetGate = crossingFloor != null && crossing.water(surface) != null
+        fun gateWater(x: Int, z: Int, native: CivTerrainSurfaceColumn, ground: Int) =
+            wetGate && crossing.covers(x, z) && native.openWater() && native.groundY <= ground
         val crossingRoadbed = CivsRoadFork.retainedRoadbed(city, building, access, route)
         fun add(x: Int, z: Int, ground: Int, floor: Int, preserve: Boolean = false, visibleFillLimit: Int? = null) {
             if (!city.contains(x, z) || obstacles.any { CivsAutonomousGeometry.horizontalContains(it, CivPosition(x, ground, z)) })
@@ -839,7 +844,8 @@ internal object CivsAutonomousTerraform {
                 CivsAutonomousGeometry.horizontalContains(building.bounds, CivPosition(x, ground, z)) &&
                 wallRoadProfiles.any { it[key] == ground &&
                     CivsSettlementLayout.pathPavement(CivPosition(x, ground, z), it, city.style) == "minecraft:dirt_path" }
-            if (!retained && !native.natural && !control && !ownWallShoulder) throw CivsRejection("autonomy-terrain")
+            if (!retained && !native.natural && !control && !ownWallShoulder && !gateWater(x, z, native, ground))
+                throw CivsRejection("autonomy-terrain")
             if (!retained && abs(native.groundY - ground) > MAXIMUM_CHANGE) throw CivsRejection("autonomy-slope")
             if (targetFloor <= surface.minHeight || targetGround + 2 >= surface.maxHeight) throw CivsRejection("outside-world")
             if (!retained && visibleFillLimit != null && targetGround.toLong() - native.groundY > visibleFillLimit)
@@ -848,7 +854,11 @@ internal object CivsAutonomousTerraform {
             val existing = columns[key]
             // Existing entrances and roads keep their whole column, including support below the surface.
             if (existing?.preserve == true) return
+            // The grade can be a few layers above a thawed channel. Only
+            // this reserved crossing gets extra depth within the capture cap.
+            val depth = if (!retained && crossing?.covers(x, z) == true) CivsGateCrossing.DEPTH else MAXIMUM_CHANGE
             columns[key] = CivTerraformColumn(x, z, targetGround, targetFloor, native.topY, retained,
+                supportY = targetFloor - depth, gatePost = wetGate && crossing.footing(x, z),
                 verifyUnpavedVerge = pinned && publicRoad && x in building.bounds.min.x..building.bounds.max.x &&
                     z in building.bounds.min.z..building.bounds.max.z)
         }
@@ -868,12 +878,41 @@ internal object CivsAutonomousTerraform {
                 // left untouched; native body/step validation remains authoritative.
                 val native = surface.at(x, z)
                 val shoulderGround = profile.getValue(key).y
-                if (native == null || !native.loaded || !native.natural || abs(native.groundY - shoulderGround) > MAXIMUM_CHANGE) continue
+                if (native == null || !native.loaded || abs(native.groundY - shoulderGround) > MAXIMUM_CHANGE ||
+                    !native.natural && !gateWater(x, z, native, shoulderGround)) continue
                 add(x, z, shoulderGround, shoulderGround)
+            }
+        }
+        // Dry ground on the two outer strips belongs to the future gate.
+        // Settle exposed water and low ice here without widening the street.
+        if (wetGate) {
+            val grade = crossingFloor
+            // A blocked shoulder cannot be silently omitted. All fifteen
+            // transit floors must be present before the gate can inherit them.
+            for (u in -2..2) for (v in -1..1) {
+                val p = crossing.at(u, v)
+                val key = civsTerrainKey(p.x, p.z)
+                val floor = columns[key]
+                if (profile[key]?.y != grade || floor?.groundY != grade)
+                    throw CivsRejection("autonomy-no-path", mapOf("stage" to "gate-width"))
+            }
+            for (u in -2..2) for (v in intArrayOf(-2, 2)) {
+                val p = crossing.at(u, v)
+                val key = civsTerrainKey(p.x, p.z)
+                val c = surface.columns[key] ?: throw CivsRejection("autonomy-no-path")
+                if (!c.loaded) throw CivsRejection("chunks-unloaded")
+                if (c.groundY >= grade && !c.openWater()) continue
+                if (key in standing || key in protectedRoads || key in reservedShoulders ||
+                    key in crossingRoadbed || key in columns || key in profile ||
+                    portObstacles.any { CivsAutonomousGeometry.horizontalContains(it, p) } ||
+                    additionalObstacles.any { CivsAutonomousGeometry.horizontalContains(it, p) && !crossing.postReservation(it) })
+                    throw CivsRejection("building-overlap")
+                add(p.x, p.z, grade, grade)
             }
         }
         val banks = CivsRoadTerraces.banks(route)
         for ((key, bank) in banks) {
+            if (crossing?.bank(bank.x, bank.z) == true) continue
             if (key in columns || key in standing || key in reservedShoulders || key in protectedRoads || key in crossingRoadbed ||
                 !city.contains(bank.x, bank.z) || CivsAutonomousGeometry.horizontalContains(building.bounds, bank) ||
                 routeObstacles.any { CivsAutonomousGeometry.horizontalContains(it, bank) }) continue
@@ -924,6 +963,7 @@ internal object CivsAutonomousTerraform {
                     val native = surface.at(x, z)
                     if (native == null || !native.loaded || !native.natural || native.groundY !in shoulder + 1..ground + 3 ||
                         columns[key]?.groundY?.let { it <= shoulder } == true) continue
+                    if (crossing?.bank(x, z) == true) continue
                     if (!newPlot) add(x, z, shoulder, shoulder)
                     else if (key !in columns && shoulder > surface.minHeight && native.groundY + 2 < surface.maxHeight &&
                         cuts[key]?.groundY?.let { it <= shoulder } != true && freeBank(x, z))
@@ -1204,6 +1244,23 @@ internal object CivsAutonomousTerraform {
             // Do not chase a cave, touch a container or request another scan.
             val support = if (roof == ground && civsTerrainKey(x, z) in routeColumns)
                 roadBearing(column, cells) ?: roof else roof
+            if (column.gatePost) {
+                // A low survey cannot distinguish open ice from e.g. a rail on
+                // buried grass. Never extend the route onto dry post strips.
+                var water = false
+                for (y in support + 1..maxOf(column.surfaceY, ground) + 2) {
+                    val cell = at(x, y, z)
+                    when {
+                        cell.data == "minecraft:ice" || cell.data.substringBefore('[') == "minecraft:water" -> {
+                            if (y > ground) rejectTerrain(cell, "gate-water")
+                            water = true
+                        }
+                        !air(cell.data) && !hallCover(cell.data) && cell.data.substringBefore('[') !in FALLING_GROUND ->
+                            rejectTerrain(cell, "gate-post")
+                    }
+                }
+                if (!water) return@forEach
+            }
             val base = at(x, support, z)
             if (!base.safe && !(draft.route.isEmpty() && base.supportSafe) &&
                 base.data != "minecraft:bedrock" && base.position != draft.building.control)
@@ -1222,6 +1279,7 @@ internal object CivsAutonomousTerraform {
                     draft.route.isEmpty() -> "minecraft:dirt"
                     y == ground -> if (civsTerrainKey(x, z) in routeColumns ||
                         CivsAutonomousGeometry.horizontalContains(draft.building.bounds, cell.position)) "minecraft:coarse_dirt"
+                        else if (cell.data == "minecraft:ice" || cell.data.substringBefore('[') == "minecraft:water") "minecraft:dirt"
                         else "minecraft:grass_block[snowy=false]"
                     y >= ground - 2 -> "minecraft:dirt"
                     else -> "minecraft:stone"
