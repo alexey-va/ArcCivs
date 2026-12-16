@@ -31,13 +31,16 @@ internal object CivsTerrainPolicy {
     fun naturalTerraform(block: Block): Boolean = block.type.isAir || terraformMaterial(block.type) && !block.isLiquid &&
         (block.blockData as? Waterlogged)?.isWaterlogged != true && block.state !is TileState
 
-    /** Only the solid pad beneath an autonomous building may displace a fluid.
-     * Roads, entrance extensions and the surroundings keep their own surface rules. */
-    fun foundationInfill(material: Material, building: CivBuilding, p: CivPosition): Boolean =
-        (material == Material.WATER || material == Material.LAVA || material == Material.ICE) &&
-            p.y <= building.anchor.y && p != building.control && !building.type.isInfrastructure &&
-            building.type != BuildingType.DECORATION && building.type != BuildingType.PLAN_BOARD &&
-            CivsAutonomousGeometry.horizontalContains(building.bounds, p)
+    /** Fill down to bearing under the pad, its doorstep or the validated road surface. */
+    fun foundationInfill(material: Material, building: CivBuilding, p: CivPosition, roadFloor: CivPosition? = null): Boolean {
+        if (material != Material.WATER && material != Material.LAVA && material != Material.ICE) return false
+        if (p == building.control || building.type.isInfrastructure || building.type == BuildingType.DECORATION ||
+            building.type == BuildingType.PLAN_BOARD) return false
+        if (CivsAutonomousGeometry.horizontalContains(building.bounds, p)) return p.y <= building.anchor.y
+        val entry = building.entrance
+        if (p.x == entry.x && p.z == entry.z) return p.y < entry.y
+        return roadFloor != null && p.x == roadFloor.x && p.z == roadFloor.z && p.y <= roadFloor.y
+    }
 
     fun fullTerraformSupport(block: Block): Boolean {
         val type = block.type

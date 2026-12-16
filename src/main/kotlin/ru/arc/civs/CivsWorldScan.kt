@@ -41,6 +41,8 @@ internal abstract class CivsWorldScan<T>(
     protected val seen = HashSet<CivPosition>()
     private val seenTerrain = HashSet<CivPosition>()
     private var farmPlatform: CivsAutonomousTerraform.FarmPlatform? = null
+    private var profiledRoute: List<CivPosition>? = null
+    private var roadFloors: Map<Long, CivPosition> = emptyMap()
     private val treeSupports = HashMap<Long, CivPosition>()
     private var treeProbe: CivPosition? = null
     private var treeProbeDepth = 0
@@ -185,19 +187,39 @@ internal abstract class CivsWorldScan<T>(
         }
     }
 
+    // Each scan owns its detached route. A lowered wall approach replaces the list.
+    protected fun roadFloors(route: List<CivPosition>): Map<Long, CivPosition> {
+        if (profiledRoute !== route) {
+            roadFloors = CivsAutonomousTerraform.roadProfile(route)
+            profiledRoute = route
+        }
+        return roadFloors
+    }
+
+    private fun foundationInfill(material: Material, p: CivPosition, route: List<CivPosition>): Boolean {
+        val roadFloor = if (route.isNotEmpty() && (material == Material.WATER || material == Material.LAVA))
+            roadFloors(route)[civsTerrainKey(p.x, p.z)] else null
+        return CivsTerrainPolicy.foundationInfill(material, building, p, roadFloor)
+    }
+
+    // Only displaced fluid and ice require an exact before-image. Ordinary edits keep their remodel policy.
+    protected fun capturedInfill(cell: CivPlanBlock): Boolean =
+        (cell.after == "minecraft:dirt" || cell.after == "minecraft:coarse_dirt" || cell.after == "minecraft:stone") &&
+            (cell.before == "minecraft:ice" || cell.before == "minecraft:water" || cell.before.startsWith("minecraft:water[") ||
+                cell.before == "minecraft:lava" || cell.before.startsWith("minecraft:lava["))
+
     protected fun checkTerraformBlock(block: Block, after: BlockData, tree: Boolean = false,
-        allowUnpublished: Boolean = false, acceptedPlan: Boolean = false, foundation: CivPlanBlock? = null) {
+        allowUnpublished: Boolean = false, acceptedPlan: Boolean = false, foundation: CivPlanBlock? = null,
+        route: List<CivPosition> = emptyList()) {
         checkTerrainOwnership(CivPosition(block.x, block.y, block.z), allowUnpublished = allowUnpublished)
         val state = if (block.type.isAir) null else block.state
         if ((state as? InventoryHolder)?.inventory?.any { it != null && !it.type.isAir } == true)
             rejectAt("container-not-empty", block)
         if (block.type in PROTECTED_TERRAIN || state is TileState) rejectAt("protected-terrain", block)
-        if (!acceptedPlan && !naturalTerraform(block)) {
-            if (foundation == null || !CivsTerrainPolicy.foundationInfill(block.type, building, foundation.position) ||
-                after.material != Material.DIRT && after.material != Material.COARSE_DIRT && after.material != Material.STONE)
-                rejectAt("autonomy-terrain", block)
-            if (block.blockData.asString != foundation.before) rejectAt("world-changed", block)
-        }
+        val infill = foundation?.takeIf { capturedInfill(it) }
+        if (infill != null && block.blockData.asString != infill.before) rejectAt("world-changed", block)
+        if (!acceptedPlan && !naturalTerraform(block) &&
+            (infill == null || !foundationInfill(block.type, infill.position, route))) rejectAt("autonomy-terrain", block)
         if (!acceptedPlan && tree && Tag.LOGS.isTagged(block.type)) {
             val support = treeSupports[civsTerrainKey(block.x, block.z)] ?: rejectAt("autonomy-terrain", block)
             val ground = read(support)
@@ -245,7 +267,8 @@ internal abstract class CivsWorldScan<T>(
         return false
     }
 
-    protected fun captureTerraformCell(column: CivTerraformColumn, y: Int, available: Boolean = true): CivTerraformCell {
+    protected fun captureTerraformCell(column: CivTerraformColumn, y: Int, available: Boolean = true,
+        route: List<CivPosition> = emptyList()): CivTerraformCell {
         val position = CivPosition(column.x, y, column.z)
         val block = read(position)
         val data = block.blockData
@@ -254,8 +277,7 @@ internal abstract class CivsWorldScan<T>(
             y == column.floorY + 1 && CivsAutonomousTerraform.hallCover(data.asString)
         val after = if (cover) Material.AIR else column.shoulderChange(y)?.let { parse(it).material }
         val infill = !column.preserve && column.platformShoulderFrom == null && column.streetEdge == null &&
-            column.bankCut == null && column.groundY == building.anchor.y &&
-            CivsTerrainPolicy.foundationInfill(data.material, building, position)
+            column.bankCut == null && y <= column.groundY && foundationInfill(data.material, position, route)
         val safe = !column.retainsClearance && available && (infill || naturalTerraform(block)) && ownerCanModify(block, after) &&
             (after == null || platformEdgeNeighborhood(block, after, inspectCutTop = false)) && try {
             checkTerrainOwnership(position); true

@@ -21,9 +21,6 @@ internal class AutonomousRoute(access: CivsWorld, private val citySnapshot: Sett
     private var overlayIndex = 0
     private var routeIndex = 0
     private val overlay = terraform?.blocks.orEmpty().associateBy { it.position }
-    private val routeColumns = terraform?.route.orEmpty().flatMap { p ->
-        (-1..1).flatMap { dx -> (-1..1).map { dz -> civsTerrainKey(p.x + dx, p.z + dz) } }
-    }.toSet()
 
     init {
         terraform?.let {
@@ -45,8 +42,8 @@ internal class AutonomousRoute(access: CivsWorld, private val citySnapshot: Sett
                 checkTerraformCell(cell, plan)
                 val block = read(cell.position)
                 val after = parse(cell.after)
-                checkTerraformBlock(block, after, tree, foundation = cell)
-                if (civsTerrainKey(cell.position.x, cell.position.z) in routeColumns) {
+                checkTerraformBlock(block, after, tree, foundation = cell, route = plan.route)
+                if (civsTerrainKey(cell.position.x, cell.position.z) in roadFloors(plan.route)) {
                     terrain[cell.position] = CitizenTerrainBlock(true, false, false, false, false,
                         citySnapshot.contains(cell.position.x, cell.position.z) && obstacles.none {
                             CivsAutonomousGeometry.horizontalContains(it, cell.position)

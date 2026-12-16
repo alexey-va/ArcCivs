@@ -163,7 +163,7 @@ class CivsWorld(
             requireCivs(hallShoulders.isEmpty() || autonomous && !adminPlacement && previous?.phase == BuildingPhase.SITE &&
                 building.type == BuildingType.TOWN_HALL && building.level == 1, "invalid-plan")
             ManualFoundationCapture(this, cityId, owner, worldId, building, cells.size, executor, previous,
-                autonomous && !adminPlacement, hallShoulders)
+                autonomous && !adminPlacement, adminPlacement, hallShoulders)
         }
         if (!adminPlacement) return capture
         val result = capture.exceptionally { failure ->
@@ -879,6 +879,7 @@ class CivsWorld(
                 current == cell.after
             } else sameConstructionState(block.blockData, after)
             if (!applied) {
+                if (capturedInfill(cell) && block.blockData.asString != cell.before) rejectAt("world-changed", block)
                 // No breakNaturally, inventory transfer or physics: earthwork never drops items.
                 writeObservedBlock(block, after)
                 changed++

@@ -18,7 +18,8 @@ import ru.arc.civs.CivsTerrainPolicy.FALLING_GROUND
 /** A downward probe is one queue unit; deep foundations share every other scan's tick budget. */
 internal class ManualFoundationCapture(access: CivsWorld, cityId: UUID, owner: UUID, worldId: UUID, building: CivBuilding,
     private val schematicCells: Int, private val executor: Executor, private val previous: CivBuilding?,
-    private var strictAutonomous: Boolean, private val hallShoulders: List<CivTerraformColumn> = emptyList()) :
+    private var strictAutonomous: Boolean, private val adminPlacement: Boolean,
+    private val hallShoulders: List<CivTerraformColumn> = emptyList()) :
     CivsWorldScan<CivTerraformPlan?>(access, cityId, owner, worldId, building) {
     private val width = building.bounds.max.x - building.bounds.min.x + 1
     private val footprintColumns = width * (building.bounds.max.z - building.bounds.min.z + 1)
@@ -37,7 +38,7 @@ internal class ManualFoundationCapture(access: CivsWorld, cityId: UUID, owner: U
     init { future.whenComplete { _, _ -> if (future.isCancelled) planned?.cancel(false) } }
 
     override fun validateIdentity(city: Settlement?) {
-        if (city?.autonomy != null) strictAutonomous = true
+        if (city?.autonomy != null && !adminPlacement) strictAutonomous = true
         requireCivs(city?.pendingDeletion == null && city?.building(building.id) == previous, "stale-building")
     }
 
@@ -192,7 +193,7 @@ internal class TerraformCapture(access: CivsWorld, city: Settlement, private val
         }
         val currentY = y ?: high
         val cell = captureTerraformCell(column, currentY, column.preserve ||
-            civsTerrainKey(column.x, column.z) !in protectedAccess)
+            civsTerrainKey(column.x, column.z) !in protectedAccess, draft.route)
         index++
         if (column.retainsClearance) column.checkRetainedClearance(cell)
         captured[cell.position] = cell
