@@ -31,6 +31,14 @@ internal object CivsTerrainPolicy {
     fun naturalTerraform(block: Block): Boolean = block.type.isAir || terraformMaterial(block.type) && !block.isLiquid &&
         (block.blockData as? Waterlogged)?.isWaterlogged != true && block.state !is TileState
 
+    /** Only the solid pad beneath an autonomous building may displace a fluid.
+     * Roads, entrance extensions and the surroundings keep their own surface rules. */
+    fun foundationInfill(material: Material, building: CivBuilding, p: CivPosition): Boolean =
+        (material == Material.WATER || material == Material.LAVA || material == Material.ICE) &&
+            p.y <= building.anchor.y && p != building.control && !building.type.isInfrastructure &&
+            building.type != BuildingType.DECORATION && building.type != BuildingType.PLAN_BOARD &&
+            CivsAutonomousGeometry.horizontalContains(building.bounds, p)
+
     fun fullTerraformSupport(block: Block): Boolean {
         val type = block.type
         if (!type.isSolid || block.isLiquid || civsGiantMushroom(type)) return false

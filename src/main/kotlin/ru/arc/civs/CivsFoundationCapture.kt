@@ -93,8 +93,9 @@ internal class ManualFoundationCapture(access: CivsWorld, cityId: UUID, owner: U
                 checkTerrainOwnership(position, allowUnpublished = true); null
             } catch (failure: CivsRejection) { failure.reason }
         val accessible = accessFailure == null
-        val safe = naturalTerraform(block) && accessible
-        val solid = !block.type.hasGravity() && !naturalLeaves(data) && fullTerraformSupport(block)
+        val infill = strictAutonomous && CivsTerrainPolicy.foundationInfill(data.material, building, position)
+        val safe = accessible && (infill || naturalTerraform(block))
+        val solid = !infill && !block.type.hasGravity() && !naturalLeaves(data) && fullTerraformSupport(block)
         val supportSafe = safe || accessible && solid && block.state !is TileState
         captured[position] = CivTerraformCell(position, data.asString, safe, solid, passableTerraform(block), supportSafe)
         index++

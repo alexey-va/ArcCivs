@@ -186,13 +186,18 @@ internal abstract class CivsWorldScan<T>(
     }
 
     protected fun checkTerraformBlock(block: Block, after: BlockData, tree: Boolean = false,
-        allowUnpublished: Boolean = false, acceptedPlan: Boolean = false) {
+        allowUnpublished: Boolean = false, acceptedPlan: Boolean = false, foundation: CivPlanBlock? = null) {
         checkTerrainOwnership(CivPosition(block.x, block.y, block.z), allowUnpublished = allowUnpublished)
         val state = if (block.type.isAir) null else block.state
         if ((state as? InventoryHolder)?.inventory?.any { it != null && !it.type.isAir } == true)
             rejectAt("container-not-empty", block)
         if (block.type in PROTECTED_TERRAIN || state is TileState) rejectAt("protected-terrain", block)
-        if (!acceptedPlan && !naturalTerraform(block)) rejectAt("autonomy-terrain", block)
+        if (!acceptedPlan && !naturalTerraform(block)) {
+            if (foundation == null || !CivsTerrainPolicy.foundationInfill(block.type, building, foundation.position) ||
+                after.material != Material.DIRT && after.material != Material.COARSE_DIRT && after.material != Material.STONE)
+                rejectAt("autonomy-terrain", block)
+            if (block.blockData.asString != foundation.before) rejectAt("world-changed", block)
+        }
         if (!acceptedPlan && tree && Tag.LOGS.isTagged(block.type)) {
             val support = treeSupports[civsTerrainKey(block.x, block.z)] ?: rejectAt("autonomy-terrain", block)
             val ground = read(support)
@@ -248,12 +253,15 @@ internal abstract class CivsWorldScan<T>(
             building.type == BuildingType.TOWN_HALL && column.platformShoulderFrom != null && column.groundY < column.floorY) &&
             y == column.floorY + 1 && CivsAutonomousTerraform.hallCover(data.asString)
         val after = if (cover) Material.AIR else column.shoulderChange(y)?.let { parse(it).material }
-        val safe = !column.retainsClearance && available && naturalTerraform(block) && ownerCanModify(block, after) &&
+        val infill = !column.preserve && column.platformShoulderFrom == null && column.streetEdge == null &&
+            column.bankCut == null && column.groundY == building.anchor.y &&
+            CivsTerrainPolicy.foundationInfill(data.material, building, position)
+        val safe = !column.retainsClearance && available && (infill || naturalTerraform(block)) && ownerCanModify(block, after) &&
             (after == null || platformEdgeNeighborhood(block, after, inspectCutTop = false)) && try {
             checkTerrainOwnership(position); true
         } catch (_: CivsRejection) { false }
         return CivTerraformCell(position, data.asString, safe,
-            !CivsTerrainPolicy.naturalLeaves(data) && (column.preserve || !block.type.hasGravity()) &&
+            !infill && !CivsTerrainPolicy.naturalLeaves(data) && (column.preserve || !block.type.hasGravity()) &&
                 (if (column.preserve) routeTerraformSupport(block) else fullTerraformSupport(block)), passableTerraform(block))
     }
 

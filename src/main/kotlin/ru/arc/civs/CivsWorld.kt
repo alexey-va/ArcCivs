@@ -162,7 +162,8 @@ class CivsWorld(
             requireCivs(cells.size.toLong() == civsBoxVolume(building.bounds), "invalid-plan")
             requireCivs(hallShoulders.isEmpty() || autonomous && !adminPlacement && previous?.phase == BuildingPhase.SITE &&
                 building.type == BuildingType.TOWN_HALL && building.level == 1, "invalid-plan")
-            ManualFoundationCapture(this, cityId, owner, worldId, building, cells.size, executor, previous, autonomous, hallShoulders)
+            ManualFoundationCapture(this, cityId, owner, worldId, building, cells.size, executor, previous,
+                autonomous && !adminPlacement, hallShoulders)
         }
         if (!adminPlacement) return capture
         val result = capture.exceptionally { failure ->

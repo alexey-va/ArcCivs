@@ -272,7 +272,8 @@ internal sealed class CivsPlacementScan<T>(
                     checkTerraformCell(cell, plan)
                     val block = read(cell.position)
                     val after = parse(cell.after)
-                    checkTerraformBlock(block, after, tree, allowUnpublished = plan.route.isEmpty())
+                    checkTerraformBlock(block, after, tree, allowUnpublished = plan.route.isEmpty(),
+                        foundation = if (strictAutonomous) cell else null)
                     val current = block.blockData.asString
                     if (cell.position in plan.platformEdgeCells.orEmpty()) {
                         if (current != cell.before && current != cell.after) rejectAt("world-changed", block)

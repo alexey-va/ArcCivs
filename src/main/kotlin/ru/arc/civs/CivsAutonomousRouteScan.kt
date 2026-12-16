@@ -45,7 +45,7 @@ internal class AutonomousRoute(access: CivsWorld, private val citySnapshot: Sett
                 checkTerraformCell(cell, plan)
                 val block = read(cell.position)
                 val after = parse(cell.after)
-                checkTerraformBlock(block, after, tree)
+                checkTerraformBlock(block, after, tree, foundation = cell)
                 if (civsTerrainKey(cell.position.x, cell.position.z) in routeColumns) {
                     terrain[cell.position] = CitizenTerrainBlock(true, false, false, false, false,
                         citySnapshot.contains(cell.position.x, cell.position.z) && obstacles.none {

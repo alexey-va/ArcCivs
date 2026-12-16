@@ -235,6 +235,13 @@ remain checked, and administrator permission is rechecked before founding commit
 Final schematic capture and earthworks share the input terrain blacklist.
 Ordinary materials, including ores, are eligible without a material allowlist;
 bedrock, technical blocks, liquids and data-bearing cells remain protected.
+Inside an autonomous building footprint, foundation capture treats ordinary
+ice, water and lava at or below grade as gaps. It finds solid bearing beneath
+them and journals bottom-up fill before the schematic, using the existing
+scan budget, ownership checks and restart cursor. A liquid must still match
+its captured state when the site and worker route are accepted. This does
+not authorize draining anything above grade, outside the building or beneath
+roads, decorations and walls. Waterlogged blocks remain protected.
 Native authority, physical support, headroom and exact before-images still apply.
 Accepted earthworks may replace eligible terrain through the same paid receipt
 without drops or refunds. The construction output palette remains separate.

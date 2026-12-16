@@ -2143,6 +2143,103 @@ class CivsWorldTest : FunSpec({
         }
     }
 
+    test("a village hall journals submerged basement gaps down to rock and can resume the same fill") {
+        worldScenario(collisionWorld = true) { s ->
+            val building = worldBuilding(CivBox(CivPosition(0, 63, 0), CivPosition(1, 69, 0)))
+                .copy(anchor = CivPosition(0, 67, 0), entrance = CivPosition(-1, 68, 0))
+            val city = worldCity(s.world.uid, building).copy(buildings = emptyList(), autonomy = CivAutonomy())
+            s.cities += city
+            val cells = worldSchematicCells(building)
+            // Water at the basement floor, lava one block above it, intact turf on top.
+            for (x in -1..1) for (y in 64..67) s.world.getBlockAt(x, y, 0).type = Material.DIRT
+            s.world.getBlockAt(0, 61, 0).type = Material.STONE
+            s.world.getBlockAt(0, 62, 0).type = Material.WATER
+            s.world.getBlockAt(0, 63, 0).type = Material.LAVA
+            s.world.getBlockAt(1, 61, 0).type = Material.STONE
+            s.world.getBlockAt(1, 62, 0).type = Material.AIR
+            s.world.getBlockAt(1, 63, 0).type = Material.WATER
+            s.world.getBlockAt(2, 63, 0).type = Material.WATER
+            val foundation = s.subject.captureManualFoundation(city.id, city.owner, city.worldId, building, cells,
+                java.util.concurrent.Executor(Runnable::run), autonomous = true)
+            s.scheduler.tick()
+            val terrain = requireNotNull(completed(foundation))
+            terrain.blocks.map { it.position } shouldBe listOf(CivPosition(0, 62, 0), CivPosition(0, 63, 0),
+                CivPosition(1, 62, 0), CivPosition(1, 63, 0))
+            terrain.blocks.all { it.after == "minecraft:dirt" } shouldBe true
+            val proposal = s.subject.captureAutonomousSite(city.id, city.owner, city.worldId, building, cells, terrain)
+            s.scheduler.tick()
+            val plan = completed(proposal)
+            plan.terrain shouldBe terrain
+            plan.blocks.first { it.position == CivPosition(0, 63, 0) }.before shouldBe "minecraft:dirt"
+            s.world.getBlockAt(0, 63, 0).type shouldBe Material.LAVA
+            s.cities.clear()
+            val published = worldTerraformCity(s, plan)
+            s.cities[0] = published.copy(construction = published.construction!!.copy(automaticPreparationBatches = 1))
+            // The first cell reached the world before the progress checkpoint.
+            s.world.getBlockAt(0, 62, 0).type = Material.DIRT
+            val apply = s.subject.applyTerraform(plan, published.owner, terrain.blocks, 0, { true }, {})
+            repeat(10) { if (!apply.isDone) s.scheduler.tick() }
+            completed(apply) shouldBe Unit
+            for (x in 0..1) for (y in 62..63) s.world.getBlockAt(x, y, 0).type shouldBe Material.DIRT
+            s.world.getBlockAt(0, 61, 0).type shouldBe Material.STONE
+            s.world.getBlockAt(2, 63, 0).type shouldBe Material.WATER
+        }
+    }
+
+    test("a routed builder hut replaces an ice roof and the water below without lowering the street") {
+        worldScenario(collisionWorld = true) { s ->
+            val building = worldBuilding(worldBox(0, 0)).copy(type = BuildingType.BUILDER_HUT)
+            val city = worldCity(s.world.uid, building).copy(buildings = emptyList(), autonomy = CivAutonomy())
+            s.cities += city
+            s.world.getBlockAt(0, 60, 0).type = Material.STONE
+            for (y in 61..62) s.world.getBlockAt(0, y, 0).type = Material.WATER
+            s.world.getBlockAt(0, 63, 0).type = Material.ICE
+            val draft = worldTerrainDraft(building, 63)
+            val capture = s.subject.captureTerraform(city, draft, java.util.concurrent.Executor(Runnable::run))
+            s.scheduler.tick()
+            val terrain = completed(capture)
+            terrain.blocks.map { it.position } shouldBe (61..64).map { CivPosition(0, it, 0) }
+            val placement = s.subject.captureAutonomousSite(city.id, city.owner, city.worldId, building,
+                worldSchematicCells(building), terrain)
+            s.scheduler.tick()
+            completed(placement).terrain shouldBe terrain
+            val route = s.subject.autonomousRoute(city, building, draft.route.first(),
+                java.util.concurrent.Executor(Runnable::run), terrain)
+            repeat(100) { if (!route.isDone) s.scheduler.tick() }
+            completed(route) shouldBe Unit
+            s.world.getBlockAt(0, 63, 0).type shouldBe Material.ICE
+            s.world.getBlockAt(0, 61, 0).type shouldBe Material.WATER
+
+            s.world.getBlockAt(0, 61, 0).type = Material.LAVA
+            val stale = s.subject.captureAutonomousSite(city.id, city.owner, city.worldId, building,
+                worldSchematicCells(building), terrain)
+            s.scheduler.tick()
+            failureReason(stale) shouldBe "world-changed"
+        }
+    }
+
+    test("autonomous infill does not drain the entrance, cut surface water or bury a chest") {
+        worldScenario(collisionWorld = true) { s ->
+            val building = worldBuilding(CivBox(CivPosition(0, 64, 0), CivPosition(0, 68, 0)))
+                .copy(anchor = CivPosition(0, 65, 0), entrance = CivPosition(-1, 66, 0))
+            val city = worldCity(s.world.uid, building).copy(buildings = emptyList(), autonomy = CivAutonomy())
+            s.cities += city
+            for ((p, type) in listOf(CivPosition(-1, 64, 0) to Material.WATER, CivPosition(0, 66, 0) to Material.WATER,
+                CivPosition(0, 64, 0) to Material.CHEST)) {
+                val block = s.world.getBlockAt(p.x, p.y, p.z)
+                block.type = type
+                if (type == Material.CHEST) (block.state as Chest).blockInventory.setItem(0, ItemStack(Material.DIAMOND))
+                val proposal = s.subject.captureManualFoundation(city.id, city.owner, city.worldId, building,
+                    worldSchematicCells(building), java.util.concurrent.Executor(Runnable::run), autonomous = true)
+                s.scheduler.tick()
+                failureReason(proposal) shouldBe "autonomy-terrain"
+                block.type shouldBe type
+                if (type == Material.CHEST) (block.state as Chest).blockInventory.getItem(0) shouldBe ItemStack(Material.DIAMOND)
+                else block.type = Material.AIR
+            }
+        }
+    }
+
     test("manual foundations fill every footprint and entrance column beyond twenty four blocks with dirt") {
         worldScenario(collisionWorld = true) { s ->
             val building = worldBuilding(CivBox(CivPosition(0, 100, 0), CivPosition(1, 105, 0)))
