@@ -823,7 +823,7 @@ class CivsRoadMaintenanceTest : FunSpec({
     test("a cleanup receipt keeps pending cleanup ahead of drained healthy and transient checks while grades retry first") {
         val (city, plans) = upkeepGradeCleanupFixture()
         val network = CivsRoadMaintenance.prepare(city, plans)
-        val grades = network.targets.filter { it.routeOverride != null }
+        val grades = network.jobs.filter { it.routeOverride != null }
         val cleanup = network.targets.filter { it.wallCleanup != null }
         (grades.isNotEmpty() && cleanup.size >= 5) shouldBe true
         (grades + cleanup).forEach { it.validated(city) }
@@ -895,13 +895,14 @@ class CivsRoadMaintenanceTest : FunSpec({
         val source = plans.first().building
         val route = plans.first().terrain!!.route
         val network = CivsRoadMaintenance.prepare(city, plans)
-        val grades = network.targets.filter { it.routeOverride != null }
+        val grades = network.jobs.filter { it.routeOverride != null }
         val cleanup = network.targets.filter { it.wallCleanup != null }
         (grades.isNotEmpty() && cleanup.isNotEmpty()) shouldBe true
         grades.forEach { it.validated(city) }
         cleanup.forEach { it.validated(city) }
-        network.targets.indexOf(grades.last()) shouldBe grades.lastIndex
-        (network.targets.indexOf(grades.last()) < network.targets.indexOf(cleanup.first())) shouldBe true
+        network.jobs.indexOf(grades.last()) shouldBe grades.lastIndex
+        (network.jobs.indexOf(grades.last()) < network.jobs.indexOf(cleanup.first())) shouldBe true
+        network.targets.take(grades.size) shouldBe grades.map { it.copy(stairRow = null) }
 
         var tick = 0
         var gradeAvailable = false

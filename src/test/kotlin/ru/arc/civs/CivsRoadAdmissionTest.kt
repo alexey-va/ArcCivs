@@ -146,7 +146,9 @@ class CivsRoadAdmissionTest : FunSpec({
         val (city, plans) = reservedRoadHill()
         val id = requireNotNull(city.autonomy?.plan).plots.first().building.id
         val native = mockk<CivsWorld>()
-        every { native.captureRoadUpkeep(any(), any(), any(), any()) } answers { roadAdmissionWork(firstArg(), thirdArg()) }
+        every { native.captureRoadUpkeep(any(), any(), any(), any()) } answers {
+            roadAdmissionWork(firstArg(), thirdArg()).copy(standing = CivPosition(0, 64, 1))
+        }
         var now = 1_000L
         var tick = 0
         val maintenance = CivsRoadMaintenance(native, clock = { now }) { tick }
@@ -350,12 +352,12 @@ class CivsRoadAdmissionTest : FunSpec({
         maintenance.admitDevelopment(city) shouldBe false
         maintenance.requirements(city) shouldBe emptyMap()
         val repair = requireNotNull(maintenance.plan(city, city.workers.single()))
-        repair.upkeep shouldBe network.targets.single { it.routeOverride != null }
+        repair.upkeep shouldBe network.jobs.single { it.routeOverride != null }
         maintenance.admitPlanning(city) { true } shouldBe false
         maintenance.admitDevelopment(city) shouldBe false
     }
 
-    test("the first route override waits for its fresh network and every remaining repairable grade column") {
+    test("a paid single-column override waits for a new network and the entire remaining crest") {
         val (city, plans) = roadAdmissionHill()
         val beforeNetwork = CivsRoadMaintenance.prepare(city, plans)
         val firstTarget = beforeNetwork.targets.single { it.routeOverride != null }
@@ -369,14 +371,23 @@ class CivsRoadAdmissionTest : FunSpec({
         val native = mockk<CivsWorld>()
         every { native.captureRoadUpkeep(any(), any(), any(), any()) } answers {
             val target = thirdArg<CivRoadUpkeep>()
-            if (target.floor in dirty) roadAdmissionWork(firstArg(), target) else null
+            if (target.stairRow?.levelCut == true && dirty.isNotEmpty()) {
+                val current = firstArg<Settlement>()
+                val edits = requireNotNull(CivsRoadLevelCut.checked(current, target).changes(current, target) {
+                    when {
+                        it in dirty -> "minecraft:dirt"
+                        it in lowered -> CivsRoadFork.PATH
+                        else -> "minecraft:air"
+                    }
+                })
+                roadAdmissionWork(current, target).copy(changes = edits, standing = CivPosition(0, 64, 1))
+            } else null
         }
         var tick = 0
         val maintenance = CivsRoadMaintenance(native) { tick }
-        maintenance.publish(city, beforeNetwork)
-        val first = requireNotNull(maintenance.plan(city, city.workers.single()))
-        first.upkeep shouldBe firstTarget
-        maintenance.admitDevelopment(city) shouldBe false
+        // Replay the old receipt verbatim. It must not be offered as a fresh job.
+        beforeNetwork.jobs.single { it.routeOverride != null }.stairRow?.levelCut shouldBe true
+        val first = roadAdmissionWork(city, firstTarget)
         var current = CivsRoadMaintenance.complete(city, first, 3_000)
         dirty.remove(firstTarget.floor)
         maintenance.awaitGradeNetwork(current)
@@ -385,12 +396,14 @@ class CivsRoadAdmissionTest : FunSpec({
         tick++
         var next = requireNotNull(maintenance.plan(current, current.workers.single()))
         next.upkeep!!.routeOverride shouldBe null
-        (next.upkeep!!.floor != firstTarget.floor) shouldBe true
+        next.upkeep!!.stairRow?.levelCut shouldBe true
+        next.changes.map { it.position }.toSet() shouldBe dirty
+        next.inputs shouldBe mapOf("COBBLESTONE" to dirty.size.toLong())
         maintenance.admitDevelopment(current) shouldBe false // Metadata is flat; the next native column is still uncut.
         val remaining = dirty.toSet()
         val worked = mutableSetOf<CivPosition>()
         repeat(128) {
-            next.upkeep!!.floor.let { worked += it; dirty.remove(it) }
+            for (edit in next.changes) { worked += edit.position; dirty.remove(edit.position) }
             current = CivsRoadMaintenance.complete(current, next, 4_000L + it * 4_000L)
             tick++
             val following = maintenance.plan(current, current.workers.single())

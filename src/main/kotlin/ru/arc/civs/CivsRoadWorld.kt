@@ -36,6 +36,7 @@ internal class CivsRoadWorld(
         val cell = work.changes.firstOrNull() ?: return false
         val world = plugin.server.getWorld(city.worldId) ?: return false
         upkeep.stairRow?.let { row ->
+            if (row.levelCut) return levelChanges(city, world, upkeep) == work.changes
             if (row.retiredGrade != null) return deckChanges(city, world, upkeep) == work.changes
             if (row.turnFlight) return turnChanges(city, world, upkeep) == work.changes
             return row.lanes(upkeep).all { lane ->
@@ -84,9 +85,10 @@ internal class CivsRoadWorld(
                 if (changes.isEmpty()) return null
                 return offer(city, world, worker, upkeep, changes, rejectedStandings, null, false, emptyMap())
             }
-            if (row.turnFlight) {
+            if (row.turnFlight || row.levelCut) {
                 if (waitingSite != null) return null
-                val changes = turnChanges(city, world, upkeep) ?: return null
+                val changes = (if (row.levelCut) levelChanges(city, world, upkeep)
+                    else turnChanges(city, world, upkeep)) ?: return null
                 if (changes.isEmpty()) { observedHealthy?.invoke(); return null }
                 return offer(city, world, worker, upkeep, changes, rejectedStandings, null, false, emptyMap())
             }
@@ -252,7 +254,10 @@ internal class CivsRoadWorld(
         foundation: Boolean, yard: Map<CivPosition, String>): CivWorldWork? {
         val assignment = worker.assignment ?: return null
         val retired = upkeep.stairRow?.retiredGrade
-        val p = if (retired == null) upkeep.floor else {
+        val p = if (upkeep.stairRow?.levelCut == true) {
+            val cut = upkeep.stairRow.compiledCut ?: CivsRoadLevelCut.checked(city, upkeep)
+            cut.workRow(changes.minBy { it.position.y }.position)
+        } else if (retired == null) upkeep.floor else {
             // The only unfinished row can be at the opposite end of the cut.
             val walk = CivsRoadDeck.checked(city, upkeep).proof.walk
             val changed = changes.first().position
@@ -263,11 +268,12 @@ internal class CivsRoadWorld(
         val standingHeights = listOf(1, 0, 2, 3) + if (foundation) listOf(-1, -2, -3) else emptyList()
         val offsets = when {
             upkeep.stairRow == null -> SIDES
-            upkeep.loweredWalk() != null || upkeep.stairRow.retiredGrade != null -> CUT_STANDS
+            upkeep.loweredWalk() != null || upkeep.stairRow.retiredGrade != null || upkeep.stairRow.levelCut -> CUT_STANDS
             else -> ROW_STANDS
         }
         for (dy in standingHeights) for ((dx, dz) in offsets) {
             val standing = CivPosition(p.x + dx, p.y + dy, p.z + dz)
+            if (standing.x == upkeep.floor.x && standing.z == upkeep.floor.z) continue
             if (upkeep.stairRow != null && changes.any { it.position.x == standing.x && it.position.z == standing.z }) continue
             if (upkeep.stairRow?.wings?.any { it.floor.x == standing.x && it.floor.z == standing.z } == true) continue
             if (standing in rejectedStandings || waitingSite?.outside(standing) == false) continue
@@ -312,10 +318,11 @@ internal class CivsRoadWorld(
         if (row.retiredGrade != null) return validateDeck(city, upkeep, work)
         if (row.turnFlight) return validateTurnFlight(city, upkeep, work)
         val projected = work.changes.associateBy { it.position }
-        if (upkeep.raisedWalk() != null || upkeep.loweredWalk() != null) {
+        if (row.levelCut || upkeep.raisedWalk() != null || upkeep.loweredWalk() != null) {
             // The full cut already checks every original cap, clearance, claim and
             // both walking directions. Fresh work must also prove the exact images.
             val world = plugin.server.getWorld(city.worldId) ?: throw CivsRejection("world-unloaded")
+            if (row.levelCut) validateLevelCut(city, world, upkeep, work.changes, projected)
             for ((p, before, after) in work.changes) {
                 requireCivs(p.y in world.minHeight until world.maxHeight, "outside-world")
                 requireCivs(world.isChunkLoaded(p.x shr 4, p.z shr 4), "chunks-unloaded")
@@ -336,6 +343,36 @@ internal class CivsRoadWorld(
         for (lane in row.lanes(upkeep))
             validateColumn(city, lane, work.copy(upkeep = lane, changes = lane.columnChanges(work.changes)), projected,
                 checkCut = lane.floor == upkeep.floor || lane.source.id != upkeep.source.id)
+    }
+
+    private fun levelChanges(city: Settlement, world: World, upkeep: CivRoadUpkeep) =
+        (upkeep.stairRow?.compiledCut ?: CivsRoadLevelCut.checked(city, upkeep)).changes(city, upkeep) { p ->
+            if (p.y !in world.minHeight until world.maxHeight || !world.isChunkLoaded(p.x shr 4, p.z shr 4)) null
+            else world.getBlockAt(p.x, p.y, p.z).blockData.asString
+        }
+
+    private fun validateLevelCut(city: Settlement, world: World, upkeep: CivRoadUpkeep, changes: List<CivPlanBlock>,
+        projected: Map<CivPosition, CivPlanBlock>) {
+        val cut = CivsRoadLevelCut.checked(city, upkeep)
+        val lanes = (-1..1).map(cut::walk)
+        // Even a completely finished wing must be available. A transient chunk
+        // miss must not quarantine an otherwise recoverable paid receipt.
+        for (lane in lanes) for (p in lane)
+            requireCivs(citizenChunkReady(world, p.x shr 4, p.z shr 4), "chunks-unloaded")
+        fun read(p: CivPosition): Block {
+            requireCivs(p.y in world.minHeight until world.maxHeight, "outside-world")
+            requireCivs(world.isChunkLoaded(p.x shr 4, p.z shr 4), "chunks-unloaded")
+            return world.getBlockAt(p.x, p.y, p.z)
+        }
+        val expected = cut.changes(city, upkeep) { p -> projected[p]?.before ?: read(p).blockData.asString }
+        requireCivs(expected == changes, "world-changed")
+        for (floor in cut.floors()) {
+            val base = read(floor.copy(y = floor.y - 1))
+            requireCivs(roadUpkeepGround(base) && fullTerraformSupport(base), "protected-terrain")
+        }
+        val collision = projectedCollision(projected.mapValues { Bukkit.createBlockData(it.value.after) }, ::read)
+        for (lane in lanes) requireCivs(roadHalfStepWalk(world, lane, collision) != null &&
+            roadHalfStepWalk(world, lane.asReversed(), collision) != null, "autonomy-no-path")
     }
 
     private fun deckChanges(city: Settlement, world: World, upkeep: CivRoadUpkeep) =

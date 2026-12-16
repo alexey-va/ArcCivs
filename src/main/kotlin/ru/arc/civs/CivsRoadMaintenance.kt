@@ -458,9 +458,9 @@ internal data class CivRoadUpkeepNetwork(val cityId: UUID, val worldId: UUID,
     @Transient private val replayFormerRows: Boolean = false) {
     // Keep individual witnesses for retained ownership and old receipts, offer jobs only to builders.
     @Transient val stairRows = if (groupStairs) CivsRoadStairRows.compile(targets, turnRepairs,
-        if (replayFormerRows) emptyList() else buildings) else null
+        if (replayFormerRows) emptyList() else buildings, routeOverrides) else null
     @Transient val jobs = stairRows?.let { rows -> targets.mapNotNull(rows::job) } ?: targets
-    val waitingRepairs = jobs.filter { it.waitingRepair }
+    val waitingRepairs = CivsRoadLevelCut.waitingRepairs(jobs)
     @Transient val forkTargets = targets.filter { it.forkPartner != null }.associateBy { it.floor }
     var waitingPass: CivRoadWaitingPass? = null
     // A background observation can delay another observation, never a builder's live capture.
@@ -1172,7 +1172,15 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             }
             val order = hashMapOf<CivPosition, Int>()
             for (building in city.buildings) {
-                val proofs = overrides[building.id.toString()]?.restored ?: continue
+                val repair = overrides[building.id.toString()] ?: continue
+                val proofs = repair.restored
+                if (proofs == null) {
+                    for (run in repair.runs()) if (CivsRoadLevelCut.span(repair, run) != null) {
+                        val first = repair.route[run.first]
+                        order.putIfAbsent(first.copy(y = first.y - 1), order.size)
+                    }
+                    continue
+                }
                 for (proof in proofs) {
                     if (proof.owner != building.id) continue
                     val first = proof.walk.first()
@@ -1220,7 +1228,9 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             else mapOf("COBBLESTONE" to
                 (if (work.upkeep?.stairRow == null) 1L else
                     work.changes.mapTo(hashSetOf()) { civsTerrainKey(it.position.x, it.position.z) }.size.toLong()) +
-                    work.changes.count { it.position.y < requireNotNull(work.upkeep).floor.y })
+                    // On a descending flight a lower surface is not a second support.
+                    if (work.upkeep?.stairRow?.levelCut == true) work.changes.count { it.after == "minecraft:cobblestone" }
+                    else work.changes.count { it.position.y < requireNotNull(work.upkeep).floor.y })
         /** Only a complete observation can prove that this column cannot be funded. */
         internal fun paymentPossible(city: Settlement, snapshot: CivSupplySnapshot?, cost: Long = 1): Boolean? {
             if (CivsAutonomy.legacyStock(city)) return true

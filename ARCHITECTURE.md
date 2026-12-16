@@ -2111,6 +2111,20 @@ preflight checks the final cut, support, headroom and permissions. Every changed
 column requires an exact before/after image in the receipt. Only natural ground
 and a verified old pavement state at its original road height may be cleared.
 This preflight never supplies navigation arrival, work credit or free world writes.
+
+On physical roads, retiring a straight three-wide crest or moving a short
+climb onto its old landing uses one receipt for both edges and the whole run.
+The retained walks determine the three lanes, including on a descent. The
+worker can approach the unfinished end of a partially paid run. Already
+finished columns have no edits or charge. Spare builders waiting for delivery
+skip paving a bed already scheduled for removal. A blocked cut keeps the old
+finishing jobs available during ordinary upkeep. Missing witnesses on a shared edge
+cannot turn the other lanes into independent cuts. The individual records
+remain available to recover older single-column receipts. The native check
+walks all three lanes in both directions using only the actual edits and
+existing supports. An unavailable chunk, including a finished wing, delays
+recovery. No visit to the live world is needed to group the retained targets.
+
 Background observation leaves a viable grade at the head of the queue.
 Until a builder selects it, observation can retry after 100 ticks or after
 a network change. Builder selection, payment and recovery still read the

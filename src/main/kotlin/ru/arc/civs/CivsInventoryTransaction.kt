@@ -307,7 +307,8 @@ internal fun CivInventoryTransaction.durableRoadGrade(): Boolean =
     upkeep?.work?.upkeep?.let { it.wholeGrade() } == true
 
 internal fun CivRoadUpkeep.wholeGrade() =
-    stairRow?.turnFlight == true || stairRow?.retiredGrade != null || loweredWalk() != null || raisedWalk() != null
+    stairRow?.turnFlight == true || stairRow?.retiredGrade != null || stairRow?.levelCut == true ||
+        loweredWalk() != null || raisedWalk() != null
 
 /** The native endpoints whose before/after state fences a durable receipt. */
 internal fun CivInventoryTransaction.nativeItemFence(): CivNativeItemFence? = when (operation) {
