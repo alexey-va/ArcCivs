@@ -273,7 +273,7 @@ internal abstract class CivsWorldScan<T>(
         val block = read(position)
         val data = block.blockData
         val cover = (column.streetEdge != null && column.groundY <= column.floorY ||
-            building.type == BuildingType.TOWN_HALL && column.platformShoulderFrom != null && column.groundY < column.floorY) &&
+            column.platformShoulderFrom != null && column.groundY < column.floorY) &&
             y == column.floorY + 1 && CivsAutonomousTerraform.hallCover(data.asString)
         val after = if (cover) Material.AIR else column.shoulderChange(y)?.let { parse(it).material }
         val infill = !column.preserve && column.platformShoulderFrom == null && column.streetEdge == null &&
@@ -289,7 +289,7 @@ internal abstract class CivsWorldScan<T>(
 
     /** Between surveying and cutting an exposed slope, ordinary dirt can grow turf or lose its snow.
      * Only signed edge cells get this equivalence. A path, coarse dirt and all other blocks stay exact. */
-    protected fun edgeAlreadyApplied(block: Block, current: String, cell: CivPlanBlock): Boolean {
+    protected fun edgeAlreadyApplied(block: Block, current: String, cell: CivPlanBlock, paid: Boolean = false): Boolean {
         if (current == cell.after) return true
         if (current == cell.before) return false
         fun grass(state: String) = state == "minecraft:grass_block[snowy=false]" ||
@@ -297,6 +297,13 @@ internal abstract class CivsWorldScan<T>(
         fun soil(state: String) = state == "minecraft:dirt" || grass(state)
         if (soil(current) && soil(cell.after)) return true
         if (soil(current) && soil(cell.before)) return false
+        // Only a signed cap or a fill can trade air for light ground cover.
+        // The normal support, neighbourhood, protection and ownership checks still apply.
+        fun light(state: String) = state == "minecraft:air" || CivsAutonomousTerraform.hallCover(state)
+        if (light(current) && light(cell.before) && (soil(cell.after) || cell.after == "minecraft:air")) return false
+        // A paid, already excavated cell can collect a fresh snow layer before replay.
+        if (paid && cell.after == "minecraft:air" && CivsAutonomousTerraform.hallCover(current) &&
+            parse(cell.before).material in CivsTerrainPolicy.PLATFORM_EDGE_GROUND) return false
         rejectAt("world-changed", block)
     }
 
@@ -327,8 +334,13 @@ internal abstract class CivsWorldScan<T>(
     }
 
     protected fun checkTerraformCell(cell: CivPlanBlock, terrain: CivTerraformPlan) {
+        requireCivs(seenTerrain.add(cell.position), "invalid-plan")
+        checkTerrainTarget(cell, terrain)
+    }
+
+    protected fun checkTerrainTarget(cell: CivPlanBlock, terrain: CivTerraformPlan) {
         requireCivs(terrain.bounds.contains(cell.position.x, cell.position.y, cell.position.z) &&
-            seenTerrain.add(cell.position) && (cell.position != building.control ||
+            (cell.position != building.control ||
                 cell.after == "minecraft:air" && retargetSource != null), "invalid-plan")
         val edge = cell.position in terrain.platformEdgeCells.orEmpty()
         if (edge) {

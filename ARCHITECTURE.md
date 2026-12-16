@@ -259,11 +259,19 @@ parcel including the field, with the cultivated area and irrigation protected.
 An accepted optional slope is recorded in
 `platformEdgeCells`. Each signed cell requires its captured or completed state,
 allowing ordinary dirt to grow grass, grass to lose its cover and the snowy flag
-to change. Paths, coarse dirt and submerged foundation cells stay exact.
+to change. For a routed plot, each surveyed bank can cut up to five blocks
+above its step within the same horizontal limits and total write budget.
+A single layer of snow, short grass or a fern can cover the first fill or
+the top of a cut. Record that cover with its own position in the journal.
+Only paid replay can find light cover in place of already excavated soil.
+If it regrows directly above a cut, verify both cells and spend a separate
+tick clearing the immediately preceding signed air target. The lower cut
+keeps its cursor and cost. An unsigned cap, a second layer and an occupied
+cell still block that operation. Submerged foundation cells stay exact.
 Recheck adjacent fluids, attachments, gravity and protection on the tick
 of each write. Older plans lacking that field retain their original contract.
 At startup, an autonomous earthwork paused by `world-changed` can resume after
-a read-only check of its current captured batch. Require turf drift at the
+a read-only check of its current captured batch. Require natural regrowth at the
 first pending edge cell, or in an applied prefix followed by an untouched
 cell or batch end. Reuse the saved cursor and reservation. Normal placement
 rechecks each write in sequence. A refused save admission schedules another

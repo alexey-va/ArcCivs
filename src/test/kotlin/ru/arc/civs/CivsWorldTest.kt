@@ -1708,6 +1708,91 @@ class CivsWorldTest : FunSpec({
         }
     }
 
+    test("a cap returning after its paid cut is cleared before the next block without a second progress event") {
+        worldScenario(collisionWorld = true) { s ->
+            val top = CivPlanBlock(CivPosition(1, 67, 0), "minecraft:short_grass", "minecraft:air")
+            val cut = CivPlanBlock(CivPosition(1, 66, 0), "minecraft:dirt", "minecraft:air")
+            val steps = listOf(top, cut)
+            val original = worldTerraformPlan(s, steps)
+            val marked = setOf(top.position, cut.position)
+            val plan = original.copy(terrain = original.terrain!!.copy(platformEdgeCells = marked))
+            val city = worldTerraformCity(s, plan)
+            val block = s.world.getBlockAt(1, 66, 0)
+            val cover = s.world.getBlockAt(1, 67, 0)
+            val placed = mutableListOf<CivPlanBlock>()
+            block.type = Material.DIRT
+            cover.type = Material.SHORT_GRASS
+            val run = s.subject.applyTerraform(plan, city.owner, steps, 0, { true }, placed::add)
+            s.scheduler.tick()
+            placed shouldBe listOf(top)
+            cover.type shouldBe Material.AIR
+            cover.type = Material.FERN
+            s.scheduler.tick()
+            cover.type shouldBe Material.AIR
+            block.type shouldBe Material.DIRT
+            placed shouldBe listOf(top)
+            s.scheduler.tick()
+            completed(run) shouldBe Unit
+            block.type shouldBe Material.AIR
+            placed shouldBe steps
+
+            // A restart can select the next paid slice without visiting its predecessor.
+            placed.clear()
+            block.type = Material.DIRT
+            cover.type = Material.SHORT_GRASS
+            val resumed = s.subject.applyTerraform(plan, city.owner, listOf(cut), 1, { true }, placed::add)
+            s.scheduler.tick()
+            cover.type shouldBe Material.AIR
+            placed shouldBe emptyList()
+            s.scheduler.tick()
+            completed(resumed) shouldBe Unit
+            placed shouldBe listOf(cut)
+
+            for (material in listOf(Material.GRAVEL, Material.DANDELION, Material.OAK_PLANKS, Material.SHORT_GRASS)) {
+                val signed = if (material == Material.SHORT_GRASS) setOf(cut.position) else marked
+                val guarded = plan.copy(terrain = original.terrain!!.copy(platformEdgeCells = signed))
+                block.type = Material.DIRT
+                cover.type = material
+                val denied = s.subject.applyTerraform(guarded, city.owner, listOf(cut), 1, { true }, placed::add)
+                s.scheduler.tick()
+                failureReason(denied) shouldBe "platform-edge-obstructed"
+                block.type shouldBe Material.DIRT
+                cover.type shouldBe material
+                placed shouldBe listOf(cut)
+            }
+        }
+    }
+
+    test("single natural cover can change while a paid slope waits but its support remains mandatory") {
+        worldScenario(collisionWorld = true) { s ->
+            val fill = CivPlanBlock(CivPosition(1, 62, 0), "minecraft:short_grass", "minecraft:dirt")
+            val original = worldTerraformPlan(s, listOf(fill))
+            val plan = original.copy(terrain = original.terrain!!.copy(platformEdgeCells = setOf(fill.position)))
+            val city = worldTerraformCity(s, plan)
+            val ground = s.world.getBlockAt(1, 61, 0)
+            val target = s.world.getBlockAt(1, 62, 0)
+            val placed = mutableListOf<CivPlanBlock>()
+            fun apply() = s.subject.applyTerraform(plan, city.owner, listOf(fill), 0, { true }, placed::add)
+                .also { s.scheduler.tick() }
+
+            target.type = Material.AIR
+            ground.type = Material.AIR
+            failureReason(apply()) shouldBe "platform-edge-support"
+            ground.type = Material.DIRT
+            target.type = Material.DANDELION
+            failureReason(apply()) shouldBe "world-changed"
+            target.type shouldBe Material.DANDELION
+            target.type = Material.AIR
+            completed(apply()) shouldBe Unit
+            target.type shouldBe Material.DIRT
+            placed shouldBe listOf(fill)
+            target.type = Material.GRASS_BLOCK
+            completed(apply()) shouldBe Unit
+            target.type shouldBe Material.GRASS_BLOCK
+            placed shouldBe listOf(fill, fill) // progress is acknowledged even on a replay
+        }
+    }
+
     test("a regrown paid fill can precede a still untouched cap but cannot hide a replaced cap") {
         worldScenario(collisionWorld = true) { s ->
             val fill = CivPlanBlock(CivPosition(1, 64, 0), "minecraft:air", "minecraft:dirt")

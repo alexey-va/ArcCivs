@@ -36,6 +36,73 @@ class CivsPlatformEdgesTest : FunSpec({
         slope.walkableRoute(plan, cells)
     }
 
+    test("Auto2 steps a snow-covered five or six block bank down to the workshop without disturbing the road") {
+        val slope = PlatformEdgeFixture(raised = false)
+        val cap = CivPosition(16, 70, 26)
+        for (height in 69..70) {
+            val surface = slope.surface.copy(columns = slope.surface.columns +
+                (civsTerrainKey(16, 26) to CivTerrainSurfaceColumn(height, true)))
+            val draft = slope.draft(surface)
+            val cells = slope.cells(draft).mapValues { (p, cell) ->
+                val y = if (p.x == 16) height else 69
+                when {
+                    p.z != 26 || p.x !in 16..19 -> cell
+                    p.y == y + 1 -> cell.copy(data = "minecraft:snow[layers=1]", solid = false)
+                    p.y == y -> cell.copy(data = "minecraft:grass_block[snowy=true]", solid = true, passable = false)
+                    else -> cell
+                }
+            }
+            val plan = CivsAutonomousTerraform.materialize(draft, cells)
+            val rim = plan.blocks.filter { it.position.x == cap.x && it.position.z == cap.z }
+            rim.map { it.position.y } shouldBe (height + 1 downTo 65).toList()
+            rim.first().before shouldBe "minecraft:snow[layers=1]"
+            rim.dropLast(1).all { it.after == "minecraft:air" } shouldBe true
+            rim.last().after shouldBe "minecraft:grass_block[snowy=false]"
+            (15..20).map { x -> slope.height(plan, x, 26) } shouldBe listOf(64, 65, 66, 67, 68, 69)
+            val edge = requireNotNull(plan.platformEdgeCells)
+            plan.blocks.filter { it.position in edge }.all {
+                CivsAutonomousTerraform.validPlatformEdgeCell(slope.building, it, false, route = draft.route)
+            } shouldBe true
+            slope.walkableRoute(plan, cells)
+        }
+    }
+
+    test("a natural cover must be a single layer directly on the signed bank") {
+        val slope = PlatformEdgeFixture(raised = false)
+        val draft = slope.draft()
+        val cells = slope.cells(draft)
+        val p = CivPosition(16, 70, 26)
+        val cell = cells.getValue(p)
+        fun cuts(before: String, allowed: Boolean = true): List<CivPlanBlock> {
+            val sample = cells + (p to cell.copy(data = before, safe = allowed))
+            return CivsAutonomousTerraform.materialize(draft, sample).blocks.filter {
+                it.position.x >= p.x && it.position.z == p.z
+            }
+        }
+        for (kind in listOf("minecraft:snow[layers=1]", "minecraft:short_grass", "minecraft:fern")) {
+            val cut = cuts(kind).single { it.position == p }
+            cut shouldBe CivPlanBlock(p, kind, "minecraft:air")
+            cuts(kind, allowed = false) shouldBe emptyList()
+            for (dy in listOf(-4, 2, 20)) {
+                CivsAutonomousTerraform.validPlatformEdgeCell(slope.building, cut.copy(position = p.copy(y = p.y + dy)),
+                    false, route = draft.route) shouldBe false
+            }
+        }
+        for (kind in listOf("snow[layers=2]", "snow_block", "spruce_leaves", "barrel", "lantern", "water", "tall_grass"))
+            cuts("minecraft:$kind") shouldBe emptyList()
+    }
+
+    test("a new cover cannot claim the level of a historical straight bank past a shelf") {
+        val slope = PlatformEdgeFixture(raised = false)
+        val p = CivPosition(19, 74, 20)
+        CivsSlopeContour.distance(slope.building.bounds, p.x, p.z) shouldBe 3
+        val cut = CivPlanBlock(p, "minecraft:snow[layers=1]", "minecraft:air")
+        val fill = CivPlanBlock(p.copy(y = 60), "minecraft:short_grass", "minecraft:grass_block[snowy=false]")
+        val route = slope.draft().route
+        for (c in listOf(cut, fill))
+            CivsAutonomousTerraform.validPlatformEdgeCell(slope.building, c, false, route = route) shouldBe false
+    }
+
     test("a raised new plot feathers soil over the exposed base across the same boundary") {
         val slope = PlatformEdgeFixture(raised = true)
         val draft = slope.draft()

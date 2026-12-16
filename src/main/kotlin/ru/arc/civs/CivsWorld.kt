@@ -825,6 +825,7 @@ class CivsWorld(
         private var admitted = false
         private var blockedTick = Long.MIN_VALUE
         private var regrownPrefix = false
+        private var retryCut = false
         private var changed = 0
         private var unchanged = 0
 
@@ -872,7 +873,8 @@ class CivsWorld(
             validateContext()
             checkPreservedControl()
             val cell = cells[index]
-            checkTerraformCell(cell, terraform)
+            if (retryCut) checkTerrainTarget(cell, terraform) else checkTerraformCell(cell, terraform)
+            retryCut = false
             val block = read(cell.position)
             val after = parse(cell.after)
             if (cell.position == building.control && retargetSource != null) {
@@ -883,11 +885,13 @@ class CivsWorld(
             var turfChanged = false
             val applied = if (cell.position in terraform.platformEdgeCells.orEmpty()) {
                 val current = block.blockData.asString
-                val done = edgeAlreadyApplied(block, current, cell)
+                val done = edgeAlreadyApplied(block, current, cell, paid = true)
                 turfChanged = current != cell.before && current != cell.after
                 if (!done) {
-                    if (!platformEdgeNeighborhood(block, after.material, inspectCutTop = true))
+                    if (!platformEdgeNeighborhood(block, after.material, inspectCutTop = true)) {
+                        if (after.material.isAir && renewCutClearance(block, cell, after)) return
                         rejectAt("platform-edge-obstructed", block)
+                    }
                     if ((block.type.isAir || !after.material.isAir && CivsAutonomousTerraform.hallCover(current)) &&
                         !platformEdgeSupport(block)) rejectAt("platform-edge-support", block)
                 }
@@ -915,6 +919,28 @@ class CivsWorld(
             onPlaced(cell)
             if (index == cells.size) completeBatch()
         }
+        /** Only the preceding, signed edit directly above can be repeated. This also covers a
+         * batch boundary. Re-prove both positions and spend a tick without advancing the order. */
+        private fun renewCutClearance(block: Block, cut: CivPlanBlock, air: BlockData): Boolean {
+            val previous = terraform.blocks.getOrNull(terrainStart + index - 1) ?: return false
+            if (previous.after != "minecraft:air" || previous.position != cut.position.copy(y = cut.position.y + 1) ||
+                previous.position !in terraform.platformEdgeCells.orEmpty() || previous.position == building.control) return false
+            val top = read(previous.position)
+            if (!CivsAutonomousTerraform.hallCover(top.blockData.asString) ||
+                !platformEdgeNeighborhood(block, Material.AIR, inspectCutTop = false) ||
+                !platformEdgeNeighborhood(top, Material.AIR, inspectCutTop = true)) return false
+            checkTerrainTarget(previous, terraform)
+            checkTerraformBlock(top, air, acceptedPlan = true)
+            if (canAdvance == null) finish(Unit)
+            else {
+                writeObservedBlock(top, air)
+                changed++
+                blockedTick = tickSequence
+                retryCut = true
+            }
+            return true
+        }
+
         private fun completeBatch() {
             finish(Unit)
             CivsDiagnostics.event("terraform_native_batch", "city" to cityId, "order" to plan.id,

@@ -182,6 +182,9 @@ internal object CivsAutonomousTerraform {
     private const val LARGE_FILL_DEPTH = 3
     private const val MAX_PLATFORM_SHOULDER_COLUMNS = 512
     private const val MAX_PLATFORM_SHOULDER_CHANGE = 4
+    // A six-block bank needs five blocks removed above its first terrace.
+    // Keep the existing horizontal footprint and shared capture/write limits.
+    private const val MAX_ROUTED_BANK_CUT = 5
     internal const val MAX_PLATFORM_EDGE_CELLS = MAX_PLATFORM_SHOULDER_COLUMNS * (MAX_PLATFORM_SHOULDER_CHANGE + 1)
     private val platformGround = CivsTerrainPolicy.PLATFORM_EDGE_GROUND.mapTo(hashSetOf()) { "minecraft:${it.name.lowercase()}" }
 
@@ -229,23 +232,27 @@ internal object CivsAutonomousTerraform {
             val z = p.z.toLong() - building.entrance.z
             if (x * front.x + z * front.z in 0L..3L && abs(x * front.z - z * front.x) <= 1) return false
         }
-        if (roadless || direct == 0L) {
+        val cover = (roadless || route.isNotEmpty()) && hallCover(cell.before)
+        if (roadless || direct == 0L || cover) {
             val bounds = farm?.parcel ?: building.bounds
             val distance = CivsSlopeContour.distance(bounds, p.x, p.z)
             if (distance !in 1..MAX_PLATFORM_SHOULDER_CHANGE) return false
             val cut = p.y > building.anchor.y
+            val maxCut = if (roadless) MAX_PLATFORM_SHOULDER_CHANGE else MAX_ROUTED_BANK_CUT
             val old = cell.before.substringBefore('[')
             fun atGrade(step: Long): Boolean {
                 val depth = abs(p.y.toLong() - building.anchor.y) - step
                 return if (cut) {
                     if (depth == 0L) old in platformGround && cell.after == "minecraft:grass_block[snowy=false]"
-                    else cell.after == "minecraft:air" && (depth in 1L..MAX_PLATFORM_SHOULDER_CHANGE.toLong() && old in platformGround ||
-                        roadless && depth in 2L..MAX_PLATFORM_SHOULDER_CHANGE + 1L && hallCover(cell.before))
-                } else (air(cell.before) || roadless && hallCover(cell.before)) &&
+                    else cell.after == "minecraft:air" && (depth in 1L..maxCut.toLong() && old in platformGround ||
+                        cover && depth in 2L..maxCut + 1L)
+                } else (air(cell.before) || cover) &&
                     (if (depth == 0L) cell.after == "minecraft:grass_block[snowy=false]"
                      else depth in 1L until MAX_PLATFORM_SHOULDER_CHANGE.toLong() && cell.after == "minecraft:dirt")
             }
             if (atGrade(distance.toLong())) return true
+            // Routed cover was never part of a legacy straight slope.
+            if (cover && !roadless) return false
             // A saved straight slope may predate the extra shelf. Its corners were never writable.
             val previous = legacyEdgeDistance(bounds, p)
             return previous > 0L && previous != distance.toLong() && atGrade(previous)
@@ -981,7 +988,7 @@ internal object CivsAutonomousTerraform {
                 }
             }
             val limit = minOf(MAX_PLATFORM_SHOULDER_COLUMNS, MAXIMUM_SURFACE_COLUMNS - columns.size,
-                ((MAXIMUM_CAPTURE_CELLS - capture) / (MAX_PLATFORM_SHOULDER_CHANGE + 3)).toInt())
+                ((MAXIMUM_CAPTURE_CELLS - capture) / (MAX_ROUTED_BANK_CUT + 3)).toInt())
             if (limit > 0) {
                 val protected = buildSet {
                     addAll(standing.keys)
@@ -1018,8 +1025,9 @@ internal object CivsAutonomousTerraform {
             val original = if (first) surface.at(px, pz)?.groundY ?: return@eachPlatformBand else parent.floorY
             val direction = (parent.groundY - native.groundY).coerceIn(-1, 1)
             val ground = building.anchor.y - direction * distance
+            val limitHere = if (direction < 0) MAX_ROUTED_BANK_CUT else MAX_PLATFORM_SHOULDER_CHANGE
             if ((parent.groundY - original) * direction < (if (first) 2 else 1) ||
-                (ground - native.groundY) * direction !in 1..MAX_PLATFORM_SHOULDER_CHANGE) return@eachPlatformBand
+                (ground - native.groundY) * direction !in 1..limitHere) return@eachPlatformBand
             val support = minOf(ground, native.groundY)
             val point = CivPosition(x, ground, z)
             if (support <= surface.minHeight || maxOf(ground, native.groundY) + 2 >= surface.maxHeight ||
@@ -1151,16 +1159,17 @@ internal object CivsAutonomousTerraform {
                     }
                 }
                 val amount = abs(difference)
-                if (amount !in 1..MAX_PLATFORM_SHOULDER_CHANGE) return@forEach
+                val maxChange = if (cut && draft.route.isNotEmpty()) MAX_ROUTED_BANK_CUT else MAX_PLATFORM_SHOULDER_CHANGE
+                if (amount !in 1..maxChange) return@forEach
                 val bottom = minOf(ground, column.floorY)
                 val top = maxOf(ground, column.floorY)
                 val base = cells[CivPosition(x, bottom, z)] ?: return@forEach
                 val baseType = base.data.substringBefore('[')
                 if (!base.safe || !base.solid || baseType !in platformGround) return@forEach
                 val clearance = (bottom + 1..top + 2).map { y -> cells[CivPosition(x, y, z)] ?: return@forEach }
-                val cover = if (foundingHall) clearance[if (cut) amount else 0].takeIf { hallCover(it.data) } else null
+                val cover = clearance[if (cut) amount else 0].takeIf { hallCover(it.data) }
                 // A thin ledge may hang just above the proven grade. Leave its dry gap alone.
-                // The four-block cut must still end in a continuous cap of natural ground.
+                // The cut must still end in a continuous cap of natural ground.
                 var gap = 0
                 if (cut && draft.route.isNotEmpty()) {
                     while (gap < amount && clearance[gap].data == "minecraft:air") gap++
