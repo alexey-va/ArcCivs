@@ -107,28 +107,29 @@ internal class AutonomousHeightField(access: CivsWorld, private val citySnapshot
         // This step already checked the live chunk, border and Y range, including for a resumed probe.
         val block = world.getBlockAt(x, probeY, z)
         probes++
-        if ((prospective || shore) && !ownerCanModify(block)) {
+        val material = block.type
+        val mushroom = civsGiantMushroom(material)
+        if ((prospective || shore || mushroom) && !ownerCanModify(block, if (mushroom) Material.AIR else null)) {
             complete(probeY, false)
             return
         }
         val waterTop = waterTopY
         if (waterTop != null) {
-            if (block.type == Material.WATER && waterTop.toLong() - probeY < CivsWorld.MAXIMUM_SURFACE_WATER_DEPTH) {
+            if (material == Material.WATER && waterTop.toLong() - probeY < CivsWorld.MAXIMUM_SURFACE_WATER_DEPTH) {
                 probeY--
                 return
             }
-            val water = civsWaterSurfaceColumn(waterTop, probeY, block.type,
-                naturalTerraform(block) && (!shore || fullTerraformSupport(block)))
+            val water = civsWaterSurfaceColumn(waterTop, probeY, material,
+                !mushroom && naturalTerraform(block) && (!shore || fullTerraformSupport(block)))
             complete(waterTop, false, water = water ?: observedWater(waterTop))
             return
         }
-        if (block.type == Material.WATER && (key in waterColumns || markWaterTop)) {
+        if (material == Material.WATER && (key in waterColumns || markWaterTop)) {
             if (key in waterColumns) { waterTopY = probeY; probeY-- }
             else complete(probeY, false, water = observedWater(probeY))
             return
         }
         if (shore) { complete(probeY, false); return }
-        val material = block.type
         if (material == Material.DIRT_PATH) {
             complete(probeY, false, dirtPath = true)
             return
@@ -140,7 +141,8 @@ internal class AutonomousHeightField(access: CivsWorld, private val citySnapshot
             return
         }
         val clearable = naturalTerraform(block)
-        if (clearable && material.isSolid && !Tag.LOGS.isTagged(material) && block.blockData !is org.bukkit.block.data.type.Leaves)
+        if (clearable && material.isSolid && !mushroom && !Tag.LOGS.isTagged(material) &&
+            block.blockData !is org.bukkit.block.data.type.Leaves)
             complete(probeY, true)
         else if (!clearable || probes >= MAXIMUM_TREE_READS) complete(probeY, false) else probeY--
     }

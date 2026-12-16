@@ -218,7 +218,7 @@ class CivsService(
         stageBatch = { id, progress ->
             val city = mutationSource(id, allowDeletion = false)
             commitMutation(id) { store.stageBatch(city, progress) }
-        })
+        }, onMushroomCut = { id -> vegetation.mushroomCut(id) })
 
     private fun verifyRoadReceipt(tx: CivInventoryTransaction, replay: Boolean): CompletableFuture<Unit> {
         val source = cityPlans.verifyHallCaptures(tx, replay)

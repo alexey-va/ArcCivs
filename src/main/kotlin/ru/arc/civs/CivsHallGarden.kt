@@ -13,10 +13,13 @@ internal object CivsHallGarden {
         CivPosition(0, 1, 0), BuildingPhase.CONSTRUCTING)
 
     // Measure both sides about the doorway, including the longer side of an off-centre façade.
-    fun offset(hall: CivBuilding): Int {
+    fun offset(hall: CivBuilding, sign: Int = 0): Int {
         val front = CivsAutonomousGeometry.frontage(hall)
-        fun width(p: CivPosition) = abs((p.x - hall.entrance.x) * front.z - (p.z - hall.entrance.z) * front.x)
-        return maxOf(CivsTownStreets.SIDE, maxOf(width(hall.bounds.min), width(hall.bounds.max)) + 6)
+        fun x(p: CivPosition) = (p.x - hall.entrance.x) * front.z - (p.z - hall.entrance.z) * front.x
+        val lo = x(hall.bounds.min)
+        val hi = x(hall.bounds.max)
+        val width = if (sign == 0 || abs(lo + hi) <= 5) maxOf(abs(lo), abs(hi)) else maxOf(sign * lo, sign * hi)
+        return maxOf(CivsTownStreets.SIDE, width + 6)
     }
 
     fun facesCourt(hall: CivBuilding, plot: CivBuilding): Boolean {
@@ -24,7 +27,8 @@ internal object CivsHallGarden {
         val front = CivsAutonomousGeometry.frontage(hall)
         val dx = plot.entrance.x - hall.entrance.x
         val dz = plot.entrance.z - hall.entrance.z
-        return abs(dx * front.z - dz * front.x) == offset(hall) &&
+        val side = dx * front.z - dz * front.x
+        return (abs(side) == offset(hall, side.compareTo(0)) || abs(side) == offset(hall)) &&
             dx * front.x + dz * front.z == CivsTownStreets.CROSS - CivsTownStreets.APRON
     }
 

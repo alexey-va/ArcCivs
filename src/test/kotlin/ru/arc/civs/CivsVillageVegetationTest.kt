@@ -19,6 +19,143 @@ import java.util.concurrent.RejectedExecutionException
 private const val SIX_HOURS = 21_600_000L
 
 class CivsVillageVegetationTest : FunSpec({
+    for (red in listOf(true, false)) test("a paid cut clears just its giant mushroom, including the stem, red=$red") {
+        VillageVegetationFixture().use { h ->
+            val mushroom = h.mushroom(-5, red)
+            val neighbour = h.mushroom(if (red) 0 else 2, red)
+            val cut = if (red) mushroom.keys.filter { it.x in -5..-4 && it.z == -7 }
+                else mushroom.keys.filter { it.x == -5 && it.y >= 66 }
+            val original = mushroom - cut.toSet()
+            h.recordCuts(cut)
+            h.startCapture()
+            h.finishCapture()
+            h.drain()
+            h.notifications shouldBe original.keys
+            mushroom.keys.forEach { h.type(it) shouldBe Material.AIR }
+            neighbour.forEach { (p, type) -> h.type(p) shouldBe type }
+            h.type(CivPosition(-5, 63, -5)) shouldBe Material.DIRT
+        }
+    }
+
+    test("a blocked cap, missing chunk or unproved hole preserves the whole remainder and its proof") {
+        VillageVegetationFixture().use { h ->
+            val mushroom = h.mushroom(-1, true)
+            val cut = CivPosition(-1, 68, -7)
+            val protected = CivPosition(1, 69, -5)
+            val remaining = mushroom - cut
+            h.recordCuts(listOf(cut))
+            fun attempt(interrupt: () -> Unit = {}) {
+                h.restartOwner()
+                h.startCapture()
+                h.finishCapture()
+                interrupt()
+                h.drain()
+                h.notifications shouldBe emptySet()
+            }
+            h.blocked += protected
+            attempt()
+            h.blocked.clear()
+            h.denied += protected
+            attempt()
+            h.denied.clear()
+            attempt { h.unloadChunk(0, -1) }
+            h.isChunkLoaded(0, -1) shouldBe false
+            h.loadChunk(0, -1)
+            remaining.forEach { (p, type) -> h.type(p) shouldBe type }
+            h.put(protected, Material.AIR)
+            attempt()
+            h.put(protected, Material.RED_MUSHROOM_BLOCK)
+            val attachment = protected.copy(y = 70)
+            attempt { h.put(attachment, Material.OAK_PLANKS) }
+            h.put(attachment, Material.AIR)
+            val hall = h.city.buildings.single()
+            val signed = h.retained.getValue(hall.id)
+            h.retained[hall.id] = signed.copy(blocks = listOf(CivPlanBlock(protected, "minecraft:air",
+                "minecraft:red_mushroom_block")))
+            attempt()
+            h.retained[hall.id] = signed
+            attempt { h.put(protected, Material.BARREL) }
+            h.type(protected) shouldBe Material.BARREL
+            h.put(protected, Material.RED_MUSHROOM_BLOCK)
+            h.restartOwner()
+            h.startCapture()
+            h.finishCapture()
+            h.drain()
+            h.notifications shouldBe remaining.keys
+        }
+    }
+
+    test("many paid cuts schedule one idle sweep and a new owner recognises just its interrupted slices") {
+        VillageVegetationFixture().use { h ->
+            h.startCapture()
+            h.finishCapture()
+            h.drain()
+            val mushroom = h.mushroom(-5, true)
+            val cut = mushroom.keys.filter { it.x in -5..-4 && it.z == -7 }
+            cut.size shouldBe 6
+            h.recordCuts(cut)
+            h.city = h.city.copy(constructionQueue = listOf(h.city.buildings.single().id))
+            repeat(cut.size) {
+                h.owner.mushroomCut(h.city.id)
+                h.owner.pulse(listOf(h.city))
+            }
+            h.planLoads shouldBe 1
+            h.city = h.city.copy(constructionQueue = emptyList())
+            h.startCapture()
+            h.finishCapture()
+            h.planLoads shouldBe 2
+            repeat(2) { h.owner.pulse(listOf(h.city)) }
+            h.notifications.size shouldBe 8
+            h.restartOwner()
+            h.startCapture()
+            h.finishCapture()
+            h.drain()
+            h.notifications shouldBe mushroom.keys - cut.toSet()
+            h.startCapture()
+            h.planLoads shouldBe 3
+            h.pending.size shouldBe 0
+        }
+    }
+
+    test("a signed cut cannot extend cleanup into a building, outside the settlement or through a stale witness") {
+        VillageVegetationFixture().use { h ->
+            val mushroom = h.mushroom(-5, false)
+            val cut = CivPosition(-4, 70, -5)
+            h.recordCuts(listOf(cut))
+            val city = h.city
+            val hall = city.buildings.single()
+            val journal = h.retained.getValue(hall.id)
+            val edge = CivPosition(-8, 70, -5)
+            fun guarded() {
+                h.restartOwner()
+                h.startCapture()
+                h.finishCapture()
+                h.drain()
+                h.notifications shouldBe emptySet()
+            }
+            h.city = city.copy(radius = 7)
+            guarded()
+            h.city = city.copy(buildings = city.buildings + hall.copy(id = UUID(1, 23), bounds = CivBox(edge, edge),
+                anchor = edge, phase = BuildingPhase.SITE))
+            guarded()
+            h.city = city
+            h.retained[hall.id] = journal.copy(cityId = UUID(1, 24))
+            guarded()
+            h.retained[hall.id] = journal
+            h.put(cut, Material.STONE)
+            guarded()
+            // A later authored cell in the same journal can legitimately cover the original terrain cut.
+            h.retained[hall.id] = journal.copy(blocks = listOf(CivPlanBlock(cut, "minecraft:air", "minecraft:stone")))
+            h.restartOwner()
+            h.startCapture()
+            h.finishCapture()
+            h.drain()
+            h.notifications shouldBe mushroom.keys - cut
+            h.type(cut) shouldBe Material.STONE
+            h.type(edge) shouldBe Material.AIR
+        }
+    }
+
     fun log(x: Int, y: Int, z: Int) = CivVegetationCell(CivPosition(x, y, z), "minecraft:oak_log[axis=y]", true, false)
     fun leaf(x: Int, y: Int, z: Int) = CivVegetationCell(CivPosition(x, y, z),
         "minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]", false, true)
@@ -559,6 +696,7 @@ private class VillageVegetationFixture(private val nativeSteps: Int = 4) : AutoC
         private set
     val pending = ArrayDeque<Runnable>()
     val blocked = hashSetOf<CivPosition>()
+    val denied = hashSetOf<CivPosition>()
     val notifications = hashSetOf<CivPosition>()
     val retained = hashMapOf<UUID, CivPlacementPlan>()
     var owner = newOwner()
@@ -585,7 +723,7 @@ private class VillageVegetationFixture(private val nativeSteps: Int = 4) : AutoC
         val generation = planGeneration
         val plans = current.buildings.filter { it.phase == BuildingPhase.ACTIVE }.mapNotNull { retained[it.id] }
         CompletableFuture.completedFuture(CivVegetationPlanCapture(plans) { planGeneration == generation })
-    }, { city }, { _, _ -> true }, { _, p -> p in blocked }, { _, _ -> false },
+    }, { city }, { _, block -> CivPosition(block.x, block.y, block.z) !in denied }, { _, p -> p in blocked }, { _, _ -> false },
         { _, positions -> notifications += positions }, clock = { now }, nanoTime = { 0L }, nativeWork = work)
 
     fun tree(root: CivPosition): List<CivPosition> = ((0..3).map { root.copy(y = root.y + it) } +
@@ -598,6 +736,37 @@ private class VillageVegetationFixture(private val nativeSteps: Int = 4) : AutoC
     fun put(p: CivPosition, material: Material) { world.getBlockAt(p.x, p.y, p.z).type = material }
 
     fun put(p: CivPosition, state: String) { world.getBlockAt(p.x, p.y, p.z).blockData = Bukkit.createBlockData(state) }
+
+    fun mushroom(x: Int, red: Boolean): Map<CivPosition, Material> {
+        city = city.copy(radius = 10, autonomy = CivAutonomy(layoutHalfWidth = 10))
+        put(CivPosition(x, 63, -5), Material.DIRT)
+        val top = if (red) listOf("###", "###", "###")
+            else listOf(".#####.") + List(5) { "#######" } + ".#####."
+        val skirt = listOf(".###.", "#...#", "#...#", "#...#", ".###.")
+        return buildMap {
+            for (y in 64..69) put(CivPosition(x, y, -5), Material.MUSHROOM_STEM)
+            for (y in (if (red) 67 else 70)..70) {
+                val rows = if (y == 70) top else skirt
+                val radius = rows.size / 2
+                rows.forEachIndexed { dz, row -> row.forEachIndexed { dx, cell ->
+                    if (cell == '#') put(CivPosition(x + dx - radius, y, -5 + dz - radius),
+                        if (red) Material.RED_MUSHROOM_BLOCK else Material.BROWN_MUSHROOM_BLOCK)
+                } }
+            }
+        }.also { cells -> cells.forEach { (p, type) -> put(p, type) } }
+    }
+
+    fun recordCuts(cut: List<CivPosition>) {
+        val hall = city.buildings.single()
+        val cells = cut.map { p ->
+            val before = world.getBlockAt(p.x, p.y, p.z).blockData.asString
+            put(p, Material.AIR)
+            CivPlanBlock(p, before, "minecraft:air")
+        }
+        retained[hall.id] = CivPlacementPlan(hall.id, city.id, city.worldId, hall, emptyList(),
+            terrain = CivTerraformPlan(CivBox(CivPosition(-10, 63, -10), CivPosition(10, 70, 10)), cells,
+                listOf(hall.entrance), 63, cells.size, 0))
+    }
 
     fun tick(count: Int) { repeat(count) { paper.server.scheduler.performOneTick() } }
 

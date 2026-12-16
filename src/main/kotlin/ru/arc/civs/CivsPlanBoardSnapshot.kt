@@ -61,9 +61,11 @@ internal fun civsPlanBoardNews(city: Settlement): CivPlanBoardNews {
 internal fun civsPlanBoardLayoutKey(city: Settlement): String {
     require(city.buildings.size <= CivsRules.MAX_SITES)
     val digest = MessageDigest.getInstance("SHA-256")
+    val word = ByteBuffer.allocate(Int.SIZE_BYTES)
+    fun number(value: Int) { digest.update(word.putInt(0, value).array()) }
     fun field(value: Any?) {
         val bytes = value?.toString()?.toByteArray(Charsets.UTF_8)
-        digest.update(ByteBuffer.allocate(Int.SIZE_BYTES).putInt(bytes?.size ?: -1).array())
+        number(bytes?.size ?: -1)
         if (bytes != null) digest.update(bytes)
     }
     fun building(value: CivBuilding) {
@@ -91,6 +93,20 @@ internal fun civsPlanBoardLayoutKey(city: Settlement): String {
     city.constructionQueue.orEmpty().forEach(::field)
     CivsSettlementPlans.current(city)?.let { plan ->
         field(plan.version); field(plan.revision); field(plan.halfWidth)
+        plan.grid?.let { grid ->
+            field("grid"); grid.x.forEach(::number); grid.z.forEach(::number); field(grid.houseSource)
+            fun lots(list: List<CivTownLot>) {
+                number(list.size)
+                for (p in list) {
+                    number(p.type.ordinal); number(p.district); number(p.turn)
+                    number(p.minX); number(p.minZ); number(p.maxX); number(p.maxZ)
+                }
+            }
+            lots(grid.lots)
+            number(grid.links.size)
+            for (p in grid.links) { number(p.x); number(p.z); number(p.viaX); number(p.viaZ) }
+            lots(grid.parks)
+        }
         plan.plots.forEach { building(it.building); field(it.envelope) }
         plan.routes.toSortedMap().forEach { (id, route) -> field(id); route.forEach(::field) }
         plan.walls.forEach(::field); plan.gates.forEach(::field); plan.gateSides.orEmpty().forEach(::field)

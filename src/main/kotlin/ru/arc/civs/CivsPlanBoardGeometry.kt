@@ -186,7 +186,7 @@ internal object CivsPlanBoardGeometry {
         val acceptedIds = (snapshot.buildings + planned).mapTo(hashSetOf()) { it.id }
         val future = snapshot.plan?.plots.orEmpty().map { it.building }.filter { it.id !in acceptedIds }
         val decorations = future.count { it.type == BuildingType.DECORATION }
-        require(future.size - decorations <= CivsRules.MAX_BUILDINGS && decorations <= CivsRules.MAX_AUTONOMOUS_DECORATIONS)
+        require(future.size - decorations <= CivsRules.MAX_BUILDINGS && decorations <= CivsRules.MAX_GRID_DECORATIONS)
         val completedInfrastructure = snapshot.buildings.filter { it.type.isInfrastructure }.map { it.bounds }
         val futureCells = buildSet {
             snapshot.plan?.routes.orEmpty().values.flatten().forEach { add(CivPlanBoardCell(it.x.toLong(), it.z.toLong())) }

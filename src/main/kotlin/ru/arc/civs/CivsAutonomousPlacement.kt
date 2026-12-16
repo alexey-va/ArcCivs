@@ -158,8 +158,17 @@ internal class CivsAutonomousPlacement(
             val profile = if (seed == null) CivsSettlementGrowth.profile(city) else requireNotNull(oldPlan).plots
                 .filter { !it.building.type.isInfrastructure && it.building.type != BuildingType.DECORATION }
                 .map { it.building.type }
+            val intent = city.autonomy?.plan
             val templates = (profile + laterGrowth).distinct().associateWith { type ->
+                if (seed == null && intent?.grid != null && type in CivsAutonomy.consumers &&
+                    intent.grid.lots.none { it.type == type } && intent.plots.none { it.building.type == type } &&
+                    city.buildings.none { it.type == type })
+                    return@associateWith CompletableFuture.supplyAsync({ blueprints.workshopSource(city, intent, type) }, executor)
+                        .thenCompose { entry -> planTemplate(city, type, entry) }
                 val entry = seed?.takeIf { type == it.type }?.schematicId?.takeIf { it.startsWith("civs/v2/") }
+                    ?: intent?.grid?.houseSource?.takeIf { type == BuildingType.HOUSE }
+                    ?: intent?.takeIf { it.grid != null && type in CivsAutonomy.consumers }?.plots
+                        ?.firstOrNull { it.building.type == type }?.building?.schematicId?.takeIf { it.startsWith("civs/v2/") }
                     ?: blueprints.autonomousSource(city.style, type)
                 planTemplate(city, type, entry)
             }
@@ -199,18 +208,19 @@ internal class CivsAutonomousPlacement(
                         compatibleSlot(city, seed, unpaidSite.terrain, intent, requireNotNull(envelope))
                 }?.let { intent -> intent.copy(plots = intent.plots.filter { it.building.id != seed?.id },
                     routes = intent.routes - requireNotNull(seed).id.toString()) }
-                if (oldPlan?.perimeterEntrances != null && kept == null)
+                if ((oldPlan?.perimeterEntrances != null || oldPlan?.grid != null) && kept == null)
                     throw CivsRejection("autonomy-no-site", mapOf("stage" to "retained-perimeter-parcel"))
                 val projected = if (seed == null) city else surveyCity.copy(autonomy = requireNotNull(surveyCity.autonomy).copy(plan = kept))
                 val access = if (seed == null) retained else retained.copy(
                     routes = retained.routes + (seed.id to requireNotNull(seedRoute)), reservedFortificationPorts = emptyList())
                 // Replacing one declined reservation preserves its existing forecast and sibling plots.
                 if (seed == null) {
+                    val grid = intent?.grid ?: if (CivsQuarterPacking.startsTownGrid(projected)) blueprints.townGrid(projected) else null
                     return@thenCombineAsync try {
                         CompletableFuture.completedFuture(CivsSettlementPlans.prepareDevelopmentGrowth(projected, loaded, input.second,
-                            access, profile, input.third, laterGrowth))
+                            access, profile, input.third, laterGrowth, grid))
                     } catch (failure: CivsRejection) {
-                        if (!CivsSettlementPlans.compactCivicMayFit(projected, input.second, access, profile, failure)) throw failure
+                        if (grid != null || !CivsSettlementPlans.compactCivicMayFit(projected, input.second, access, profile, failure)) throw failure
                         val type = profile.last()
                         val entry = blueprints.autonomousAlternatives(city.style, type).firstOrNull() ?: throw failure
                         planTemplate(city, type, entry).thenApplyAsync({ alternative ->
@@ -558,7 +568,7 @@ internal class CivsAutonomousPlacement(
             "preferred_terraces_attempted" to preferredAttempts)
 
         private fun frame(): CivSettlementFrame = CivsSettlementLayout.frame(city).let { frame ->
-            if (adopted?.perimeterEntrances != null) frame else CivsPerimeterCrossings.adapt(
+            if (adopted?.grid != null || adopted?.perimeterEntrances != null) frame else CivsPerimeterCrossings.adapt(
                 frame, access.routes.values + adopted?.routes.orEmpty().values, access.infrastructure)
         }
 
@@ -712,7 +722,7 @@ internal class CivsAutonomousPlacement(
         }
 
         private fun remainingFamilies(): Iterator<String>? {
-            if (resolvedCatalogEntry == null || catalogEntry != null || infrastructure || pinned != null || previous != null ||
+            if (initialPlan?.grid != null || resolvedCatalogEntry == null || catalogEntry != null || infrastructure || pinned != null || previous != null ||
                 reservation != null || adopted != null || city.autonomy?.plan != null || level != 1 ||
                 city.building(buildingId) != null || attempted >= MAXIMUM_OPTIONS) return null
             return alternatives ?: blueprints.autonomousAlternatives(city.style, type)
@@ -799,7 +809,7 @@ internal class CivsAutonomousPlacement(
                 options = (options.take(next) + added + options.drop(next)).take(next + familyLimit - attempted)
             }
             if (next >= options.size || attempted >= familyLimit || attempted >= MAXIMUM_OPTIONS) {
-                if (preferredTerrace && attempted < MAXIMUM_OPTIONS) {
+                if (preferredTerrace && initialPlan?.grid == null && attempted < MAXIMUM_OPTIONS) {
                     preferredTerrace = false
                     candidates = emptyList(); options = emptyList(); next = 0
                     candidateSource = "frontage"
@@ -838,10 +848,14 @@ internal class CivsAutonomousPlacement(
             }.map { it.envelope }
             val infrastructureFloors = piece?.floorGrades().orEmpty()
             val reservedRoute = when {
+                routeRefreshed && adopted?.grid != null && !infrastructure ->
+                    alternateStreet(adopted.grid, option.building) ?: return fail("autonomy-no-site")
                 routeRefreshed -> null
                 reservation == null -> pinnedRoute
                 else -> adopted?.routes?.get(buildingId.toString()) ?: throw CivsRejection("invalid-plan")
             }
+            if (reservedRoute == null && adopted?.grid != null && !infrastructure &&
+                previous?.phase == BuildingPhase.SITE && type != BuildingType.TOWN_HALL) return fail("autonomy-no-site")
             val paidApproach = if (!keepOriginalApproach && !infrastructure && pinned != null && previous?.phase == BuildingPhase.SITE &&
                 city.construction == null && buildingId in city.constructionQueue.orEmpty() &&
                 adopted != null && reservedRoute != null && reservedRoute == pinnedRoute &&
@@ -904,6 +918,8 @@ internal class CivsAutonomousPlacement(
                         }
                         fortificationTemplate != null -> blueprints.prepareFortification(fortificationTemplate, buildingId, city.worldId,
                             draft.building.anchor, draft.building.rotation)
+                        type == BuildingType.DECORATION && reservation != null && CivsQuarterGarden.isGarden(draft.building.schematicId) ->
+                            blueprints.prepareQuarterGarden(draft.building, city.worldId)
                         type == BuildingType.DECORATION && reservation?.building?.schematicId == CivsHallGarden.ID ->
                             blueprints.prepareHallGarden(buildingId, city.worldId, draft.building.anchor, draft.building.rotation)
                         resolvedCatalogEntry != null -> blueprints.prepareEntry(requireNotNull(resolvedCatalogEntry), buildingId, city.worldId,
@@ -937,6 +953,25 @@ internal class CivsAutonomousPlacement(
             }
         }
 
+        // A pinned SITE may retry once. Keep the approved axes and all paid floors,
+        // even when a landing is obstructed after the plan was signed.
+        private fun alternateStreet(grid: CivTownGrid, target: CivBuilding): List<CivPosition>? {
+            val original = pinnedRoute ?: return null
+            val court = original.getOrNull(CivsTownStreets.CROSS)?.y ?: return null
+            val hall = city.buildings.single { it.type == BuildingType.TOWN_HALL }
+            val blocks = CivsTownBlocks(hall, grid)
+            val grade = blocks.grade(surface, court)
+            val standing = access.standing(city, buildingId)
+            val blocked = rejectedRetainedFloor
+            for (line in blocks.approaches(target)) {
+                if (blocked != null && line.any { kotlin.math.abs(it.x - blocked.x) <= 1 &&
+                    kotlin.math.abs(it.z - blocked.z) <= 1 }) continue
+                val route = grade.street(line, target, court, standing, protectedRoadColumns, emptyMap())
+                if (route != null && route != original) return route
+            }
+            return null
+        }
+
         private fun preferredDraft(option: CivTerraformOption): CivTerraformDraft {
             val intent = requireNotNull(initialPlan)
             val otherPlots = intent.plots.filter { it.building.id != buildingId && city.building(it.building.id) == null }
@@ -949,10 +984,18 @@ internal class CivsAutonomousPlacement(
             val roads = (hinted.routes - CivsWallApproachCleanup.retired(city, access.routes)).values.flatten()
                 .mapTo(hashSetOf()) { civsTerrainKey(it.x, it.z) }
             val barriers = quarryBarriers ?: intent.walls
-            val planned = CivsAutonomousTerraform.draft(virtual, option, surface, hinted, barriers + blockedApproaches, preferredRoads = roads,
-                protectedRoadColumns = protectedRoadColumns, proposedPerimeter = proposedPerimeter)
-            // Only this second draft reaches native capture: unpaid intent never claims an already-built road.
             val standing = hinted.standing(virtual, buildingId)
+            val pinned = intent.grid?.let { grid ->
+                // Terrain may settle under an unpaid lot. Regrade the same streets only.
+                val original = intent.routes[buildingId.toString()] ?: throw CivsRejection("invalid-plan")
+                val court = original.getOrNull(CivsTownStreets.CROSS)?.y ?: throw CivsRejection("invalid-plan")
+                val hall = city.buildings.single { it.type == BuildingType.TOWN_HALL }
+                CivsTownBlocks(hall, grid).grade(surface, court).street(original, option.building, court, standing,
+                    protectedRoadColumns, emptyMap()) ?: throw CivsRejection("autonomy-no-path", mapOf("stage" to "grid-grade"))
+            }
+            val planned = CivsAutonomousTerraform.draft(virtual, option, surface, hinted, barriers + blockedApproaches,
+                reservedRoute = pinned, preferredRoads = roads, protectedRoadColumns = protectedRoadColumns, proposedPerimeter = proposedPerimeter)
+            // Only this second draft reaches native capture: unpaid intent never claims an already-built road.
             val actual = CivsAutonomousTerraform.draft(city, option, surface, access,
                 barriers + otherPlots.map { it.envelope }, reservedRoute = planned.route, preferredRoads = roads,
                 reservedShoulders = standing.keys, protectedRoadColumns = protectedRoadColumns)

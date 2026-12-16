@@ -196,6 +196,42 @@ class CivsOwnControlTreeSupportTest : FunSpec({
 })
 
 class CivsAutonomousHeightFieldSnapshotTest : FunSpec({
+    test("giant mushrooms retain their true ground and full clearance without becoming road supports") {
+        worldScenario(collisionWorld = true) { s ->
+            val building = worldBuilding(worldBox(0, 0))
+            val city = worldCity(s.world.uid, building).copy(buildings = emptyList(), radius = 1, autonomy = CivAutonomy())
+            s.cities += city
+            for (y in 64..69) s.world.getBlockAt(0, y, 0).type = Material.MUSHROOM_STEM
+            s.world.getBlockAt(0, 70, 0).type = Material.RED_MUSHROOM_BLOCK
+            s.world.getBlockAt(1, 69, 0).type = Material.BROWN_MUSHROOM_BLOCK
+            s.world.getBlockAt(1, 63, 0).type = Material.GRASS_BLOCK
+            s.world.getBlockAt(0, 70, 1).type = Material.RED_MUSHROOM_BLOCK
+            s.world.getBlockAt(0, 65, 1).type = Material.BARREL
+            s.world.getBlockAt(1, 90, 1).type = Material.BROWN_MUSHROOM_BLOCK
+            s.world.getBlockAt(1, 65, -1).type = Material.WATER
+            s.world.getBlockAt(1, 64, -1).type = Material.MUSHROOM_STEM
+            val capture = s.subject.autonomousHeightField(city, building, waterColumns = setOf(civsTerrainKey(1, -1)))
+            s.scheduler.tick()
+            val surface = completed(capture)
+            surface.at(0, 0) shouldBe CivTerrainSurfaceColumn(63, true, topY = 70)
+            surface.at(1, 0) shouldBe CivTerrainSurfaceColumn(63, true, topY = 69)
+            surface.at(0, 1) shouldBe CivTerrainSurfaceColumn(65, false, topY = 70)
+            surface.at(1, 1)!!.natural shouldBe false
+            surface.at(1, -1)!!.waterBottomY shouldBe null
+            val draft = worldTerrainDraft(building, surface.at(0, 0)!!.topY)
+            val journal = s.subject.captureTerraform(city, draft.copy(columns = listOf(draft.columns.first(),
+                draft.columns.last().copy(groundY = 65, floorY = 65))), java.util.concurrent.Executor(Runnable::run))
+            s.scheduler.tick(2)
+            val changes = completed(journal).blocks
+            changes.map { it.position.y } shouldBe (70 downTo 66).toList() + listOf(64, 65)
+            changes.take(5).all { it.after == "minecraft:air" } shouldBe true
+            changes[5].after shouldBe "minecraft:dirt"
+            changes.last().after shouldBe "minecraft:coarse_dirt"
+            s.world.getBlockAt(0, 64, 0).type shouldBe Material.MUSHROOM_STEM
+            s.world.getBlockAt(0, 65, 1).type shouldBe Material.BARREL
+        }
+    }
+
     test("height field owns its water-column snapshot and a later request still reads current terrain") {
         worldScenario(collisionWorld = true) { s ->
             val building = worldBuilding(worldBox(0, 0))

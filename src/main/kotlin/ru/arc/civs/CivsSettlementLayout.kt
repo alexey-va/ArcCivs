@@ -98,6 +98,7 @@ internal object CivsSettlementLayout {
         fun box(x0: Int, z0: Int, x1: Int, z1: Int): CivBox = box(listOf(world(x0, z0), world(x1, z1)))
         require(halfWidth == null || halfWidth in 24..MAXIMUM_HALF_WIDTH)
         val adopted = CivsSettlementPlans.current(city)
+        if (adopted?.grid != null) return CivsTownBlocks(hall, adopted.grid).frame(city.center, adopted)
         // Pre-frame-journal infrastructure used the former 56-block limit. New designs persist their actual width.
         val maximum = if (city.buildings.any { it.type.isInfrastructure }) 56 else MAXIMUM_HALF_WIDTH
         val half = halfWidth ?: adopted?.halfWidth ?: minOf(maximum, city.radius - 24).coerceAtLeast(24)
@@ -176,6 +177,10 @@ internal object CivsSettlementLayout {
         val front = rotate(CivPosition(0, 0, 8), hall.rotation / 90)
         val square = hall.entrance.copy(x = hall.entrance.x + front.x, z = hall.entrance.z + front.z)
         val plot = center(candidate.bounds)
+        if (CivsQuarterGarden.isGarden(candidate.schematicId)) {
+            val grid = city.autonomy?.plan?.grid ?: return false
+            return CivsTownBlocks(hall, grid).isQuarterGarden(candidate)
+        }
         if (candidate.schematicId == CivsHallGarden.ID) return CivsHallGarden.facesCourt(hall, candidate)
         return manhattan(candidate.entrance, square) <= 16 && manhattan(plot, square) <= 23 &&
             (plot.x - hall.entrance.x) * front.x + (plot.z - hall.entrance.z) * front.z > 0
@@ -302,6 +307,15 @@ internal object CivsSettlementLayout {
         }
         return selectCandidates(city, current, future, access, frame, choices, reserveUnbuiltStreets = false, eligible)
     }
+
+    fun gridBays(city: Settlement, current: CivBuilding, future: CivBuilding, access: CivAutonomousAccess,
+        frame: CivSettlementFrame, addresses: List<CivsTownBlocks.Address>): List<CivsAutonomousCandidate> =
+        selectCandidates(city, current, future, access, frame, addresses.map { it.entry to it.turns },
+            reserveUnbuiltStreets = true, eligible = { true }, preset = true).map { option ->
+            val b = option.building
+            option.copy(spatialPriority = addresses.indexOfFirst { it.entry.x == b.entrance.x && it.entry.z == b.entrance.z &&
+                it.turns * 90 == b.rotation })
+        }
 
     fun streetBays(city: Settlement, current: CivBuilding, future: CivBuilding,
         access: CivAutonomousAccess, frame: CivSettlementFrame, streets: CivsTownStreets,

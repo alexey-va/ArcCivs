@@ -191,8 +191,16 @@ object CivsAutonomy {
         return null
     }
 
+    /** Extra shops may replace repeat outposts, never the last homes. */
+    internal fun needsHomeSlots(city: Settlement): Boolean {
+        if (city.autonomy?.plan?.grid == null) return false
+        val missing = HOUSE_COUNT - city.buildings.count { it.type == BuildingType.HOUSE }
+        return missing > 0 && CivsRules.MAX_BUILDINGS - CivsRules.buildingCount(city) <= missing
+    }
+
     private fun lateGrowthTypes(city: Settlement): List<BuildingType> {
         if (CivsRules.buildingCount(city) >= CivsRules.MAX_BUILDINGS) return emptyList()
+        if (needsHomeSlots(city)) return listOf(BuildingType.HOUSE)
         return (expansionProfile.distinct() + BuildingType.HOUSE).filter { type ->
             city.buildings.count { it.type == type } < completeProfile.count { it == type }
         }
@@ -227,6 +235,8 @@ object CivsAutonomy {
         val type = city.autonomy?.requestedWorkshop ?: return null
         if (city.inventory?.mode != CivStorageMode.PHYSICAL || city.level() < 2 ||
             CivsRules.buildingCount(city) >= CivsRules.MAX_BUILDINGS || city.buildings.any { it.type == type }) return null
+        if (type !in profile && needsHomeSlots(city) &&
+            city.autonomy.plan?.plots?.none { it.building.type == type } == true) return null
         val required = if (type == BuildingType.BLACKSMITH) CivResearchId.METALLURGY else CivsResearch.required(type, 1)
         val next = if (required == null || CivsResearch.has(city, required)) type else BuildingType.UNIVERSITY
         return if (city.buildings.any { it.type == next }) null else goal(city, next, 1, null)
@@ -246,7 +256,8 @@ object CivsAutonomy {
         fun surplus(store: CivSupplyStore, material: String): Long = ((store.stock[material] ?: 0L) -
             (store.bufferedStock[material] ?: 0L) - (store.desiredStock[material] ?: 0L)).coerceAtLeast(0)
         return consumers.firstOrNull { type ->
-            city.buildings.none { it.type == type } && CivsProduction.options(type).any { output ->
+            (type in profile || !needsHomeSlots(city)) &&
+                city.buildings.none { it.type == type } && CivsProduction.options(type).any { output ->
                 val inputs = CivsProduction.inputs(type, output)
                 inputs.isNotEmpty() && inputs.any { (material, count) -> full.any { surplus(it, material) >= count } } &&
                     inputs.all { (material, count) -> snapshot.stores.values.any { surplus(it, material) >= count } }

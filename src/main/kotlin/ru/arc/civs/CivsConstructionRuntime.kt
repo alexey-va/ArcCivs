@@ -50,6 +50,7 @@ internal class CivsConstructionRuntime(
     private val returnCompletedStorage: (UUID) -> Unit = {},
     private val admitQueued: (Settlement, UUID?, () -> CompletableFuture<Unit>) -> CompletableFuture<Unit> = { _, _, action -> action() },
     private val stageBatch: ((UUID, CivsBatchProgress) -> CompletableFuture<Settlement>)? = null,
+    private val onMushroomCut: (UUID) -> Unit = {},
 ) : AutoCloseable {
     private val cities get() = settlements()
     fun supportsStreetRows() = storage.platformEdgePersistenceSupported()
@@ -93,6 +94,7 @@ internal class CivsConstructionRuntime(
                                   val containersChanged: Boolean, val physicsCells: List<CivPlanBlock>,
                                   val batch: CivBuildBatch?, val nextWorkplace: CivPosition?) {
         val plan get() = prepared.plan
+        val cutMushroom = physicsCells.any(::civsMushroomCut)
         var repairing = false
         var feedbackFailed = false
         var builderWait: BuilderWait? = null
@@ -921,6 +923,7 @@ internal class CivsConstructionRuntime(
                         "terrain" to (access.batch?.preparation == true), "blocks" to completedCells,
                         "stair_row_width" to access.batch?.stair?.cells?.size)
                     if (access.containersChanged) saved?.let { storage.refreshBuilding(it, plan.building) }
+                    if (access.cutMushroom) onMushroomCut(cityId)
                     if (saved?.construction == null) {
                         preparedPlans.remove(cityId)
                         repairCommitted(cityId, plan, snapshot)

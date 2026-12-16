@@ -487,6 +487,10 @@ internal object CivsAutonomousTerraform {
         standing: Map<Long, CivPosition>, streetFeet: Int?, fixed: Boolean = false, tryNearbyCut: Boolean = false,
         legacyForecast: Boolean = false, rejected: (String, CivPosition) -> Unit): List<CivTerraformOption> = candidates.flatMap { candidate ->
         val b = candidate.building
+        // A spare courtyard is optional. Do not pave across a ravine or
+        // carve a high cliff just to fit a park. A signed SITE keeps its grade.
+        val garden = !fixed && b.type == BuildingType.DECORATION && CivsQuarterGarden.isGarden(b.schematicId) &&
+            city.building(b.id) == null
         val limitFill = unpaidTerrace(city, b)
         val preferLowerFill = limitFill && !compactTerrace(b)
         val fillDepth = if (preferLowerFill) LARGE_FILL_DEPTH else COMPACT_FILL_DEPTH
@@ -539,10 +543,13 @@ internal object CivsAutonomousTerraform {
                 }
             }
         val levels = if (fixed) listOf(b.anchor.y) else (listOf(median, median - 4, median + 4) +
+            (if (streetFeet != null && city.autonomy?.plan?.grid != null) listOf(lowest, median - 1, median - 2, median - 3, median - 5, median + 1, median + 2, median + 3) else emptyList()) +
             listOfNotNull(fillLimitedGrade, nearbyCut, retainedFeet?.let { it - (b.entrance.y - b.anchor.y) }, streetGrade)).distinct()
         levels.mapNotNull { y ->
             val building = CivsAutonomousGeometry.atHeight(b, y)
-            if (heights.any { abs(it - y) > MAXIMUM_CHANGE }) {
+            val maxFill = if (garden) LARGE_FILL_DEPTH else MAXIMUM_CHANGE
+            val maxCut = if (garden) CivsTownStreets.MAX_GRADING else MAXIMUM_CHANGE
+            if (y - lowest > maxFill || heights.last() - y > maxCut) {
                 rejected("autonomy-slope", building.anchor)
                 return@mapNotNull null
             }
@@ -661,7 +668,7 @@ internal object CivsAutonomousTerraform {
     // The full three-wide paid road outlives the forecast. Its centre cannot
     // run flush with a reserved garden, even on a gate connector or a bend.
     private fun streetObstacles(city: Settlement, owner: CivBuilding): List<CivBox> {
-        if (owner.schematicId != CivsHallGarden.ID) return civsRouteObstacles(city, owner)
+        if (owner.schematicId != CivsHallGarden.ID && !CivsQuarterGarden.isGarden(owner.schematicId)) return civsRouteObstacles(city, owner)
         val box = owner.bounds
         return listOf(CivBox(box.min.copy(x = box.min.x - 1, z = box.min.z - 1),
             box.max.copy(x = box.max.x + 1, z = box.max.z + 1)))
@@ -1130,6 +1137,7 @@ internal object CivsAutonomousTerraform {
             }
             val shoulderFrom = column.platformShoulderFrom
             if (shoulderFrom != null) {
+                if (column.preserve) return@forEach
                 val foundingHall = draft.route.isEmpty() && draft.building.type == BuildingType.TOWN_HALL
                 val difference = ground - column.floorY
                 val cut = difference < 0
@@ -1151,16 +1159,23 @@ internal object CivsAutonomousTerraform {
                 if (!base.safe || !base.solid || baseType !in platformGround) return@forEach
                 val clearance = (bottom + 1..top + 2).map { y -> cells[CivPosition(x, y, z)] ?: return@forEach }
                 val cover = if (foundingHall) clearance[if (cut) amount else 0].takeIf { hallCover(it.data) } else null
+                // A thin ledge may hang just above the proven grade. Leave its dry gap alone.
+                // The four-block cut must still end in a continuous cap of natural ground.
+                var gap = 0
+                if (cut && draft.route.isNotEmpty()) {
+                    while (gap < amount && clearance[gap].data == "minecraft:air") gap++
+                    if (gap == amount) return@forEach
+                }
                 if (clearance.any {
-                        !it.safe || it != cover && (if (cut && it.position.y <= top)
-                            it.data.substringBefore('[') !in platformGround else !air(it.data))
+                        !it.safe || it != cover && (if (cut && it.position.y in bottom + gap + 1..top)
+                            !it.solid || it.data.substringBefore('[') !in platformGround else !air(it.data))
                     }) return@forEach
-                val writes = amount + (if (!cut) 0 else if (cover == null) 1 else 2)
+                val writes = amount - gap + (if (!cut) 0 else if (cover == null) 1 else 2)
                 if (result.size.toLong() + writes > shoulderWriteLimit || platformEdgeCells.size + writes > MAX_PLATFORM_EDGE_CELLS)
                     return@forEach
                 if (cut) {
                     if (cover != null) changeShoulder(cover, "minecraft:air")
-                    for (i in amount - 1 downTo 0) changeShoulder(clearance[i], "minecraft:air")
+                    for (i in amount - 1 downTo gap) changeShoulder(clearance[i], "minecraft:air")
                     changeShoulder(base, requireNotNull(column.shoulderChange(ground)))
                 } else for (i in 0 until amount) {
                     val cell = clearance[i]
@@ -1234,8 +1249,8 @@ internal object CivsAutonomousTerraform {
         for (y in top - 1 downTo maxOf(top - 7, column.supportY)) {
             val cell = cells[CivPosition(column.x, y, column.z)] ?: return null
             if (!cell.safe) return null
-            if (cell.solid) return y.takeIf { y < top - 1 && cell.data.substringBefore('[') !in FALLING_GROUND }
-            if (!air(cell.data)) return null
+            if (cell.solid) return y.takeIf { y < top - 1 && cell.data.substringBefore('[') in platformGround }
+            if (cell.data != "minecraft:air") return null
         }
         return null
     }

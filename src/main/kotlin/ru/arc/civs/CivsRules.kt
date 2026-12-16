@@ -10,7 +10,8 @@ object CivsRules {
     const val MAX_AUTONOMOUS_SCENERY = 2
     const val MAX_AUTONOMOUS_DECORATIONS = MAX_AUTONOMOUS_FORTIFICATIONS + MAX_AUTONOMOUS_SCENERY
     const val MAX_INFRASTRUCTURE = 192
-    const val MAX_SITES = MAX_BUILDINGS + MAX_INFRASTRUCTURE + MAX_DECORATIONS
+    internal const val MAX_GRID_DECORATIONS = MAX_AUTONOMOUS_DECORATIONS + CivsTownGreen.LIMIT
+    const val MAX_SITES = MAX_BUILDINGS + MAX_INFRASTRUCTURE + MAX_GRID_DECORATIONS
     const val MAX_POPULATION = 24
     const val MAX_RESIDENTS = MAX_POPULATION + CivsPopulation.NURSERY_PLACES
     private const val MAX_AUTONOMOUS_POPULATION = 50
@@ -750,7 +751,8 @@ object CivsRules {
     fun validate(city: Settlement): Settlement = CivsSnapshotValidation.validate(city)
 
     fun buildingCount(city: Settlement): Int = city.buildings.count { !it.type.isInfrastructure && it.type != BuildingType.DECORATION }
-    fun decorationLimit(city: Settlement): Int = if (city.autonomy == null) MAX_DECORATIONS else MAX_AUTONOMOUS_DECORATIONS
+    fun decorationLimit(city: Settlement): Int = if (city.autonomy == null) MAX_DECORATIONS
+        else MAX_AUTONOMOUS_DECORATIONS + (city.autonomy.plan?.grid?.parks?.size ?: 0).coerceAtMost(CivsTownGreen.LIMIT)
 
     internal fun requireBuildingSlot(city: Settlement, type: BuildingType, essential: Set<BuildingType>) {
         if (type == BuildingType.DECORATION) {

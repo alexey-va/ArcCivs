@@ -119,6 +119,24 @@ class CivsBlueprints(
         if (type == BuildingType.PLAN_BOARD || !catalog.present) emptyList()
         else catalog.autonomousAlternatives(style, type).map { it.id }
 
+    internal fun townGrid(city: Settlement): CivTownGrid {
+        val hall = city.buildings.single()
+        if (catalog.entry(hall.schematicId)?.type != BuildingType.TOWN_HALL) throw CivsRejection("blueprint-unavailable")
+        return CivsQuarterPacking.forTown(hall, city.style, catalog)
+    }
+
+    /** Detached catalogue extents only. Already accepted sources never change. */
+    internal fun workshopSource(city: Settlement, plan: CivSettlementPlan, type: BuildingType): String {
+        val hall = city.buildings.single { it.type == BuildingType.TOWN_HALL }
+        val blocks = CivsTownBlocks(hall, requireNotNull(plan.grid))
+        val preferred = catalog.autonomous(city.style, type) ?: throw CivsRejection("blueprint-unavailable")
+        val sources = sequenceOf(preferred) + catalog.autonomousAlternatives(city.style, type).asSequence()
+        return sources.distinctBy { Triple(it.size[0], it.origin[2], it.origin[0]) }.firstOrNull {
+            val size = CivsQuarterPacking.Size(it.size[0], it.origin[2], it.origin[0])
+            blocks.workshopLots(type, size, plan.plots).isNotEmpty()
+        }?.id ?: throw CivsRejection("autonomy-no-site", mapOf("stage" to "workshop-frontage"))
+    }
+
     fun maximumLevel(building: CivBuilding): Int = catalog.entry(building.schematicId)?.maxLevel ?: building.type.maxLevel
 
     fun prepareEntry(entryId: String, buildingId: UUID, worldId: UUID, placement: CivPosition, facing: Int,
@@ -139,9 +157,9 @@ class CivsBlueprints(
     }
 
     /** Encoded generated source only; decoded snapshots stay with the expiring caller and Core cache. */
-    private fun isBuiltin(id: String) = id in CivsPlanBoardBlueprint.versions || id == CivsHallGarden.ID
+    private fun isBuiltin(id: String) = id in CivsPlanBoardBlueprint.versions || id == CivsHallGarden.ID || CivsQuarterGarden.isGarden(id)
 
-    private fun builtinPath(id: String) = if (id == CivsHallGarden.ID) "builtin/hall_garden/v1"
+    private fun builtinPath(id: String) = if (id == CivsHallGarden.ID || CivsQuarterGarden.isGarden(id)) id.removePrefix("civs/")
         else "builtin/plan_board/${id.substringAfterLast('/')}"
 
     @Synchronized private fun builtin(id: String): CompletableFuture<Builtin> {
@@ -150,6 +168,7 @@ class CivsBlueprints(
         builtins[id]?.let { return it }
         val prepared = CompletableFuture.supplyAsync({
             val bytes = if (id == CivsHallGarden.ID) CivsHallGarden.schematic(dataVersion)
+                else if (CivsQuarterGarden.isGarden(id)) CivsQuarterGarden.schematic(id, dataVersion)
                 else CivsPlanBoardBlueprint.schematic(dataVersion, id)
             val file = AtomicFileStore(capturedRoot, Path.of("${builtinPath(id)}.schem"),
                 CivsStore.MAX_SCHEMATIC_BYTES.toLong(), { value: ByteArray -> value }, { it })
@@ -158,7 +177,9 @@ class CivsBlueprints(
             Builtin(bytes, hash)
         }, executor)
         builtins[id] = prepared
-        prepared.whenComplete { _, failure -> if (failure != null) synchronized(this) { builtins.remove(id, prepared) } }
+        prepared.whenComplete { _, failure ->
+            if (failure != null || CivsQuarterGarden.isGarden(id)) synchronized(this) { builtins.remove(id, prepared) }
+        }
         return prepared
     }
 
@@ -344,6 +365,12 @@ class CivsBlueprints(
     internal fun prepareHallGarden(buildingId: UUID, worldId: UUID, anchor: CivPosition, rotation: Int) =
         prepareSource(CivsHallGarden.ID, BuildingType.DECORATION, 1, buildingId, worldId, anchor, rotation / 90, rotation, null)
 
+    internal fun prepareQuarterGarden(plot: CivBuilding, worldId: UUID): CompletableFuture<CivBlueprint> {
+        require(CivsQuarterGarden.isGarden(plot.schematicId))
+        return prepareSource(plot.schematicId, BuildingType.DECORATION, 1, plot.id, worldId,
+            plot.anchor, plot.rotation / 90, plot.rotation, null)
+    }
+
     internal fun preparePlanBoardRefit(board: CivBuilding, worldId: UUID): CompletableFuture<CivBlueprint> =
         prepareSource(CivsPlanBoardBlueprint.refitId(board), board.type, board.level, board.id, worldId,
             board.anchor, board.rotation / 90, board.rotation, board.entrance).thenApply {
@@ -359,7 +386,7 @@ class CivsBlueprints(
             if (entry != null && (entry.type != type || entry.level != level)) throw CivsRejection("blueprint-unavailable")
             // The generated garden has a known pivot and no control. Keep its actual
             // air in the captured bytes, even when replacing cave air during a paste.
-            val knownPivot = if (id == CivsHallGarden.ID) original.origin else null
+            val knownPivot = if (id == CivsHallGarden.ID || CivsQuarterGarden.isGarden(id)) original.origin else null
             val (anchor, turns, entrance, worldControl) = CivsBlueprintGeometry.alignment(
                 original, placement, facing, exactRotation, fixedEntrance, knownPivot)
             if (entry?.workshop != null) {

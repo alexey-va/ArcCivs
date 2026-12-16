@@ -13,6 +13,7 @@ import org.bukkit.block.data.type.Leaves
 import org.bukkit.block.data.type.Stairs
 import kotlin.math.abs
 
+internal fun civsGiantMushroom(type: Material): Boolean = type == Material.MUSHROOM_STEM || citizenMushroomCap(type)
 
 /** Terrain eligibility and equivalent block states used by bounded world operations. */
 internal object CivsTerrainPolicy {
@@ -32,7 +33,7 @@ internal object CivsTerrainPolicy {
 
     fun fullTerraformSupport(block: Block): Boolean {
         val type = block.type
-        if (!type.isSolid || block.isLiquid) return false
+        if (!type.isSolid || block.isLiquid || civsGiantMushroom(type)) return false
         if (civsFixedTerrainFloor(type)) return true
         if ((block.blockData as? Waterlogged)?.isWaterlogged == true) return false
         val height = if (type == Material.DIRT_PATH || type == Material.FARMLAND) 15.0 / 16.0 else 1.0

@@ -1,0 +1,115 @@
+package ru.arc.civs
+
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
+import kotlin.math.abs
+
+/** Street levels are decided on the detached height field. Every active floor
+ * is a hard pin. Future doorways constrain the road before the house exists. */
+internal class CivsBlockGrade(private val surface: CivTerrainSurface) {
+    private val caps = Long2IntOpenHashMap().apply { defaultReturnValue(Int.MAX_VALUE) }
+
+    fun landing(p: CivPosition, ceiling: Int = 4095) {
+        val key = civsTerrainKey(p.x, p.z)
+        caps.put(key, minOf(ceiling, caps.get(key)))
+    }
+
+    // Landings cover two rows on either side of a junction. Opposite
+    // doorways can share that space even when approached from different
+    // directions. Prefer an elevation that leaves their street continuous.
+    fun fronts(options: List<CivTerraformOption>, standing: Map<Long, CivPosition>, paid: Set<Long>,
+        planned: Map<Long, CivPosition>): List<CivTerraformOption> {
+        if (options.size < 2) return options
+        val first = options.first().building.type
+        if (first == BuildingType.DECORATION || first in CivsSettlementLayout.exteriorTypes) return options
+        fun compatible(b: CivBuilding): Boolean {
+            val front = CivsAutonomousGeometry.frontage(b)
+            val u = b.entrance.x + 2 * front.x
+            val v = b.entrance.z + 2 * front.z
+            for (offset in -8..8) {
+                val key = civsTerrainKey(u + offset * front.z, v - offset * front.x)
+                val d = abs(offset)
+                val landing = caps.containsKey(key)
+                val steps = maxOf(0, d - if (landing) 4 else 2)
+                val fixed = standing[key]?.y ?: if (key in paid) surface.columns[key]?.groundY?.plus(1)
+                    else planned[key]?.y?.plus(1)
+                if (fixed != null) {
+                    if (abs(b.entrance.y - fixed) > steps) return false
+                } else if (landing && d > 0 && b.entrance.y - steps > caps.get(key)) return false
+            }
+            return true
+        }
+        val (clear, other) = options.partition { compatible(it.building) }
+        return if (clear.isEmpty() || other.isEmpty()) options else clear + other
+    }
+
+    fun street(line: List<CivPosition>, target: CivBuilding, court: Int,
+        standing: Map<Long, CivPosition>, paid: Set<Long>, planned: Map<Long, CivPosition>): List<CivPosition>? {
+        val n = line.size
+        val approach = CivsTownStreets.CROSS
+        if (n <= approach) return null
+        val lo = IntArray(n)
+        val hi = IntArray(n)
+        val ground = IntArray(n)
+        val limit = IntArray(n)
+        val flats = BooleanArray(n)
+        for (i in line.indices) {
+            val p = line[i]
+            val key = civsTerrainKey(p.x, p.z)
+            val column = surface.columns[key] ?: return null
+            if (!column.loaded) return null
+            ground[i] = column.groundY + 1
+            val fixed = standing[key]?.y ?: if (key in paid) ground[i] else planned[key]?.y?.plus(1)
+            val required = when {
+                i <= approach -> CivsTownStreets.leadY(line.first().y, court, i)
+                i >= n - 3 -> target.entrance.y
+                else -> null
+            }
+            if (fixed != null && required != null && fixed != required) return null
+            val pin = fixed ?: required
+            val tolerance = CivsTownStreets.gradeLimit(i)
+            if (key in paid) {
+                if (!column.mayRetainFloor(requireNotNull(pin) - 1)) return null
+            } else if (key !in standing && (column.waterTopY != null || !column.natural ||
+                pin != null && abs(ground[i] - pin) > tolerance)) return null
+            lo[i] = pin ?: ground[i] - tolerance
+            hi[i] = pin ?: ground[i] + tolerance
+            limit[i] = caps.get(key)
+            val turn = i in 1 until n - 1 && line[i - 1].x != line[i + 1].x && line[i - 1].z != line[i + 1].z
+            if (i >= approach && (limit[i] != Int.MAX_VALUE || turn)) {
+                for (j in i - 1..i + 2) if (j in flats.indices) flats[j] = true
+            }
+        }
+        // The last two rows belong to the perpendicular doorway.
+        flats[n - 1] = true
+        flats[n - 2] = true
+        fun rise(i: Int) = if (flats[i]) 0 else 1
+        // Propagate fixed grades through every intersection. First honour
+        // actual paid floors, then lower unbuilt frontages to avoid podiums.
+        for (i in n - 2 downTo 0) lo[i] = maxOf(lo[i], lo[i + 1] - rise(i + 1))
+        for (i in 1 until n) lo[i] = maxOf(lo[i], lo[i - 1] - rise(i))
+        for (i in n - 1 downTo 0) {
+            hi[i] = minOf(hi[i], maxOf(lo[i], limit[i]))
+            if (i < n - 1) hi[i] = minOf(hi[i], hi[i + 1] + rise(i + 1))
+            if (lo[i] > hi[i]) return null
+        }
+        val scratch = IntArray(11)
+        val result = ArrayList<CivPosition>(n)
+        for ((i, p) in line.withIndex()) {
+            if (i > 0) {
+                val last = result.last().y
+                lo[i] = maxOf(lo[i], last - rise(i))
+                hi[i] = minOf(hi[i], last + rise(i))
+            }
+            if (lo[i] > hi[i]) return null
+            val y = if (lo[i] == hi[i]) lo[i] else {
+                val a = maxOf(0, i - 5)
+                val b = minOf(n, i + 6)
+                ground.copyInto(scratch, 0, a, b)
+                java.util.Arrays.sort(scratch, 0, b - a)
+                scratch[(b - a) / 2].coerceIn(lo[i], hi[i])
+            }
+            result += if (p.y == y) p else p.copy(y = y)
+        }
+        return result
+    }
+}

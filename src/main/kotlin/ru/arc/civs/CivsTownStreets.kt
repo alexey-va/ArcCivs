@@ -358,7 +358,7 @@ internal class CivsTownStreets private constructor(
         fun gradeLimit(step: Int) = if (step in 1..4) 7 else MAX_GRADING
 
         /** The first three rows belong to the door. Any flight ends two rows before the intersection. */
-        private fun leadY(exitY: Int, courtY: Int, i: Int) =
+        internal fun leadY(exitY: Int, courtY: Int, i: Int) =
             exitY + (i - 3).coerceIn(0, abs(courtY - exitY)) * courtY.compareTo(exitY)
 
         fun matchesLead(route: List<CivPosition>, dx: Int, dz: Int): Boolean {

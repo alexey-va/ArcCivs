@@ -2,6 +2,7 @@ package ru.arc.civs
 
 import org.bukkit.Chunk
 import org.bukkit.ChunkSnapshot
+import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.Tag
 import org.bukkit.World
@@ -51,7 +52,8 @@ private data class CivVegetationRemnant(val logs: List<CivVegetationCell>, val a
 
 private data class CivVegetationSelection(val cells: List<CivVegetationCell>,
     val proofParents: Map<CivPosition, CivPosition>, val stumps: Set<CivPosition> = emptySet(),
-    val remnants: Map<CivPosition, CivVegetationRemnant> = emptyMap())
+    val remnants: Map<CivPosition, CivVegetationRemnant> = emptyMap(),
+    val mushrooms: List<CivMushroomHarvest> = emptyList())
 
 /** A bare, upright, unowned root on natural soil; attached timber and supports remain intact. */
 internal fun civsVillageVegetationStump(cell: CivVegetationCell, typeAt: (CivPosition) -> Material?): Boolean {
@@ -70,8 +72,8 @@ private fun civsVegetationSweepReady(city: Settlement): Boolean =
         city.constructionQueue.isNullOrEmpty() && city.buildings.any { it.phase == BuildingPhase.ACTIVE }
 
 private fun civsVegetationProtectionMatches(before: Settlement, after: Settlement): Boolean =
-    before.worldId == after.worldId && before.center == after.center && before.radius == after.radius &&
-        before.buildings == after.buildings &&
+    before.owner == after.owner && before.worldId == after.worldId && before.center == after.center && before.radius == after.radius &&
+        before.buildings == after.buildings && before.deferredConstruction == after.deferredConstruction &&
         before.autonomy?.plan == after.autonomy?.plan && before.autonomy?.layoutHalfWidth == after.autonomy?.layoutHalfWidth &&
         before.roadRouteOverrides == after.roadRouteOverrides && before.pendingControls == after.pendingControls
 
@@ -97,6 +99,7 @@ internal class CivsVillageVegetation(
     private data class Sweep(val city: Settlement, val selection: CivVegetationSelection, val reserved: Set<CivPosition>,
         val plansCurrent: () -> Boolean,
         val deferred: MutableSet<CivPosition> = hashSetOf(),
+        var mushroom: Int = 0, var checked: Int = 0, var harvested: Int = 0,
         var next: Int = 0, var removed: Int = 0, var skipped: Int = 0)
     private val ownsWork = nativeWork == null
     private val work = nativeWork ?: BudgetedTaskQueue(tasks)
@@ -105,6 +108,9 @@ internal class CivsVillageVegetation(
     private var preparing = false
     private var sweep: Sweep? = null
     private var closed = false
+
+    /** A cut in any number of paid batches makes just one sweep due after construction is idle. */
+    fun mushroomCut(cityId: UUID) { nextSweep.remove(cityId) }
 
     fun pulse(cities: Collection<Settlement>) {
         if (closed) return
@@ -231,7 +237,8 @@ internal class CivsVillageVegetation(
             }
         }
         val pending = frame.city.forestryJobs.orEmpty().values.flatMap { job -> job.cells.map(job::position) }.toHashSet()
-        val protectedBounds = civsProtectedBuildings(frame.city).map { it.bounds }.toList()
+        val plots = civsProtectedBuildings(frame.city).toList()
+        val protectedBounds = plots.map { it.bounds }
         val found = linkedMapOf<CivPosition, CivVegetationCell>()
         val unsupportedSnow = mutableListOf<CivVegetationCell>()
         for (x in frame.area.min.x..frame.area.max.x) for (z in frame.area.min.z..frame.area.max.z) {
@@ -296,7 +303,16 @@ internal class CivsVillageVegetation(
         val stumps = found.values.filter { civsVillageVegetationStump(it, ::typeAt) }.mapTo(hashSetOf()) { it.position }
         val selection = civsVillageVegetationSelection(found, previousNatural, stumps)
         val extended = withConstructionRemnants(frame, found, selection, ::typeAt)
-        return extended.copy(cells = (extended.cells + unsupportedSnow).take(MAXIMUM_CELLS))
+        val mushrooms = civsMushroomHarvests(frame.city, frame.plans, { p ->
+            if (p.y !in frame.minimumY until frame.maximumY || !frame.area.contains(p.x, p.y, p.z)) null
+            else frame.chunks[Chunk.getChunkKey(p.x shr 4, p.z shr 4)]?.getBlockData(p.x and 15, p.y, p.z and 15)
+        }) { p ->
+            p !in pending && p !in frame.reserved && (p.x to p.z) !in frame.productiveGroves &&
+                plots.none { it.control == p || it.bounds.contains(p.x, p.y, p.z) ||
+                    it.type == BuildingType.FARM && CivsWorksiteLayouts.isField(it, p.x, p.z) }
+        }
+        val remaining = MAXIMUM_CELLS - mushrooms.sumOf { it.cells.size }
+        return extended.copy(cells = (extended.cells + unsupportedSnow).take(remaining), mushrooms = mushrooms)
     }
 
     /** A completed, still-clear timber cut and its own original crown can witness a severed branch. */
@@ -396,19 +412,63 @@ internal class CivsVillageVegetation(
             // so a later sweep (including after restart) can still identify a blocked trunk.
             current.selection.proofParents[cell.position]?.let { current.deferred += it }
         }
-        var count = 0
-        while (current.next < cells.size && count++ < 64 && nanoTime() < deadline) {
-            val cell = cells[current.next++]
+        fun writable(cell: CivVegetationCell): org.bukkit.block.Block? {
             val p = cell.position
             if (p in current.deferred || !settlement.contains(p.x, p.z) || p.x !in area.min.x..area.max.x || p.z !in area.min.z..area.max.z ||
                 !world.isChunkLoaded(p.x shr 4, p.z shr 4) || p in pending || locked(world.uid, p) ||
                 occupied(world.uid, p) || occupied(world.uid, p.copy(y = p.y + 1)) ||
-                p in current.reserved ||
+                p in current.reserved || protectedBounds.any { it.contains(p.x, p.y, p.z) } ||
                 world.getNearbyEntities(BoundingBox(p.x.toDouble(), p.y + 1.0, p.z.toDouble(),
-                    p.x + 1.0, p.y + 2.8, p.z + 1.0)).any { it is LivingEntity }) { skip(cell); continue }
+                    p.x + 1.0, p.y + 2.8, p.z + 1.0)).any { it is LivingEntity }) return null
             val block = world.getBlockAt(p.x, p.y, p.z)
-            val data = block.blockData
-            if (data.asString != cell.before || !canModify(settlement, block)) { skip(cell); continue }
+            return block.takeIf { it.blockData.asString == cell.before && canModify(settlement, it) }
+        }
+        var count = 0
+        val mushrooms = current.selection.mushrooms
+        fun unchanged(cell: CivVegetationCell) = loaded(cell.position)?.blockData?.asString == cell.before
+        fun eligible(cell: CivVegetationCell) = writable(cell)?.takeIf {
+            val p = cell.position
+            // A new block on top could depend on this mushroom. Never strand a player attachment.
+            world.worldBorder.isInside(Location(world, it.x + .5, it.y.toDouble(), it.z + .5)) &&
+                loaded(p.copy(y = p.y + 1))?.type?.let { above -> above.isAir || civsGiantMushroom(above) } == true
+        }
+        while (current.mushroom < mushrooms.size && count < 64 && nanoTime() < deadline) {
+            val group = mushrooms[current.mushroom]
+            fun advance() { current.mushroom++; current.checked = 0; current.harvested = 0 }
+            // Before the first write require every live permission, paid cut and substrate of this mushroom.
+            if (current.checked < group.witnesses.size + group.cells.size) {
+                if (count + 2 > 64) break
+                val i = current.checked++
+                val witness = i < group.witnesses.size
+                count += if (witness) 1 else 2
+                val valid = if (witness) unchanged(group.witnesses[i]) else eligible(group.cells[i - group.witnesses.size]) != null
+                if (!valid) { current.skipped += group.cells.size; advance() }
+                continue
+            }
+            val size = group.batchSize(current.harvested)
+            val reads = 2 * size + 2
+            if (count + reads > 64) break
+            count += reads
+            val batch = group.cells.subList(current.harvested, current.harvested + size)
+            val blocks = batch.mapNotNull(::eligible)
+            if (blocks.size != size || !current.plansCurrent() ||
+                group.chunks.any { (x, z) -> !world.isChunkLoaded(x, z) } ||
+                !unchanged(group.witnesses.first()) || !unchanged(group.witnesses.last())) {
+                current.skipped += group.cells.size - current.harvested
+                advance()
+                continue
+            }
+            blocks.forEach { it.setType(Material.AIR, false) }
+            touched += batch.map { it.position }
+            current.removed += size
+            current.harvested += size
+            if (current.harvested == group.cells.size) advance()
+        }
+        while (current.next < cells.size && count++ < 64 && nanoTime() < deadline) {
+            val cell = cells[current.next++]
+            val p = cell.position
+            val block = writable(cell)
+            if (block == null) { skip(cell); continue }
             if (cell.unsupportedSnowCandidate && loaded(p.copy(y = p.y - 1))?.type?.isAir != true) {
                 skip(cell); continue
             }
@@ -423,7 +483,6 @@ internal class CivsVillageVegetation(
                 val live = loaded(it.position)
                 live == null || !live.type.isAir && live.blockData.asString != it.before
             })) { skip(cell); continue }
-            if (protectedBounds.any { it.contains(p.x, p.y, p.z) }) { skip(cell); continue }
             if (!current.plansCurrent()) {
                 sweep = null
                 retry(settlement.id)
@@ -434,8 +493,8 @@ internal class CivsVillageVegetation(
             current.removed++
         }
         if (touched.isNotEmpty()) changed(world.uid, touched)
-        if (sweep === current && current.next == cells.size) {
-            CivsDiagnostics.event("vegetation_sweep", "city" to settlement.id, "candidates" to cells.size,
+        if (sweep === current && current.next == cells.size && current.mushroom == mushrooms.size) {
+            CivsDiagnostics.event("vegetation_sweep", "city" to settlement.id, "candidates" to cells.size + mushrooms.sumOf { it.cells.size },
                 "removed" to current.removed, "skipped" to current.skipped)
             nextSweep[settlement.id] = clock() + SWEEP_INTERVAL_MILLIS
             sweep = null

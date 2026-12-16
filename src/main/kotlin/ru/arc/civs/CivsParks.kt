@@ -15,7 +15,7 @@ internal object CivsParks {
         "civs/v2/shire/decorations-parks-small/97e2dbaebd2cedd9f611/level1",
     )
 
-    fun isPark(id: String) = id in gardens
+    fun isPark(id: String) = id in gardens || CivsQuarterGarden.isGarden(id)
 
     fun isPublicGarden(id: String) = id == SMALL_PARK || id == CivsHallGarden.ID
 
@@ -23,10 +23,16 @@ internal object CivsParks {
     fun firstGarden(city: Settlement, plan: CivSettlementPlan): CivSettlementPlot? {
         val autonomy = city.autonomy ?: return null
         if (city.inventory?.mode != CivStorageMode.PHYSICAL || autonomy.paused ||
-            autonomy.requestedWorkshop != null || plan.deferredPerimeter != null ||
+            autonomy.requestedWorkshop != null || (plan.grid == null && plan.deferredPerimeter != null) ||
             !city.deferredConstruction.isNullOrEmpty() || city.buildings.any { it.phase != BuildingPhase.ACTIVE } ||
             city.buildings.none { it.type == BuildingType.PLAN_BOARD }) return null
         val park = plan.plots.firstOrNull { it.isGarden() && city.building(it.building.id) == null } ?: return null
+        if (plan.deferredPerimeter?.plotId == park.building.id) return null
+        if (CivsQuarterGarden.isGarden(park.building.schematicId)) {
+            if (plan.grid == null || !CivsTownBlocks(city.buildings.first { it.type == BuildingType.TOWN_HALL }, plan.grid)
+                    .isQuarterGarden(park.building) || plan.plots.any { !it.isGarden() && city.building(it.building.id) == null }) return null
+            return park
+        }
         // Only a completed sibling from this plan can precede the second wing.
         if (city.buildings.any { b -> isPark(b.schematicId) && (b.schematicId != CivsHallGarden.ID ||
                 park.building.schematicId != CivsHallGarden.ID || plan.plots.none { it.isGarden() && it.building.id == b.id }) } ||

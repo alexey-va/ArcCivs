@@ -143,6 +143,36 @@ internal class CivsAutonomousDevelopment(
         } == true
     }
     private val failedGrowthYields = mutableMapOf<UUID, FailedGrowthYield>()
+
+    private fun availablePriority(city: Settlement): BuildingType? = storagePriority(city)?.takeUnless {
+        it in CivsAutonomy.consumers && city.autonomy?.plan?.grid != null &&
+            (it !in CivsAutonomy.profile && CivsAutonomy.needsHomeSlots(city) ||
+                searchFailures.blocked(city, CivsAutonomy.goal(city, it, 1, null), now()))
+    }
+
+    // An optional outlet for a surplus must not hold up construction of the town.
+    // Reuse the normal geometry backoff, including invalidation on terrain edits.
+    private fun deferWorkshop(city: Settlement, goal: CivAutonomyGoal, key: String) {
+        val type = requireNotNull(city.autonomy?.requestedWorkshop)
+        runCatching { mutateWhenAvailable(city.id) { current ->
+            val auto = current.autonomy
+            rejectIf(closed || current.owner != city.owner || current.worldId != city.worldId ||
+                auto?.paused != false || auto.requestedWorkshop != type || current.pendingDeletion != null ||
+                current.construction != null || !current.constructionQueue.isNullOrEmpty() ||
+                !current.pendingControls.isNullOrEmpty() || civsPlanBoardLayoutKey(current) != key, "stale-development")
+            CivsRules.changed(current, current.copy(autonomy = requireNotNull(auto).copy(requestedWorkshop = null)))
+        } }.getOrElse { CompletableFuture.failedFuture(it) }.whenCompleteSync(tasks) { saved, failure ->
+            if (failure != null) autonomyFailed(city.id, goal, failure)
+            else if (!closed && saved != null) {
+                searchFailures.remember(saved, CivsAutonomy.goal(saved, type, 1, null), "autonomy-no-site", now())
+                autonomyPlanRetryAt.remove(city.id)
+                failedGrowthYields.remove(city.id)
+                developmentFinished(city.id)
+                autonomyProgress.remove(city.id)
+                CivsDiagnostics.event("autonomous_workshop_deferred", "city" to city.id, "type" to type)
+            }
+        }
+    }
     private data class UnpaidRecoveryCursor(val owner: UUID, val worldId: UUID, val layoutKey: String,
         val type: BuildingType, val buildingId: UUID,
         val skipPrepared: Int = 0) {
@@ -329,7 +359,7 @@ internal class CivsAutonomousDevelopment(
         val city = (if (maintenanceDue) ordinaryTurn() ?: acceleratedTurn() else acceleratedTurn() ?: ordinaryTurn()) ?: return
         if (pulseInfrastructureRebuild(city)) return
         if (pulseFarmExpansion(city)) return
-        val priority = storagePriority(city)
+        val priority = availablePriority(city)
         if (priority in CivsAutonomy.consumers && city.autonomy?.requestedWorkshop == null) {
             runCatching { mutate(city.id) { current ->
                 val auto = current.autonomy
@@ -356,7 +386,8 @@ internal class CivsAutonomousDevelopment(
         val ordinaryRecovery = unpaidRecoveryCursors[city.id]?.takeIf { it.type == ordinary?.type }
         // A reserved garden gets one ordinary turn after the board. A rejected garden must never
         // hold the builder or postpone essential construction on every retry.
-        if (adopted != null && ordinary != null && priority == null && city.id !in ordinaryTurnsOwed && city.id !in gardenRetryAt &&
+        if (adopted != null && (ordinary != null || adopted.grid != null) && priority == null &&
+            (ordinary == null || city.id !in ordinaryTurnsOwed) && city.id !in gardenRetryAt &&
             ordinaryRecovery == null && growthYield == null) {
             val garden = CivsParks.firstGarden(city, adopted)
             if (garden != null && pulseAutonomousDecoration(city, garden)) return
@@ -430,6 +461,12 @@ internal class CivsAutonomousDevelopment(
                             "reason" to rejection?.reason, "details" to rejection?.values)
                         return@whenCompleteSync
                     }
+                    if (adopted?.grid != null && rejection?.reason == "autonomy-no-site" &&
+                        city.autonomy?.requestedWorkshop != null && goal.buildingId == null &&
+                        CivsAutonomy.workshopGoal(city)?.type == goal.type && !closed && ready()) {
+                        deferWorkshop(city, goal, key)
+                        return@whenCompleteSync
+                    }
                     autonomyPlanRetryAt[city.id] = now() + if (rejection?.reason in
                         setOf("world-busy", "chunks-unloaded", "stale-development")) 30_000 else 300_000
                     val latest = cities[city.id]
@@ -440,6 +477,7 @@ internal class CivsAutonomousDevelopment(
                         failedGrowthYields[city.id] = FailedGrowthYield(city.owner, city.worldId, key, goal,
                             requireNotNull(autonomyPlanRetryAt[city.id]))
                     if (compactFounding && adopted == null && city.autonomy.plan == null && rejection != null &&
+                        !CivsQuarterPacking.startsTownGrid(city) &&
                         (rejection.reason == "autonomy-layout-obstructed" && rejection.values["stage"] == "infrastructure" ||
                             CivsSettlementPlans.initialRoadPerimeterMayWait(city, rejection)) &&
                         !closed && ready() && latest != null && latest.owner == city.owner && latest.autonomy?.paused == false &&
@@ -477,7 +515,8 @@ internal class CivsAutonomousDevelopment(
                                 "pieces" to requireNotNull(plan).perimeterEntrances?.size, "gates" to plan.gates.size)
                         }
                         CivsDiagnostics.event("autonomous_plan_adopted", "city" to city.id,
-                            "plots" to requireNotNull(plan).plots.size, "roads" to plan.routes.size, "revision" to plan.revision)
+                            "plots" to requireNotNull(plan).plots.size, "roads" to plan.routes.size, "revision" to plan.revision,
+                            "grid" to (plan.grid != null))
                         plan.deferredPerimeter?.let { deferred ->
                             CivsDiagnostics.event("autonomous_perimeter_deferred", "city" to city.id, "stage" to deferred.stage,
                                 "plot" to deferred.plotId, "plot_anchor" to deferred.plotAnchor, "crossing" to deferred.crossing)
@@ -867,6 +906,7 @@ internal class CivsAutonomousDevelopment(
     }
 
     private fun nextScenery(city: Settlement): String? {
+        if (city.autonomy?.plan?.grid != null) return null
         val hasPark = city.buildings.any { it.type == BuildingType.DECORATION && CivsParks.isPark(it.schematicId) }
         val choices = blueprints.smallDecorations(city.style).filter { choice ->
             !(hasPark && CivsParks.isPark(choice.id)) && city.buildings.none { it.schematicId == choice.id }
@@ -884,7 +924,8 @@ internal class CivsAutonomousDevelopment(
             city.id in autonomyRequests || city.id in busy || city.id in unhealthy ||
             city.buildings.count { it.type == BuildingType.DECORATION } >= CivsRules.decorationLimit(city) ||
             city.buildings.count { it.type == BuildingType.DECORATION &&
-                !it.schematicId.startsWith("civs/fortifications/v1/") } >= CivsRules.MAX_AUTONOMOUS_SCENERY ||
+                !it.schematicId.startsWith("civs/fortifications/v1/") && !CivsQuarterGarden.isGarden(it.schematicId) } >=
+                CivsRules.MAX_AUTONOMOUS_SCENERY && city.autonomy.plan?.grid == null ||
             firstGarden == null && CivsAutonomy.nextGoal(city, blueprints::maximumLevel) != null) return false
         // A temporary refusal must not let other scenery spend the garden's last slot.
         val planned = firstGarden ?: city.autonomy.plan?.plots?.firstOrNull {
@@ -919,7 +960,7 @@ internal class CivsAutonomousDevelopment(
                     val current = cities[city.id] ?: throw CivsRejection("no-city")
                     rejectIf(autonomyRequests[city.id] != request || !civsSameBuildingLayout(current.buildings, city.buildings) ||
                         current.owner != city.owner || current.worldId != city.worldId || current.pendingDeletion != null ||
-                        !current.pendingControls.isNullOrEmpty() || firstGarden != null && (storagePriority(current) != null ||
+                        !current.pendingControls.isNullOrEmpty() || firstGarden != null && (availablePriority(current) != null ||
                             current.autonomy?.plan?.let { CivsParks.firstGarden(current, it) } != firstGarden) ||
                         current.autonomy?.paused != false || current.construction != null ||
                         current.autonomy.plan != city.autonomy.plan ||

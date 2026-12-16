@@ -14,7 +14,7 @@ data class CivSettlementPlan(val version: Int, val revision: Long, val halfWidth
     val walls: List<CivBox>, val gates: List<CivBox>, val gateSides: List<Int>? = null,
     val deferredPerimeter: CivDeferredPerimeter? = null,
     val perimeterEntrances: Map<String, CivPosition>? = null,
-    val completedPerimeters: List<CivCompletedPerimeter>? = null)
+    val completedPerimeters: List<CivCompletedPerimeter>? = null, val grid: CivTownGrid? = null)
 
 /** Exact accepted members of a superseded ring. A later native operation must still verify current blocks. */
 data class CivCompletedPerimeter(val planRevision: Long, val halfWidth: Int, val walls: List<CivBox>,
@@ -34,7 +34,7 @@ data class CivSettlementFortification(val sourceSha256: String, val recipeSha256
 data class CivSettlementPlot(val building: CivBuilding, val envelope: CivBox,
     val fortification: CivSettlementFortification? = null) {
     internal fun isGarden() = building.type == BuildingType.DECORATION &&
-        CivsParks.isPublicGarden(building.schematicId) && fortification == null
+        (CivsParks.isPublicGarden(building.schematicId) || CivsQuarterGarden.isGarden(building.schematicId)) && fortification == null
 }
 
 internal object CivsSettlementPlans {
@@ -77,6 +77,8 @@ internal object CivsSettlementPlans {
     }
 
     fun detached(plan: CivSettlementPlan?): CivSettlementPlan? = runCatching { plan?.copy(
+        grid = plan.grid?.let { it.copy(x = it.x.toList(), z = it.z.toList(), lots = it.lots.toList(),
+                links = it.links.toList(), parks = it.parks.toList()) },
         plots = plan.plots.map { it.copy(building = it.building.copy(transit = it.building.transit?.toList()),
             fortification = it.fortification?.let(::detachedFortification)) },
         routes = plan.routes.mapValues { it.value.toList() }, walls = plan.walls.toList(), gates = plan.gates.toList(), gateSides = plan.gateSides?.toList(),
@@ -172,11 +174,16 @@ internal object CivsSettlementPlans {
 
     fun validate(city: Settlement, plan: CivSettlementPlan) {
         require(plan.version == VERSION && plan.revision >= 0 && plan.halfWidth in 24..CivsSettlementLayout.MAXIMUM_HALF_WIDTH)
+        plan.grid?.let { grid ->
+            require(plan.halfWidth == CivsQuarterPacking.HALF && plan.gateSides != null)
+            grid.validate()
+        }
         require(plan.plots.size <= CivsRules.MAX_BUILDINGS + CivsRules.decorationLimit(city) &&
             plan.plots.count { it.building.type != BuildingType.DECORATION } <= CivsRules.MAX_BUILDINGS &&
             plan.plots.map { it.building.id }.distinct().size == plan.plots.size)
         if (city.autonomy != null) require(plan.plots.count { it.fortification != null } <= CivsRules.MAX_AUTONOMOUS_FORTIFICATIONS &&
-            plan.plots.count { it.building.type == BuildingType.DECORATION && it.fortification == null } <= CivsRules.MAX_AUTONOMOUS_SCENERY)
+            plan.plots.count { it.building.type == BuildingType.DECORATION && it.fortification == null &&
+                !CivsQuarterGarden.isGarden(it.building.schematicId) } <= CivsRules.MAX_AUTONOMOUS_SCENERY)
         require(plan.walls.size <= CivsRules.MAX_INFRASTRUCTURE && plan.gates.size in 1..8)
         require(plan.gateSides?.let { it.size == plan.gates.size && it.all { side -> side in 0..3 } } ?: (plan.gates.size == 3))
         require(plan.routes.size <= CivsRules.MAX_BUILDINGS + CivsRules.decorationLimit(city) + plan.gates.size)
@@ -284,6 +291,9 @@ internal object CivsSettlementPlans {
             val entrances = perimeterEntrances(city, forecast, frame, surveyed, retained, layout, envelopes.values)
             return next.copy(perimeterEntrances = entrances).also { validate(city, it) }
         }
+        // This ring already has straight, shared gate axes. The legacy contour search
+        // would move the walls over lots reserved for the next district.
+        if (prior.grid != null) return CompletableFuture.completedFuture(finish(base, surface))
         var shore: CivPerimeterShore? = null
         val observeShore: ((CivPerimeterShore) -> Unit)? = surveyShore?.let { { survey -> shore = survey } }
         val frame = try {
@@ -444,7 +454,27 @@ internal object CivsSettlementPlans {
     /** Add a quarter only after the next ordinary plot no longer fits the current one. Paid work stays pinned. */
     internal fun prepareDevelopmentGrowth(city: Settlement, templates: Map<BuildingType, Pair<CivBuilding, CivBuilding>>,
         surface: CivTerrainSurface, retained: CivAutonomousAccess, profile: List<BuildingType>,
-        fortification: CivFortificationTemplate?, laterGrowth: List<BuildingType>): CivSettlementPlan {
+        fortification: CivFortificationTemplate?, laterGrowth: List<BuildingType>,
+        initialGrid: CivTownGrid? = null): CivSettlementPlan {
+        val grid = current(city)?.grid ?: initialGrid
+        if (grid != null) {
+            var first: CivsRejection? = null
+            for (type in listOf(profile.last()) + laterGrowth) {
+                val request = if (type == profile.last()) profile else profile.dropLast(1) + type
+                var forecast: CivSettlementPlan? = null
+                try {
+                    return prepareOnce(city, templates, surface, retained, null, 0, request, CivsQuarterPacking.HALF,
+                        {}, { plan, _ -> forecast = plan }, parkReserved = {}, newGrid = grid)
+                } catch (failure: CivsRejection) {
+                    if (failure.reason == "autonomy-layout-obstructed" && failure.values["stage"] == "infrastructure" &&
+                        forecast != null && fullyLoadedSurvey(city, surface))
+                        ordinaryGrowth(city, requireNotNull(forecast), retained, type, failure, current(city) == null)?.let { return it }
+                    if (!canYieldGrowth(failure)) throw failure
+                    if (first == null) first = failure
+                }
+            }
+            throw requireNotNull(first)
+        }
         val firstRefusal = try {
             return prepareGrowth(city, templates, surface, retained, profile, fortification)
         } catch (failure: CivsRejection) {
@@ -875,7 +905,8 @@ internal object CivsSettlementPlans {
         val gardens = prior?.plots.orEmpty().filter { it.isGarden() && city.building(it.building.id) == null }
         if (gardens.any { garden -> garden !in forecast.plots ||
                 forecast.routes[garden.building.id.toString()] != prior?.routes?.get(garden.building.id.toString()) }) return null
-        val reserved = if (founding) forecast.plots.filter { it.isGarden() } else gardens
+        val reserved = if (founding) forecast.plots.filter { it.isGarden() } else gardens +
+            forecast.plots.filter { forecast.grid != null && CivsQuarterGarden.isGarden(it.building.schematicId) }
         val next = forecast.plots.filter { it !in reserved && city.building(it.building.id) == null }.singleOrNull()
             ?.takeIf { it.building.type == target && it.building.level == 1 && it.fortification == null } ?: return null
         if (!city.buildings.filterNot { it.type.isInfrastructure }.all { actual ->
@@ -901,7 +932,8 @@ internal object CivsSettlementPlans {
         inspectRoute: (CivRouteSearchStats) -> Unit,
         inspect: ((CivSettlementPlan, CivSettlementInfrastructure) -> Unit)?,
         candidateFrame: CivSettlementFrame? = null, redrawUnbuiltPerimeter: Boolean = false,
-        deferPerimeter: CivsRejection? = null, parkReserved: (() -> Unit)? = null): CivSettlementPlan {
+        deferPerimeter: CivsRejection? = null, parkReserved: (() -> Unit)? = null,
+        newGrid: CivTownGrid? = null): CivSettlementPlan {
         val frameCity = if (redrawUnbuiltPerimeter) city.copy(autonomy = city.autonomy?.copy(plan = null)) else city
         val adopted = current(city)
         val garden = templates[BuildingType.DECORATION]?.first
@@ -909,7 +941,9 @@ internal object CivsSettlementPlans {
             parkReserved != null && city.autonomy != null && adopted == null && count == 0 &&
             city.buildings.singleOrNull()?.type == BuildingType.TOWN_HALL && BuildingType.DECORATION !in profile &&
             profile.size in 2 until CivsAutonomy.completeProfile.size
-        val frame = (candidateFrame ?: CivsSettlementLayout.frame(frameCity,
+        val grid = adopted?.grid ?: newGrid
+        val blocks = grid?.let { CivsTownBlocks(city.buildings.first { b -> b.type == BuildingType.TOWN_HALL }, it) }
+        val frame = (blocks?.frame(city.center, adopted) ?: candidateFrame ?: CivsSettlementLayout.frame(frameCity,
             halfWidth ?: city.autonomy?.layoutHalfWidth, hallGarden = foundingGarden))
             .let { if (count > 0) it.copy(fortified = true) else it }
         val expanding = frame.halfWidth > CivsSettlementLayout.frame(city).halfWidth
@@ -1019,8 +1053,21 @@ internal object CivsSettlementPlans {
                 (if (twin) 2 else 1) <= CivsRules.MAX_AUTONOMOUS_SCENERY
         val paired = reservePark && twin || plots.count { it.building.schematicId == CivsHallGarden.ID } == 2
         val streets = if (paired) baseStreets?.withGarden() else baseStreets
+        val grade = blocks?.grade(surface, requireNotNull(streets).courtY)
         val keepGardenFree = if (paired && streets != null) listOf(streets.readingGarden()) else emptyList()
+        // Add at most one optional order while the detached terrain is already available.
+        // Never generate a survey, another tick or extra loads just to find a park.
+        val green = if (blocks != null && spatialOrder.isNotEmpty() && !reservePark &&
+            city.buildings.any { it.type == BuildingType.PLAN_BOARD && it.phase == BuildingPhase.ACTIVE } &&
+            city.buildings.count { it.schematicId == CivsHallGarden.ID && it.phase == BuildingPhase.ACTIVE } == 2 &&
+            plots.none { it.isGarden() && city.building(it.building.id) == null })
+            blocks.remainingParks(plots, protectedRoadColumns) else emptyList()
         val parcels = when {
+            // Rotate the bounded shortlist: a refused cliff must not starve
+            // an accessible park behind the first three candidates.
+            green.isNotEmpty() -> spatialOrder + green.indices.take(3).map {
+                BuildingType.DECORATION to ((plots.size + it) % green.size)
+            }
             reservePark && twin -> listOf(BuildingType.DECORATION to 0, BuildingType.DECORATION to 1) + spatialOrder
             reservePark -> listOf(BuildingType.DECORATION to 0) + spatialOrder
             else -> spatialOrder
@@ -1035,7 +1082,8 @@ internal object CivsSettlementPlans {
         if (streets != null && parcels.isNotEmpty()) for ((id, route) in routes) {
             if (city.building(id)?.phase != BuildingPhase.ACTIVE) reserveStreet(route)
         }
-        for ((type, _) in parcels) {
+        for ((type, index) in parcels) {
+            val gardenSite = if (type == BuildingType.DECORATION) green.getOrNull(index) else null
             val optional = reservePark && type == BuildingType.DECORATION
             val rejected = sortedMapOf<String, Int>()
             val stages = linkedMapOf<String, String>()
@@ -1043,7 +1091,7 @@ internal object CivsSettlementPlans {
             val draftSamples = mutableListOf<String>()
             val occurrence = plots.count { it.building.type == type }
             val id = UUID.nameUUIDFromBytes("arccivs-plan/${city.id}/$type/$occurrence".toByteArray(Charsets.UTF_8))
-            val pair = templates.getValue(type)
+            val pair = gardenSite?.let { CivsTownGreen.template(it).let { b -> b to b } } ?: templates.getValue(type)
             val current = pair.first.copy(id = id)
             val future = pair.second.copy(id = id)
             val access = planningAccess()
@@ -1067,7 +1115,9 @@ internal object CivsSettlementPlans {
                 else routeObstacles + keepGardenFree
             var chosen: CivTerraformDraft? = null
             var firstAttempted: CivBuilding? = null
-            val passes = buildList {
+            val addresses = if (gardenSite == null) blocks?.addresses(current, future, occurrence, plots).orEmpty()
+                else listOf(requireNotNull(blocks).address(gardenSite, current))
+            val passes = if (blocks != null) listOf("grid") else buildList {
                 if (streets?.supports(current) == true) {
                     val useLanes = streets.supportsLanes(future, occurrence)
                     if (useLanes && type == BuildingType.WAREHOUSE) add("lane")
@@ -1078,7 +1128,7 @@ internal object CivsSettlementPlans {
                 if (!optional) add("infill")
             }
             for (stage in passes) {
-                val preset = stage == "street" || stage == "lane"
+                val preset = stage == "street" || stage == "lane" || stage == "grid"
                 val lanes = if (stage == "lane") requireNotNull(streets).lanes(navigable, current, future, standing) else emptyList()
                 if (stage == "lane" && lanes.isEmpty()) continue
                 // Keep the same finite 64-option budget, after rejecting unusable native footprints.
@@ -1091,6 +1141,7 @@ internal object CivsSettlementPlans {
                         }).any(reachable)
                 }
                 val candidates = when (stage) {
+                    "grid" -> CivsSettlementLayout.gridBays(projected, current, future, access, frame, addresses)
                     "street", "lane" -> CivsSettlementLayout.streetBays(projected, current, future, access, frame,
                         requireNotNull(streets), lanes, if (optional && twin) occurrence * 2 - 1 else 0)
                     "infill" -> CivsSettlementLayout.infill(projected, current, future, access, frame, eligible)
@@ -1104,12 +1155,21 @@ internal object CivsSettlementPlans {
                     rejected.merge(reason, 1, Int::plus)
                     rejected.merge("${stage}_footprint_$reason", 1, Int::plus)
                     if (samples.size < 4) samples += "$stage:$reason:${at.x},${at.y},${at.z}"
-                }).filter(reachable).take(if (optional || preset) 8 else 64)
+                }).filter(reachable).take(if (blocks != null) 32 else if (optional || preset) 8 else 64)
                 stages["${stage}_options"] = options.size.toString()
-                for (option in CivsAutonomousTerraform.preferGentleEdges(navigable, options, surface)) {
+                val gentle = CivsAutonomousTerraform.preferGentleEdges(navigable, options, surface)
+                for (option in grade?.fronts(gentle, standing, protectedRoadColumns, plannedFloors) ?: gentle) {
                     if (optional && twin && option.building.entrance.y != streetFeet) continue
                     if (firstAttempted == null) firstAttempted = option.building
-                    val direct = if (preset) {
+                    val direct = if (blocks != null) {
+                        val b = option.building
+                        val address = addresses.first { it.entry.x == b.entrance.x && it.entry.z == b.entrance.z && it.turns * 90 == b.rotation }
+                        blocks.walks(address).firstNotNullOfOrNull { line ->
+                            if (gardenSite != null && !blocks.walkToGarden(line, protectedRoadColumns, plannedFloors))
+                                return@firstNotNullOfOrNull null
+                            requireNotNull(grade).street(line, b, requireNotNull(streetFeet), standing, protectedRoadColumns, plannedFloors)
+                        } ?: run { rejected.merge("grid-grade", 1, Int::plus); continue }
+                    } else if (preset) {
                         val path = requireNotNull(streets).route(option.building, surface, standing, protectedRoadColumns,
                             plannedFloors, lanes) ?: continue
                         if (stage == "lane" || type == BuildingType.HOUSE)
@@ -1130,7 +1190,7 @@ internal object CivsSettlementPlans {
                 }
                 if (chosen != null) break
             }
-            if (chosen == null && optional && !twin) continue
+            if (chosen == null && (gardenSite != null || optional && !twin)) continue
             if (chosen == null && optional) parkReserved() // Retry without either wing, including on a refused first plot.
             val draft = chosen ?: run {
                 inspect?.invoke(CivSettlementPlan(VERSION, (city.autonomy?.plan?.revision ?: -1) + 1, frame.halfWidth,
@@ -1145,6 +1205,7 @@ internal object CivsSettlementPlans {
             plots += CivSettlementPlot(building, draft.building.bounds)
             if (optional) parkReserved()
             routes[id] = draft.route
+            if (gardenSite != null) break
             if (streets != null && parcels.size > 1) reserveStreet(draft.route)
             draft.route.mapTo(preferredRoads) { civsTerrainKey(it.x, it.z) }
             projected = projected.copy(buildings = projected.buildings + draft.building.copy(
@@ -1157,7 +1218,7 @@ internal object CivsSettlementPlans {
         }
         val fortificationProofs = plots.mapNotNull { plot -> plot.fortification?.let { plot.building.id to it.proof } }.toMap()
         val exteriorRoutes = routes.keys.any { projected.building(it)?.type in CivsSettlementLayout.exteriorTypes }
-        val adoptedFrame = if (adopted != null && !expanding && !redrawUnbuiltPerimeter) frame else if (retained.infrastructure.isEmpty() && exteriorRoutes)
+        val adoptedFrame = if (grid != null || adopted != null && !expanding && !redrawUnbuiltPerimeter) frame else if (retained.infrastructure.isEmpty() && exteriorRoutes)
             try { CivsSettlementPerimeter.adapt(projected, frame, surface, routes, retained.routes.values, fortificationProofs) }
             catch (failure: CivsRejection) {
                 if (inspect != null) runCatching {
@@ -1176,7 +1237,7 @@ internal object CivsSettlementPlans {
             else CivsPerimeterCrossings.adapt(frame, planningAccess().routes.values, retained.infrastructure)
         if (retainedGrowth) CivsRetainedGrowthPerimeter.validate(city, adoptedFrame, surface, retained,
             plots.map { it.envelope })
-        if (retained.infrastructure.isEmpty()) {
+        if (grid == null && retained.infrastructure.isEmpty()) {
             if (adoptedFrame.fortified) for ((index, gate) in adoptedFrame.gates.withIndex()) {
                 for (other in adoptedFrame.gates.drop(index + 1)) {
                     if (abs(gate.center.x - other.center.x) + abs(gate.center.z - other.center.z) <= 16)
@@ -1318,7 +1379,7 @@ internal object CivsSettlementPlans {
             perimeterEntrances = adopted?.perimeterEntrances?.takeIf {
                 adoptedFrame.wallObstacles == adopted.walls && adoptedFrame.gates.map { gate -> gate.passage } == adopted.gates
             }, completedPerimeters = if (predecessor == null) adopted?.completedPerimeters
-                else adopted.completedPerimeters.orEmpty() + predecessor)
+                else adopted.completedPerimeters.orEmpty() + predecessor, grid = grid)
         val forecast = projected.copy(autonomy = projected.autonomy?.copy(plan = plan, layoutHalfWidth = plan.halfWidth))
         val protectedRoads = if (retainedGrowth) roads + retained.routes.values else roads
         val infrastructure = CivsSettlementLayout.infrastructure(forecast, adoptedFrame, surface, protectedRoads,

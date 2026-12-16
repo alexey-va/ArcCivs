@@ -1105,13 +1105,40 @@ walkers and a 20-tick retry delay per walker. A sidestep needs safe ground
 through the full arc. A narrow passage permits a short wait before normal
 travel resumes. This is best-effort separation with no new path search.
 Park visits score nearby destinations during ordinary leisure selection.
-New physical towns can reserve two 7 × 12 gardens on either side of the
-town hall. Both use the longer distance from the entrance to a side wall,
-so even an offset doorway defines a single axis of symmetry. The main walk
+New catalogue towns reserve two 7 × 12 gardens on either side of the
+town hall. A nearly centred door gives a mirrored pair. On a strongly
+asymmetric façade each garden follows its own flank, keeping both gardens
+inside the civic block without a stray house next to the door. The main walk
 meets the cross street eight blocks from the exit. The board faces the exit
 with its reading point ten blocks from the door. Through traffic uses a side
 avenue. The full width of a road must clear each reserved garden. If either
-reservation fails, retry the founding plan without the pair.
+side or the builder cannot fit, refuse the new grid at that location.
+
+The founding survey of a physical catalogue village fixes four axes in
+each direction, forming nine rectangular districts. Opposite residential
+frontages normally hold four or six houses. Neighbours share the same street.
+The catalogue supplies maximum upgrade footprints and the residential family.
+Each approved route uses the axes, the hall approach and a perpendicular
+doorway. Exterior workplaces continue through a gate. Only a paid construction
+order can open a street. A grade conflict may change its height or choose
+another side of the same grid. A fixed SITE without a safe alternative waits.
+The journal retains the axes, notional lots, expected connections and available
+garden plots. Older plans without these fields retain their original solver.
+
+Spare street-facing land is divided into up to two planted plots per district
+and sixteen per town, leaving service margins around future upgrades. Each is
+84–1200 square blocks and has a deterministic, versioned schematic. Long strips
+may be five or six blocks wide. The detached planner considers one new garden
+alongside an ordinary growth order once the board, hall gardens and a serving
+street exist. Its entrance can add only the two final steps. A new garden may
+raise ground by up to three blocks or cut up to five. Steeper plots stay open.
+The planner checks up to three candidates, rotating them as the town grows.
+Previously signed sites keep their existing grade. The normal builder
+orders the physical materials and uses the same durable payment, terrain and
+recovery rules as other decorations. No periodic survey is scheduled for a park.
+Workshops requested by a full store can use vacant frontage, leaving room for
+the sixteen homes within the existing limit of 34 ordinary buildings. A refused
+request yields to normal work until the layout, terrain or retry window changes.
 
 Existing single-garden plans keep their original plots and routes. They
 prefer a board on the other side of a five-wide avenue and can fall back

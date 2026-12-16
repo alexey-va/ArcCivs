@@ -69,7 +69,7 @@ internal class CivsVillageSearchCapture(private val root: Path, private val plug
                 pair.first.id != pair.second.id || pair.first.level !in 1..type.maxLevel ||
                 pair.second.level !in pair.first.level..type.maxLevel })
             throw CivsRejection("village-capture-invalid-templates")
-        if (pluginVersion.length !in 1..64 || partial.plots.size > CivsRules.MAX_BUILDINGS + CivsRules.MAX_AUTONOMOUS_DECORATIONS ||
+        if (pluginVersion.length !in 1..64 || partial.plots.size > CivsRules.MAX_BUILDINGS + CivsRules.MAX_GRID_DECORATIONS ||
             partial.routes.size > CivsRules.MAX_BUILDINGS + CivsRules.MAX_INFRASTRUCTURE ||
             partial.routes.values.any { it.size > CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH })
             throw CivsRejection("village-capture-invalid-plan")
