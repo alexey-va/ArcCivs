@@ -95,21 +95,43 @@ internal class CivsBlockGrade(private val surface: CivTerrainSurface) {
         val scratch = IntArray(11)
         val result = ArrayList<CivPosition>(n)
         for ((i, p) in line.withIndex()) {
-            if (i > 0) {
-                val last = result.last().y
-                lo[i] = maxOf(lo[i], last - rise(i))
-                hi[i] = minOf(hi[i], last + rise(i))
-            }
-            if (lo[i] > hi[i]) return null
-            val y = if (lo[i] == hi[i]) lo[i] else {
+            // Keep the feasible terrain interval separate from the step selected on the last row.
+            val low = if (i == 0) lo[i] else maxOf(lo[i], result.last().y - rise(i))
+            val high = if (i == 0) hi[i] else minOf(hi[i], result.last().y + rise(i))
+            if (low > high) return null
+            val y = if (low == high) low else {
                 val a = maxOf(0, i - 5)
                 val b = minOf(n, i + 6)
                 ground.copyInto(scratch, 0, a, b)
                 java.util.Arrays.sort(scratch, 0, b - a)
-                scratch[(b - a) / 2].coerceIn(lo[i], hi[i])
+                scratch[(b - a) / 2].coerceIn(low, high)
             }
             result += if (p.y == y) p else p.copy(y = y)
         }
+        // On a fresh survey a short rise and fall can be levelled together.
+        // Respect every paid pin, approach, frontage and terrain tolerance.
+        var start = 1
+        while (start < n - 1) {
+            val level = result[start - 1].y
+            if (result[start].y != level) {
+                for (end in start..minOf(start + SHORT_RISE, n - 1)) {
+                    if (result[end].y == level) {
+                        for (i in start until end) result[i] = result[i].copy(y = level)
+                        // An inner landing can expose a shorter return on either side.
+                        // Each rewind removes two slopes and can only affect this window.
+                        start = maxOf(0, start - SHORT_RISE)
+                        break
+                    }
+                    if (level !in lo[end]..hi[end] || abs(result[end].y - level) > 3) break
+                }
+            }
+            start++
+        }
         return result
+    }
+
+    private companion object {
+        // Room for two opposing flights at the maximum natural grade.
+        const val SHORT_RISE = 2 * CivsTownStreets.MAX_GRADING
     }
 }

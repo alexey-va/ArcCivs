@@ -8,14 +8,15 @@ data class CivRoadWaitingBatch(val orderId: UUID, val batch: Int) {
         val target = work.upkeep ?: return false
         val amount = work.inputs["COBBLESTONE"] ?: return false
         return crew?.batch == this && target.waitingBatch == this && target.waitingRepair &&
-            (!target.preparedCap || work.changes.any { it.position.y == target.floor.y && it.before == "minecraft:coarse_dirt" }) &&
+            (target.stairRow?.levelCut != true && target.stairRow?.curb == null || amount <= crew.gradeSurplus) &&
+            (target.stairRow?.curb != null || !target.preparedCap || work.changes.any { it.position.y == target.floor.y && it.before == "minecraft:coarse_dirt" }) &&
             worker.id == work.workerId && worker.completedCycles == work.cycle && worker.assignment == work.buildingId &&
             work.inputs.size == 1 && amount in 1L..(crew.carried[worker.id]?.toLong() ?: 0L)
     }
 }
 
 /** One projection per immutable waiting city. Construction pays from these same cargo-free builders' plain bag slots. */
-internal class CivRoadWaitingCrew(val batch: CivRoadWaitingBatch, val carried: Map<UUID, Int>) {
+internal class CivRoadWaitingCrew(val batch: CivRoadWaitingBatch, val carried: Map<UUID, Int>, val gradeSurplus: Long) {
     fun available(accepts: (UUID) -> Boolean): UUID? {
         var chosen: UUID? = null
         var best = 0
@@ -38,6 +39,8 @@ internal class CivRoadWaitingCrew(val batch: CivRoadWaitingBatch, val carried: M
             val missing = CivsMaterials.unpaid(bill).toMutableMap()
             if (missing.isEmpty()) return null
             val carried = mutableMapOf<UUID, Int>()
+            // Reserve the entire remaining construction bill, not just the current row.
+            var gradeSurplus = -(order.materials?.get("COBBLESTONE") ?: 0L)
             var builders = 0
             for (worker in CivsRules.constructionWorkers(city, order.buildingId)) {
                 var stone = 0
@@ -58,9 +61,12 @@ internal class CivRoadWaitingCrew(val batch: CivRoadWaitingBatch, val carried: M
                 if (worker.pendingStock != null || worker.hasCollectedItems == true ||
                     worker.assignment?.let(city::building)?.phase != BuildingPhase.ACTIVE) continue
                 builders++
-                if (!supplying && stone > 0) carried[worker.id] = stone
+                if (!supplying && stone > 0) {
+                    carried[worker.id] = stone
+                    gradeSurplus += stone
+                }
             }
-            return if (builders >= 2 && carried.isNotEmpty()) CivRoadWaitingCrew(CivRoadWaitingBatch(order.id, order.workDone), carried) else null
+            return if (builders >= 2 && carried.isNotEmpty()) CivRoadWaitingCrew(CivRoadWaitingBatch(order.id, order.workDone), carried, gradeSurplus) else null
         }
     }
 }

@@ -80,8 +80,21 @@ internal class CivsRoadLevelCut private constructor(
         return changes
     }
 
+    fun outside(site: CivConstructionSite) = (-1..1).all { side -> walk(side).all(site::outside) }
+
+    /** A waiting builder may close a torn row, never start an intact one. */
+    fun split(edits: List<CivPlanBlock>): Boolean {
+        val touched = edits.mapTo(hashSetOf()) { civsTerrainKey(it.position.x, it.position.z) }
+        return edits.any { (p, before, after) ->
+            if ("_stairs[" !in before || after != "minecraft:air") return@any false
+            val i = run.first + (p.x - first.x) * dx + (p.z - first.z) * dz
+            i in run && (-1..1).any { side -> floor(i, side).let { civsTerrainKey(it.x, it.z) !in touched } }
+        }
+    }
+
     fun validateChanges(city: Settlement, c: CivRoadUpkeep, edits: List<CivPlanBlock>) {
         require(edits.size in 1..run.count() * 3 * 4)
+        if (c.waitingBatch != null) require(split(edits))
         val saved = edits.associateBy { it.position }
         require(edits == changes(city, c) { at ->
             val i = run.first + (at.x - first.x) * dx + (at.z - first.z) * dz
@@ -90,9 +103,8 @@ internal class CivsRoadLevelCut private constructor(
     }
 
     companion object {
-        /** A spare builder cannot open a grade while the site waits for supplies.
-         * Do not pay them to pave its old top first. If the cut is later vetoed,
-         * the ordinary (non-waiting) pass still has the original surface jobs. */
+        /** Never open a grade or pave its old top while construction is waiting.
+         * A previously committed grade still needs a native check for a torn row. */
         fun waitingRepairs(jobs: List<CivRoadUpkeep>): List<CivRoadUpkeep> {
             val retiring by lazy(LazyThreadSafetyMode.NONE) { hashSetOf<CivPosition>() }
             for (job in jobs) {
@@ -101,7 +113,7 @@ internal class CivsRoadLevelCut private constructor(
                 for (i in cut.run) for (side in -1..1)
                     retiring += cut.floor(i, side).copy(y = proposal.originalRoute[i].y - 1)
             }
-            return jobs.filter { it.waitingRepair && it.stairRow?.levelCut != true &&
+            return jobs.filter { it.waitingRepair &&
                 it.floor !in retiring && it.stairRow?.wings?.none { wing -> wing.floor in retiring } != false }
         }
 
@@ -145,8 +157,10 @@ internal class CivsRoadLevelCut private constructor(
 
         fun checked(city: Settlement, c: CivRoadUpkeep): CivsRoadLevelCut {
             val repair = requireNotNull(c.routeOverride ?: city.roadRouteOverrides?.get(c.source.id.toString()))
-            val cut = requireNotNull(find(c, repair))
-            require(c.stairRow != null && c.after == cut.finish(cut.anchor, city.style) && c.stairRow == cut.row(c))
+            require(c.waitingBatch == null || c.routeOverride == null)
+            val original = if (c.waitingBatch == null) c else c.copy(waitingBatch = null)
+            val cut = requireNotNull(find(original, repair))
+            require(c.stairRow != null && c.after == cut.finish(cut.anchor, city.style) && c.stairRow == cut.row(original))
             return cut
         }
 

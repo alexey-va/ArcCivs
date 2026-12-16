@@ -218,17 +218,31 @@ object CivsLogistics {
             withinRoute(city, source.control, target.control)
     }
 
+    private val supplySources = setOf(BuildingType.FARM, BuildingType.FORESTER, BuildingType.QUARRY,
+        BuildingType.SAWMILL, BuildingType.BLACKSMITH, BuildingType.STONEMASON, BuildingType.LIBRARY, BuildingType.TOWN_HALL)
+
+    private fun offersSupplies(city: Settlement, worker: CivWorker, building: CivBuilding) =
+        worker.cargo == null && !CivsResidents.isChild(worker) && building.phase == BuildingPhase.ACTIVE &&
+            building.control != null && building.type in supplySources && !CivsRules.isBuilder(city, building)
+
+    /** Same donor and work reserve as workerExcess, without classifying unrelated items through Bukkit. */
+    internal fun roadStoneSurplus(city: Settlement, worker: CivWorker, building: CivBuilding,
+        workInputs: Map<String, Long>): Long {
+        if (!offersSupplies(city, worker, building)) return 0
+        val count = CivsEquipment.plainBagCount(worker, "COBBLESTONE")
+        if (count == 0) return 0
+        val reserved = workerWorkReserve(city, worker, workInputs)["COBBLESTONE"] ?: 0L
+        return (count - reserved).coerceAtLeast(0)
+    }
+
     /** Equipped and custom items stay personal; real work inputs and sixteen bread stay available. */
     internal fun workerExcess(city: Settlement, worker: CivWorker, workInputs: Map<String, Long> = emptyMap(),
         foods: CivsResidentFoods = CivsResidentFoods.BREAD_ONLY): Map<String, Long> {
         if (city.autonomy != null && city.inventory == null) return if (worker.cargo == null && !CivsResidents.isChild(worker))
             Resource.entries.associate { it.name to (worker.pendingStock?.get(it) ?: 0L) }.filterValues { it > 0 }
         else emptyMap()
-        val building = worker.assignment?.let(city::building)?.takeIf { it.phase == BuildingPhase.ACTIVE && it.control != null }
-            ?: return emptyMap()
-        if (worker.cargo != null || CivsResidents.isChild(worker) || CivsRules.isBuilder(city, building) ||
-            building.type !in setOf(BuildingType.FARM, BuildingType.FORESTER, BuildingType.QUARRY, BuildingType.SAWMILL,
-                BuildingType.BLACKSMITH, BuildingType.STONEMASON, BuildingType.LIBRARY, BuildingType.TOWN_HALL)) return emptyMap()
+        val building = worker.assignment?.let(city::building) ?: return emptyMap()
+        if (!offersSupplies(city, worker, building)) return emptyMap()
         val reserve = workerReserve(city, worker, workInputs, foods)
         return CivsEquipment.slots(worker).drop(CivsEquipment.BAG).filterNotNull().filter { item ->
             val type = org.bukkit.Material.valueOf(item.material)

@@ -500,6 +500,9 @@ internal class CivsConstructionRuntime(
         require(order.id == batch.orderId && order.workDone == batch.batch)
         return loadSite(tx.after, order).thenApply { site ->
             require(site.building == order.plannedBuilding && site.outside(work))
+            val target = requireNotNull(work.upkeep)
+            if (target.stairRow?.levelCut == true) require(CivsRoadLevelCut.checked(tx.after, target).outside(site))
+            if (target.stairRow?.curb != null) require(target.stairRow.lanes(target).all { site.outside(it.floor) })
         }
     }
 

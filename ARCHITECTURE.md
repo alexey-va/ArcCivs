@@ -2133,6 +2133,15 @@ walks all three lanes in both directions using only the actual edits and
 existing supports. An unavailable chunk, including a finished wing, delays
 recovery. No visit to the live world is needed to group the retained targets.
 
+A single builder must cover the whole road receipt. The affordability check
+combines one usable builder bag with observed stores, real cargo and supplies
+that workers can release after their own work reserve. The private stock of
+a courier cannot fund a project. An incomplete observation cannot establish
+a shortage. A spare builder can finish an already adopted, partly cut crest
+or a signed crossing during a material wait only from carried surplus after
+the full outstanding construction bill. Keep a second builder on the order.
+Recheck the order, batch, entire site and workers before work and on replay.
+
 Background observation leaves a viable grade at the head of the queue.
 Until a builder selects it, observation can retry after 100 ticks or after
 a network change. Builder selection, payment and recovery still read the
@@ -2210,6 +2219,20 @@ footways come only from the accepted survey and remain protected when a new
 branch crosses them. A single snow layer is removable surface cover on the
 graded verge. Thicker snow and unverified support still veto that column.
 This adds no periodic road painting or terrain survey.
+
+At the first grid junction the three lanes of the future cross street
+interrupt the walk on both sides, even if the first order turns away.
+A signed crossing fill can outlast a change in snow or grass cover when the
+support and surrounding blocks remain safe. An old andesite strip can be
+opened as one paid job only when one retained plan attests to all three
+sidewalk cells and the other road passes straight through at that height.
+Recheck all lanes, including finished cells. Bill only the changed blocks.
+A missing or changed witness prevents the repair.
+
+The initial grade removes opposing flights up to ten rows apart within
+the original survey limits. A flattened inner landing can reveal a second
+shorter rise, so recheck just that window. Paid heights and entrance
+elevations remain fixed. This does not expand the limit for an existing road.
 
 On a new street the grader may join two sustained levels over a short dry
 gap of up to five rows. It keeps both outer landings and excludes turns,

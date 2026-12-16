@@ -1632,6 +1632,38 @@ class CivsWorldTest : FunSpec({
         }
     }
 
+    test("a signed crossing fill tolerates regrown cover, but still needs support and an untouched floor") {
+        worldScenario(collisionWorld = true) { s ->
+            s.world.loadChunk(-1, 0)
+            val road = (-11..-1).map { x -> CivPosition(x, 66, 0) }
+            val shop = worldBuilding(worldBox(0, 0)).copy(type = BuildingType.BUILDER_HUT, entrance = road.last())
+            val at = CivPosition(-3, 65, 2)
+            val fill = CivPlanBlock(at, "minecraft:air", CivsStreetStairs.BED)
+            val original = worldTerraformPlan(s, listOf(fill), shop)
+            val plan = original.copy(terrain = original.terrain!!.copy(
+                bounds = CivBox(CivPosition(-11, 64, 0), CivPosition(0, 66, 2)), route = road, platformEdgeCells = setOf(at)))
+            CivsStreetGrading.valid(shop, road, fill) shouldBe true
+            val city = worldTerraformCity(s, plan)
+            val block = s.world.getBlockAt(at.x, at.y, at.z)
+            val support = s.world.getBlockAt(at.x, at.y - 1, at.z)
+            fun apply() = s.subject.applyTerraform(plan, city.owner, listOf(fill), 0, { true }, {})
+                .also { s.scheduler.tick() }
+
+            block.type = Material.SHORT_GRASS
+            support.type = Material.AIR
+            failureReason(apply()) shouldBe "platform-edge-support"
+            support.type = Material.DIRT
+            block.type = Material.BRICKS
+            failureReason(apply()) shouldBe "world-changed"
+            block.type shouldBe Material.BRICKS
+            for (material in listOf(Material.SHORT_GRASS, Material.SNOW)) {
+                block.type = material
+                completed(apply()) shouldBe Unit
+                block.type shouldBe Material.COARSE_DIRT
+            }
+        }
+    }
+
     test("turf growing over a signed earth cut does not pause the work or skip its neighbours") {
         worldScenario(collisionWorld = true) { s ->
             val at = CivPosition(1, 65, 0)

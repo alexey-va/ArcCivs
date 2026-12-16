@@ -86,11 +86,16 @@ internal class CivsRoadWorld(
                 return offer(city, world, worker, upkeep, changes, rejectedStandings, null, false, emptyMap())
             }
             if (row.turnFlight || row.levelCut) {
-                if (waitingSite != null) return null
+                if (waitingSite != null && (!row.levelCut || upkeep.routeOverride != null || upkeep.waitingBatch == null ||
+                        !(row.compiledCut ?: CivsRoadLevelCut.checked(city, upkeep)).outside(waitingSite))) return null
                 val changes = (if (row.levelCut) levelChanges(city, world, upkeep)
                     else turnChanges(city, world, upkeep)) ?: return null
-                if (changes.isEmpty()) { observedHealthy?.invoke(); return null }
-                return offer(city, world, worker, upkeep, changes, rejectedStandings, null, false, emptyMap())
+                if (changes.isEmpty() || waitingSite != null &&
+                    !(row.compiledCut ?: CivsRoadLevelCut.checked(city, upkeep)).split(changes)) {
+                    observedHealthy?.invoke()
+                    return null
+                }
+                return offer(city, world, worker, upkeep, changes, rejectedStandings, waitingSite, false, emptyMap())
             }
             upkeep.raisedWalk()?.let { lift ->
                 val complete = lift.raisedChanges(city.style)
@@ -110,7 +115,15 @@ internal class CivsRoadWorld(
             val changes = arrayListOf<CivPlanBlock>()
             for (lane in row.lanes(upkeep)) {
                 if (waitingSite?.outside(lane.floor) == false) return null
-                changes += captureColumn(city, world, lane, registerSurface, straight = true) ?: return null
+                if (row.curb != null) {
+                    val at = lane.floor
+                    if (!world.isChunkLoaded(at.x shr 4, at.z shr 4)) return null
+                    when (val before = world.getBlockAt(at.x, at.y, at.z).blockData.asString) {
+                        CivsRoadCurb.STONE -> changes += CivPlanBlock(at, before, lane.after)
+                        lane.after -> Unit
+                        else -> return null
+                    }
+                } else changes += captureColumn(city, world, lane, registerSurface, straight = true) ?: return null
             }
             if (changes.isEmpty()) { observedHealthy?.invoke(); return null }
             return offer(city, world, worker, upkeep, changes, rejectedStandings, waitingSite,
@@ -148,6 +161,7 @@ internal class CivsRoadWorld(
             else CivsRoadMaintenance.sameSurface(upkeep, block.blockData, after)
         val change = if (matches) null else {
             val before = block.blockData.asString
+            if (before == CivsRoadCurb.STONE && CivsRoadCurb.crossing(upkeep)) return null
             if (upkeep.requirePreparedCap && before != "minecraft:coarse_dirt") return null
             if (upkeep.wallCleanup?.let { before != it.authored.after } == true) return null
             if (upkeep.forkPartner != null) {
@@ -342,7 +356,7 @@ internal class CivsRoadWorld(
         }
         for (lane in row.lanes(upkeep))
             validateColumn(city, lane, work.copy(upkeep = lane, changes = lane.columnChanges(work.changes)), projected,
-                checkCut = lane.floor == upkeep.floor || lane.source.id != upkeep.source.id)
+                checkCut = lane.floor == upkeep.floor || lane.source.id != upkeep.source.id, requireBearing = row.curb != null)
     }
 
     private fun levelChanges(city: Settlement, world: World, upkeep: CivRoadUpkeep) =
@@ -469,7 +483,7 @@ internal class CivsRoadWorld(
     }
 
     private fun validateColumn(city: Settlement, upkeep: CivRoadUpkeep, work: CivWorldWork,
-        projectedRow: Map<CivPosition, CivPlanBlock>?, checkCut: Boolean = true) {
+        projectedRow: Map<CivPosition, CivPlanBlock>?, checkCut: Boolean = true, requireBearing: Boolean = false) {
         val cell = work.changes.firstOrNull { it.position == upkeep.floor }
         val foundation = work.changes.filter { it.position.y < upkeep.floor.y }.associateBy { it.position }
         val world = plugin.server.getWorld(city.worldId) ?: throw CivsRejection("world-unloaded")
@@ -545,7 +559,7 @@ internal class CivsRoadWorld(
                 (CivsRoadVerge.nominal(upkeep).floor == p || support.type == Material.STONE), "protected-terrain")
         }
         val supported = if (foundation.isNotEmpty()) roadUpkeepGround(support) else roadUpkeepSupport(support) ||
-            support.type.isAir && upkeep.preparedCentre &&
+            !requireBearing && support.type.isAir && upkeep.preparedCentre &&
             (work.changes.singleOrNull()?.before == "minecraft:coarse_dirt" ||
                 projectedRow != null && already && work.changes.isEmpty()) &&
             flankedPreparedCentre(world, upkeep, after, projectedRow)

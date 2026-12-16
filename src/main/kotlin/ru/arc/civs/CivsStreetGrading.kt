@@ -3,7 +3,7 @@ package ru.arc.civs
 import kotlin.math.abs
 
 /** One optional column in the construction capture. Only exact before/after blocks enter the journal. */
-internal data class CivStreetEdge(val parent: CivPosition, val paved: Boolean, val root: Boolean)
+internal data class CivStreetEdge(val parent: CivPosition, val surface: String, val root: Boolean)
 
 internal object CivsStreetGrading {
     private const val LENGTH = 32
@@ -68,7 +68,9 @@ internal object CivsStreetGrading {
             val cover = CivsAutonomousTerraform.hallCover(cell.before)
             val max = CivsTownStreets.gradeLimit(index)
             return when (cell.after) {
-                "minecraft:andesite" -> level && width == 2 && relative == 0L && (empty || cover || old in soil)
+                "minecraft:andesite", CivsStreetStairs.BED -> level && width == 2 && relative == 0L &&
+                    (empty || cover || old in soil) && (cell.after != CivsStreetStairs.BED ||
+                        abs(side) == 2L && abs(along - cross) <= 1L)
                 "minecraft:grass_block[snowy=false]" -> (width > 2 || !level) && abs(relative) <= distance && (empty || cover || old in soil)
                 "minecraft:dirt" -> (empty || cover) && relative in -distance - max + 1 until distance
                 "minecraft:air" -> old in soil && relative in 1 - distance..distance + max ||
@@ -118,8 +120,17 @@ internal object CivsStreetGrading {
             if (blocked(target, width == 2 && pave)) return null
             val size = abs(grade - floor) + 3
             if (reads + size > limit || columns.size >= CivsAutonomousTerraform.MAXIMUM_SURFACE_COLUMNS) return null
+            // The grid has a through street in front of the hall. Even if the first
+            // building turns away, leave its three lanes open on the opposite side.
+            val finish = when {
+                !pave || width > 2 -> CivsEntrancePath.GRASS
+                city.autonomy?.plan?.grid != null &&
+                    abs((px - exit.x) * front.z - (pz - exit.z) * front.x) == 2 &&
+                    abs((px - exit.x) * front.x + (pz - exit.z) * front.z - cross) <= 1 -> CivsStreetStairs.BED
+                else -> "minecraft:andesite"
+            }
             columns[key] = CivTerraformColumn(px, pz, grade, floor, floor, supportY = minOf(floor, grade),
-                streetEdge = CivStreetEdge(parent, pave && width == 2, root))
+                streetEdge = CivStreetEdge(parent, finish, root))
             reads += size
             return target
         }

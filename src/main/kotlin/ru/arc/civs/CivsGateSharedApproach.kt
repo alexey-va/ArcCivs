@@ -51,7 +51,7 @@ data class CivGateSharedApproach(
 /** Detached, bounded projection of an existing plan; no schematic blocks or second registry. */
 internal data class CivSharedRoadCapture(val source: CivBuilding, val capture: CivPerimeterCapture,
     val route: List<CivPosition>, val pavement: List<CivPlanBlock>, val sameLevel: Boolean = true,
-    val earthworks: List<CivRoadGround> = emptyList()) {
+    val earthworks: List<CivRoadGround> = emptyList(), val pavedWalks: Set<Long> = emptySet()) {
     val grassFloors by lazy(LazyThreadSafetyMode.PUBLICATION) {
         pavement.asSequence().filter { it.after == "minecraft:coarse_dirt" &&
             (it.before == CivsEntrancePath.GRASS || it.before == "minecraft:grass_block" ||
@@ -156,7 +156,7 @@ internal object CivsGateSharedApproaches {
                 plan.cityId != city.id || plan.worldId != city.worldId || !sameLevel && !upgraded ||
                 route.size !in 4..256 || route.last() != source.entrance) continue
             val pavement = plan.pavement
-            put(source.id, CivSharedRoadCapture(source, capture, route.toList(), pavement.toList(), sameLevel, plan.earthworks))
+            put(source.id, CivSharedRoadCapture(source, capture, route.toList(), pavement.toList(), sameLevel, plan.earthworks, plan.pavedWalks))
         }
     }
 

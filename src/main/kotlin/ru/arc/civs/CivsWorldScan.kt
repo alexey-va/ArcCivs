@@ -300,7 +300,8 @@ internal abstract class CivsWorldScan<T>(
         // Only a signed cap or a fill can trade air for light ground cover.
         // The normal support, neighbourhood, protection and ownership checks still apply.
         fun light(state: String) = state == "minecraft:air" || CivsAutonomousTerraform.hallCover(state)
-        if (light(current) && light(cell.before) && (soil(cell.after) || cell.after == "minecraft:air")) return false
+        if (light(current) && light(cell.before) &&
+            (soil(cell.after) || cell.after == "minecraft:air" || cell.after == CivsStreetStairs.BED)) return false
         // A paid, already excavated cell can collect a fresh snow layer before replay.
         if (paid && cell.after == "minecraft:air" && CivsAutonomousTerraform.hallCover(current) &&
             parse(cell.before).material in CivsTerrainPolicy.PLATFORM_EDGE_GROUND) return false

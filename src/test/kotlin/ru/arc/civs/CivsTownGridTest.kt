@@ -209,6 +209,59 @@ class CivsTownGridTest : FunSpec({
         choices(48, fixed = true) shouldBe listOf(64)
     }
 
+    test("the planned three-wide cross street interrupts both curbs, including the outside of a turn") {
+        val plan = founding()
+        val shop = plan.plots.single { it.building.type == BuildingType.BUILDER_HUT }.building
+        val initial = town.copy(autonomy = town.autonomy!!.copy(plan = plan, layoutHalfWidth = plan.halfWidth),
+            buildings = town.buildings + shop, constructionQueue = listOf(shop.id))
+        val road = plan.routes.getValue(shop.id.toString())
+        val surface = settlementPlanSurface(initial)
+        val draft = CivsAutonomousTerraform.draft(initial,
+            CivTerraformOption(shop.copy(phase = BuildingPhase.CONSTRUCTING), 0), surface, reservedRoute = road)
+        val cells = buildMap {
+            for (c in draft.columns) for (y in c.supportY..maxOf(c.surfaceY, c.groundY) + 2) {
+                val p = CivPosition(c.x, y, c.z)
+                put(p, CivTerraformCell(p, if (y <= 64) "minecraft:dirt" else "minecraft:air", true, y <= 64, y > 64))
+            }
+        }
+        val journal = CivsAutonomousTerraform.materialize(draft, cells)
+        val edits = journal.blocks.associateBy { it.position }
+        for (x in listOf(-2, 2)) {
+            for (z in 7..9) {
+                val p = CivPosition(x, 64, z)
+                val entry = edits.getValue(p)
+                entry.after shouldBe CivsStreetStairs.BED
+                if (p in journal.platformEdgeCells.orEmpty()) CivsStreetGrading.valid(draft.building, road, entry) shouldBe true
+            }
+            val border = edits.getValue(CivPosition(x, 64, 6))
+            border.after shouldBe "minecraft:andesite"
+            CivsStreetGrading.valid(draft.building, road, border.copy(after = CivsStreetStairs.BED)) shouldBe false
+        }
+    }
+
+    test("a four-row bump past a level junction disappears before surveying the first stair") {
+        val line = (0..8).map { CivPosition(0, 65, it) } + (1..28).map { CivPosition(it, 65, 8) }
+        val target = shape(BuildingType.QUARRY).copy(entrance = line.last())
+        fun road(land: IntRange, lift: Int, pin: Int? = null): List<CivPosition> {
+            val dirt = line.associate { p ->
+                civsTerrainKey(p.x, p.z) to CivTerrainSurfaceColumn(if (p.x in land) 64 + lift else 64, true)
+            }
+            val grade = CivsBlockGrade(CivTerrainSurface(-64, 320, dirt))
+            grade.landing(line[8], 65)
+            val fixed = if (pin == null) emptyMap() else mapOf(civsTerrainKey(pin, 8) to CivPosition(pin, 65 + lift, 8))
+            return requireNotNull(grade.street(line, target, 65, fixed, fixed.keys, emptyMap()))
+        }
+        // The eleven-sample median sees a full rise at x=3 and a return at x=7.
+        for (lift in listOf(-5, -4, -3, -2, -1, 1, 2, 3, 4, 5)) {
+            road(1..6, lift) shouldBe line
+            road(10..15, lift) shouldBe line
+        }
+        for (lift in listOf(1, -1)) {
+            road(1..6, lift, 5)[13].y shouldBe 65 + lift
+            road(1..19, lift)[18].y shouldBe 65 + lift
+        }
+    }
+
     test("a paid obstruction cannot be bypassed off the grid or by a jump") {
         val blocks = CivsTownBlocks(town.buildings.single(), grid)
         val house = shape(BuildingType.HOUSE)

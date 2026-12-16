@@ -95,8 +95,19 @@ internal object CivsEquipment {
         return worker.copy(inventory = null, items = slots.take(maxOf(SLOTS, slots.indexOfLast { it != null } + 1)))
     }
 
-    fun plainCount(worker: CivWorker, material: String): Int = slots(worker).filterNotNull()
-        .filter { it.material == material && it.data == null }.sumOf(CivResidentItem::amount)
+    fun plainCount(worker: CivWorker, material: String): Int = plainCount(worker, material, 0)
+
+    fun plainBagCount(worker: CivWorker, material: String): Int = plainCount(worker, material, BAG)
+
+    private fun plainCount(worker: CivWorker, material: String, from: Int): Int {
+        val items = slots(worker)
+        var count = 0
+        for (index in from until items.size) {
+            val item = items[index] ?: continue
+            if (item.material == material && item.data == null) count += item.amount
+        }
+        return count
+    }
 
     fun usableCount(worker: CivWorker, material: String): Int = plainCount(worker, material) -
         (worker.cargo?.takeIf { it.inventoryBacked && it.material == material }?.amount?.toInt() ?: 0)

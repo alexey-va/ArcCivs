@@ -58,8 +58,7 @@ internal data class CivTerraformColumn(val x: Int, val z: Int, val groundY: Int,
 
     fun shoulderChange(y: Int): String? = when {
         platformShoulderFrom == null && streetEdge == null -> null
-        y == groundY && streetEdge?.paved == true -> "minecraft:andesite"
-        y == groundY -> "minecraft:grass_block[snowy=false]"
+        y == groundY -> streetEdge?.surface ?: CivsEntrancePath.GRASS
         groundY > floorY && y in floorY + 1 until groundY -> "minecraft:dirt"
         groundY < floorY && y in groundY + 1..floorY -> "minecraft:air"
         else -> null

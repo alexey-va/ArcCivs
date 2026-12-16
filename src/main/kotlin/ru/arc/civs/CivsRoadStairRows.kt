@@ -3,7 +3,7 @@ package ru.arc.civs
 /** One payment for the entire cross-section. The centre is the ordinary target. */
 data class CivRoadStairRow(val wings: List<CivRoadUpkeep>, val fullDescent: Boolean = false,
     val turnFlight: Boolean = false, val retiredGrade: CivRoadRouteOverride? = null, val deckPeer: CivRoadDeckPeer? = null,
-    val formerHallBank: Boolean = false, val levelCut: Boolean = false) {
+    val formerHallBank: Boolean = false, val levelCut: Boolean = false, val curb: CivPerimeterCapture? = null) {
     // A native observation can use the off-thread projection. It is not a
     // receipt witness. Copies, validation and recovery always rederive the cut.
     @Transient internal var compiledCut: CivsRoadLevelCut? = null
@@ -17,6 +17,7 @@ data class CivRoadStairRow(val wings: List<CivRoadUpkeep>, val fullDescent: Bool
 
     internal fun validate(city: Settlement, centre: CivRoadUpkeep) {
         require(city.inventory?.mode == CivStorageMode.PHYSICAL && centre.stairRow === this)
+        if (curb != null) CivsRoadCurb.validate(centre)
         if (levelCut) {
             CivsRoadLevelCut.checked(city, centre)
             return
@@ -38,7 +39,7 @@ data class CivRoadStairRow(val wings: List<CivRoadUpkeep>, val fullDescent: Bool
         }
         require(!fullDescent)
         if (turnFlight) CivsRoadTurnFlight.checked(centre, city.style)
-        else require(CivsRoadStairRows.aligned(centre, wings))
+        else if (curb == null) require(CivsRoadStairRows.aligned(centre, wings))
         for (wing in wings) {
             require(wing.stairRow == null && wing.routeOverride == null && wing.waitingBatch == null && wing.queueAllows(city))
             wing.validated(city)
@@ -47,6 +48,11 @@ data class CivRoadStairRow(val wings: List<CivRoadUpkeep>, val fullDescent: Bool
 
     /** Partition by column, never by list order. A resumed lane can already be finished. */
     internal fun validateChanges(city: Settlement, centre: CivRoadUpkeep, changes: List<CivPlanBlock>) {
+        if (curb != null) {
+            require(changes.size in 1..3 && changes == lanes(centre).filter { lane -> changes.any { it.position == lane.floor } }
+                .map { CivPlanBlock(it.floor, CivsRoadCurb.STONE, CivsRoadFork.PATH) })
+            return
+        }
         if (levelCut) return CivsRoadLevelCut.checked(city, centre).validateChanges(city, centre, changes)
         if (retiredGrade != null) return CivsRoadDeck.checked(city, centre).validateChanges(changes)
         if (turnFlight) return CivsRoadTurnFlight.checked(centre, city.style).validateChanges(changes)
@@ -161,6 +167,7 @@ internal class CivsRoadStairRows private constructor(private val byFloor: Map<Ci
         if (target.floor in held) return null
         if (!requiresRow(target)) {
             val grouped = byFloor[target.floor]
+            if (target.stairRow?.curb != null || grouped?.stairRow?.curb != null) return target.takeIf { it === grouped }
             if (grouped?.stairRow?.levelCut == true) return grouped.takeIf { it.floor == target.floor }
             if (hasTurns && grouped?.stairRow?.turnFlight == true) return null
             return target
@@ -265,14 +272,19 @@ internal class CivsRoadStairRows private constructor(private val byFloor: Map<Ci
         fun compile(targets: List<CivRoadUpkeep>, turns: Map<CivPosition, CivRoadUpkeep> = emptyMap(),
             buildings: List<CivBuilding> = emptyList(),
             overrides: Map<String, CivRoadRouteOverride>? = null): CivsRoadStairRows? {
-            val treads = targets.filter(::requiresRow)
+            val treads = targets.filter { requiresRow(it) || it.stairRow?.curb != null }
             val byFloor = hashMapOf<CivPosition, CivRoadUpkeep>()
             byFloor.putAll(turns)
             val held = if (buildings.isNotEmpty()) CivsRoadLevelCut.compile(targets, overrides, byFloor) else emptySet()
             if (treads.isEmpty() && byFloor.isEmpty() && held.isEmpty()) return null
-            val candidates = treads.filter { it.routeOverride == null && it.floor !in held }.associateBy { it.floor }
+            val candidates = treads.filter { it.routeOverride == null && it.floor !in held && it.stairRow?.curb == null }.associateBy { it.floor }
             for (c in treads) {
                 if (c.floor in held || byFloor[c.floor]?.stairRow?.levelCut == true) continue
+                if (c.stairRow?.curb != null) {
+                    val lanes = c.stairRow.lanes(c)
+                    if (lanes.none { it.floor in byFloor || it.floor in held }) for (lane in lanes) byFloor[lane.floor] = c
+                    continue
+                }
                 if (c.routeOverride != null) {
                     val row = opening(c) ?: continue
                     byFloor[c.floor] = c.copy(stairRow = row)
