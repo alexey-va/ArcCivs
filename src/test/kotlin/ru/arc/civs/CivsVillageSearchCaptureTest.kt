@@ -19,6 +19,10 @@ import java.util.logging.Handler
 import java.util.logging.LogRecord
 import java.util.logging.Logger
 
+// Each spec starts in a fresh JVM. The first planning worker also loads the validators and
+// JSON adapters. Check the rejection and worker identity with headroom for a cold CI runner.
+private const val CAPTURE_WORKER_TIMEOUT_SECONDS = 20L
+
 class CivsVillageSearchCaptureTest : FunSpec({
     test("a rejected proof records exact detached replay inputs on its planning worker and rethrows the original refusal") {
         villageCaptureFixture { f ->
@@ -78,7 +82,7 @@ class CivsVillageSearchCaptureTest : FunSpec({
                     inspect(f.partial, f.infrastructure)
                     42
                 }
-            }.get(5, TimeUnit.SECONDS) shouldBe 42
+            }.get(CAPTURE_WORKER_TIMEOUT_SECONDS, TimeUnit.SECONDS) shouldBe 42
             Files.exists(f.directory) shouldBe false
             val failure = f.refusal()
             (f.reject(partial = null, failure = failure) === failure) shouldBe true
@@ -234,7 +238,7 @@ private class VillageCaptureFixture(val root: Path) : AutoCloseable {
                 throw failure
             }
         }
-        return checkNotNull(shouldThrow<ExecutionException> { result.get(5, TimeUnit.SECONDS) }.cause)
+        return checkNotNull(shouldThrow<ExecutionException> { result.get(CAPTURE_WORKER_TIMEOUT_SECONDS, TimeUnit.SECONDS) }.cause)
     }
 
     override fun close() { worker.closeAsync().get(5, TimeUnit.SECONDS); root.toFile().deleteRecursively() }

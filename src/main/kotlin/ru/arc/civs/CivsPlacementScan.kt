@@ -276,8 +276,7 @@ internal sealed class CivsPlacementScan<T>(
                         foundation = if (strictAutonomous) cell else null, route = plan.route)
                     val current = block.blockData.asString
                     if (cell.position in plan.platformEdgeCells.orEmpty()) {
-                        if (current != cell.before && current != cell.after) rejectAt("world-changed", block)
-                        if (current != cell.after) {
+                        if (!edgeAlreadyApplied(block, current, cell)) {
                             val top = cell.position.copy(y = cell.position.y + 1)
                             if (!platformEdgeNeighborhood(block, after.material, inspectCutTop = top !in plan.platformEdgeCells.orEmpty()))
                                 rejectAt("platform-edge-obstructed", block)

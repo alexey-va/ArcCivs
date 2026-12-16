@@ -257,9 +257,17 @@ along each face. Coordinates determine its position across restarts. Corners
 share the same height calculation on both axes. Farm checks use the surveyed
 parcel including the field, with the cultivated area and irrigation protected.
 An accepted optional slope is recorded in
-`platformEdgeCells`. Only its own exact before or already completed state is
-valid. Recheck adjacent fluids, attachments, gravity and protection on the tick
+`platformEdgeCells`. Each signed cell requires its captured or completed state,
+allowing ordinary dirt to grow grass, grass to lose its cover and the snowy flag
+to change. Paths, coarse dirt and submerged foundation cells stay exact.
+Recheck adjacent fluids, attachments, gravity and protection on the tick
 of each write. Older plans lacking that field retain their original contract.
+At startup, an autonomous earthwork paused by `world-changed` can resume after
+a read-only check of its current captured batch. Require turf drift at the
+first pending edge cell, or in an applied prefix followed by an untouched
+cell or batch end. Reuse the saved cursor and reservation. Normal placement
+rechecks each write in sequence. A refused save admission schedules another
+proof after five seconds. An unknown write outcome never does.
 The first SITE recapture follows the same rules as initial placement.
 On an autonomous founding hall the shoulder can only extend from a two-layer
 cut or fill on the footprint. Both final capture and plan loading check the

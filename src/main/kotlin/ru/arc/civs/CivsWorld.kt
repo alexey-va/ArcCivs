@@ -191,10 +191,18 @@ class CivsWorld(
     /** The service journals the batch and fences worker arrival before permitting each native write. */
     fun applyTerraform(plan: CivPlacementPlan, owner: UUID, batchBlocks: List<CivPlanBlock>, terrainStart: Int,
         canAdvance: () -> Boolean, onPlaced: (CivPlanBlock) -> Unit): CompletableFuture<Unit> =
+        terrainBatch(plan, owner, batchBlocks, terrainStart, canAdvance, onPlaced)
+
+    /** At boot, prove the paused cursor still points to a naturally changed verge. No writes or receipts. */
+    internal fun checkPausedEarthwork(plan: CivPlacementPlan, owner: UUID, batchBlocks: List<CivPlanBlock>,
+        terrainStart: Int): CompletableFuture<Unit> = terrainBatch(plan, owner, batchBlocks, terrainStart, null) {}
+
+    private fun terrainBatch(plan: CivPlacementPlan, owner: UUID, batchBlocks: List<CivPlanBlock>, terrainStart: Int,
+        canAdvance: (() -> Boolean)?, onPlaced: (CivPlanBlock) -> Unit): CompletableFuture<Unit> =
         admit(terrainPoints(plan.terrain) + batchBlocks.map { it.position }) {
-        requireCivs(batchBlocks.size in 1..16, "invalid-plan")
-        TerraformApply(plan, owner, batchBlocks.toList(), terrainStart, canAdvance, onPlaced)
-    }
+            requireCivs(batchBlocks.size in 1..16, "invalid-plan")
+            TerraformApply(plan, owner, batchBlocks.toList(), terrainStart, canAdvance, onPlaced)
+        }
 
     internal fun repairStorageRacks(city: Settlement, building: CivBuilding, cells: List<CivPlanBlock>): CompletableFuture<Map<String, Int>> =
         admit(cells.map { it.position }) {
@@ -807,7 +815,7 @@ class CivsWorld(
     }
 
     private inner class TerraformApply(private val plan: CivPlacementPlan, owner: UUID,
-        private val cells: List<CivPlanBlock>, private val terrainStart: Int, private val canAdvance: () -> Boolean,
+        private val cells: List<CivPlanBlock>, private val terrainStart: Int, private val canAdvance: (() -> Boolean)?,
         private val onPlaced: (CivPlanBlock) -> Unit) : CivsWorldScan<Unit>(this@CivsWorld, plan.cityId, owner, plan.worldId, plan.building) {
         private val terraform = plan.terrain ?: throw CivsRejection("invalid-plan")
         private val paidGateFloors = terraform.paidGateFloors.orEmpty()
@@ -816,6 +824,7 @@ class CivsWorld(
         private var matched = 0
         private var admitted = false
         private var blockedTick = Long.MIN_VALUE
+        private var regrownPrefix = false
         private var changed = 0
         private var unchanged = 0
 
@@ -833,7 +842,11 @@ class CivsWorld(
                 construction?.automaticPreparationBatches?.let { construction.workDone in 0 until it } == true
                 else city.autonomy != null) &&
                 construction?.let { it.id == plan.id && it.buildingId == building.id &&
-                    it.plannedBuilding == building && it.phase == ConstructionPhase.PLACING } == true, "stale-construction")
+                    it.plannedBuilding == building && (if (canAdvance != null) it.phase == ConstructionPhase.PLACING
+                    else it.phase == ConstructionPhase.PAUSED && it.failure == "world-changed" &&
+                        city.autonomy?.paused == false && !plan.adminPlacement && !building.type.isInfrastructure &&
+                        building.type != BuildingType.DECORATION && building.type != BuildingType.PLAN_BOARD)
+                } == true, "stale-construction")
         }
         override fun ready(): Boolean = blockedTick != tickSequence
         override fun step() {
@@ -847,7 +860,7 @@ class CivsWorld(
             if (index == cells.size) return completeBatch()
             val checkingGate = paidGateCursor < paidGateFloors.size * 3
             // Check builder presence before the proof and again before the write, not on each proof cell.
-            if ((!checkingGate || paidGateCursor == 0) && !canAdvance()) {
+            if (canAdvance != null && (!checkingGate || paidGateCursor == 0) && !canAdvance()) {
                 if (index == 0) paidGateCursor = 0
                 blockedTick = tickSequence
                 return
@@ -867,17 +880,30 @@ class CivsWorld(
                 if (!naturalTerraform(block)) rejectAt("autonomy-terrain", block)
             }
             checkTerraformBlock(block, after, acceptedPlan = true)
+            var turfChanged = false
             val applied = if (cell.position in terraform.platformEdgeCells.orEmpty()) {
                 val current = block.blockData.asString
-                if (current != cell.before && current != cell.after) rejectAt("world-changed", block)
-                if (current != cell.after) {
+                val done = edgeAlreadyApplied(block, current, cell)
+                turfChanged = current != cell.before && current != cell.after
+                if (!done) {
                     if (!platformEdgeNeighborhood(block, after.material, inspectCutTop = true))
                         rejectAt("platform-edge-obstructed", block)
                     if ((block.type.isAir || !after.material.isAir && CivsAutonomousTerraform.hallCover(current)) &&
                         !platformEdgeSupport(block)) rejectAt("platform-edge-support", block)
                 }
-                current == cell.after
+                done
             } else sameConstructionState(block.blockData, after)
+            if (canAdvance == null) {
+                // Earlier writes may have landed just before the pause. Stop at the first unplaced cell:
+                // later cuts can depend on its removal. Normal placement rechecks every cell in order.
+                if (applied) {
+                    regrownPrefix = regrownPrefix || turfChanged
+                    if (++index < cells.size) return
+                }
+                requireCivs(turfChanged || (regrownPrefix && (applied || block.blockData.asString == cell.before)),
+                    "world-changed")
+                return finish(Unit)
+            }
             if (!applied) {
                 if (capturedInfill(cell) && block.blockData.asString != cell.before) rejectAt("world-changed", block)
                 // No breakNaturally, inventory transfer or physics: earthwork never drops items.

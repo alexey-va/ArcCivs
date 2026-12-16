@@ -287,6 +287,19 @@ internal abstract class CivsWorldScan<T>(
                 (if (column.preserve) routeTerraformSupport(block) else fullTerraformSupport(block)), passableTerraform(block))
     }
 
+    /** Between surveying and cutting an exposed slope, ordinary dirt can grow turf or lose its snow.
+     * Only signed edge cells get this equivalence. A path, coarse dirt and all other blocks stay exact. */
+    protected fun edgeAlreadyApplied(block: Block, current: String, cell: CivPlanBlock): Boolean {
+        if (current == cell.after) return true
+        if (current == cell.before) return false
+        fun grass(state: String) = state == "minecraft:grass_block[snowy=false]" ||
+            state == "minecraft:grass_block[snowy=true]" || state == "minecraft:grass_block"
+        fun soil(state: String) = state == "minecraft:dirt" || grass(state)
+        if (soil(current) && soil(cell.after)) return true
+        if (soil(current) && soil(cell.before)) return false
+        rejectAt("world-changed", block)
+    }
+
     /** Missing optional witnesses veto the shoulder without loading their chunks. */
     protected fun platformEdgeNeighborhood(block: Block, after: Material, inspectCutTop: Boolean): Boolean {
         val p = CivPosition(block.x, block.y, block.z)

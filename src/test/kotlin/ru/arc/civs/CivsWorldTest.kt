@@ -1632,6 +1632,111 @@ class CivsWorldTest : FunSpec({
         }
     }
 
+    test("turf growing over a signed earth cut does not pause the work or skip its neighbours") {
+        worldScenario(collisionWorld = true) { s ->
+            val at = CivPosition(1, 65, 0)
+            val cut = CivPlanBlock(at, "minecraft:dirt", "minecraft:air")
+            val original = worldTerraformPlan(s, listOf(cut))
+            val plan = original.copy(terrain = original.terrain!!.copy(platformEdgeCells = setOf(at)))
+            val city = worldTerraformCity(s, plan)
+            val block = s.world.getBlockAt(at.x, at.y, at.z)
+            val above = s.world.getBlockAt(at.x, at.y + 1, at.z)
+            val changed = mutableListOf<CivPlanBlock>()
+            fun apply() = s.subject.applyTerraform(plan, city.owner, listOf(cut), 0, { true }, changed::add)
+                .also { s.scheduler.tick() }
+
+            block.type = Material.GRASS_BLOCK
+            above.type = Material.GRAVEL
+            failureReason(apply()) shouldBe "platform-edge-obstructed"
+            block.type shouldBe Material.GRASS_BLOCK
+            above.type = Material.AIR
+            for (material in listOf(Material.BRICKS, Material.COARSE_DIRT, Material.DIRT_PATH, Material.WATER)) {
+                block.type = material
+                failureReason(apply()) shouldBe "world-changed"
+                block.type shouldBe material
+            }
+            changed.isEmpty() shouldBe true
+            block.type = Material.GRASS_BLOCK
+            completed(apply()) shouldBe Unit
+            block.type shouldBe Material.AIR
+            changed shouldBe listOf(cut)
+        }
+    }
+
+    test("paused earthwork proves the first unfinished cut after a paid prefix without writing it") {
+        worldScenario(collisionWorld = true) { s ->
+            val at = CivPosition(1, 65, 0)
+            val cut = CivPlanBlock(at, "minecraft:dirt", "minecraft:air")
+            val prefix = CivPlanBlock(CivPosition(0, 64, 0), "minecraft:air", "minecraft:dirt")
+            val cells = listOf(prefix, cut)
+            val original = worldTerraformPlan(s, cells)
+            val plan = original.copy(terrain = original.terrain!!.copy(platformEdgeCells = setOf(at)))
+            val city = worldTerraformCity(s, plan)
+            val paused = city.copy(construction = city.construction!!.copy(phase = ConstructionPhase.PAUSED,
+                failure = "world-changed"))
+            s.cities[0] = paused
+            val block = s.world.getBlockAt(at.x, at.y, at.z)
+            val above = s.world.getBlockAt(at.x, at.y + 1, at.z)
+            val paid = s.world.getBlockAt(0, 64, 0)
+            paid.type = Material.DIRT
+            block.type = Material.GRASS_BLOCK
+            fun check(candidate: CivPlacementPlan = plan, cursor: Int = 0) =
+                s.subject.checkPausedEarthwork(candidate, city.owner, cells, cursor).also { s.scheduler.tick() }
+
+            completed(check()) shouldBe Unit
+            block.type shouldBe Material.GRASS_BLOCK
+            paid.type shouldBe Material.DIRT
+            s.cities.single() shouldBe paused
+            failureReason(check(cursor = 1)) shouldBe "invalid-plan"
+            failureReason(check(plan.copy(adminPlacement = true))) shouldBe "stale-construction"
+            s.cities[0] = city
+            failureReason(check()) shouldBe "stale-construction"
+            s.cities[0] = paused
+            above.type = Material.GRAVEL
+            failureReason(check()) shouldBe "platform-edge-obstructed"
+            above.type = Material.AIR
+            for (material in listOf(Material.BRICKS, Material.DIRT, Material.AIR)) {
+                block.type = material
+                failureReason(check()) shouldBe "world-changed"
+                block.type shouldBe material
+            }
+            block.type = Material.GRASS_BLOCK
+            paid.type = Material.AIR
+            failureReason(check()) shouldBe "world-changed"
+            paid.type shouldBe Material.AIR
+            block.type shouldBe Material.GRASS_BLOCK
+        }
+    }
+
+    test("a regrown paid fill can precede a still untouched cap but cannot hide a replaced cap") {
+        worldScenario(collisionWorld = true) { s ->
+            val fill = CivPlanBlock(CivPosition(1, 64, 0), "minecraft:air", "minecraft:dirt")
+            val cap = CivPlanBlock(CivPosition(1, 65, 0), "minecraft:air", "minecraft:grass_block[snowy=false]")
+            val cells = listOf(fill, cap)
+            val original = worldTerraformPlan(s, cells)
+            val plan = original.copy(terrain = original.terrain!!.copy(platformEdgeCells = setOf(fill.position, cap.position)))
+            val city = worldTerraformCity(s, plan)
+            s.cities[0] = city.copy(construction = city.construction!!.copy(phase = ConstructionPhase.PAUSED,
+                failure = "world-changed"))
+            val base = s.world.getBlockAt(1, 64, 0)
+            val top = s.world.getBlockAt(1, 65, 0)
+            base.type = Material.GRASS_BLOCK
+            fun check() = s.subject.checkPausedEarthwork(plan, city.owner, cells, 0).also { s.scheduler.tick() }
+
+            completed(check()) shouldBe Unit
+            base.type shouldBe Material.GRASS_BLOCK
+            top.type shouldBe Material.AIR
+            base.type = Material.DIRT
+            top.type = Material.DIRT // shade can turn an already laid grass cap back to ordinary dirt
+            completed(check()) shouldBe Unit
+            top.type shouldBe Material.DIRT
+            base.type = Material.GRASS_BLOCK
+            top.type = Material.BRICKS
+            failureReason(check()) shouldBe "world-changed"
+            top.type shouldBe Material.BRICKS
+        }
+    }
+
     test("a terrain batch changes one block per tick and replay counts already applied cells without repeating them") {
         worldScenario { s ->
             val cells = listOf(

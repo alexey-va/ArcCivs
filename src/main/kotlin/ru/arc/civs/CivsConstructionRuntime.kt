@@ -179,7 +179,8 @@ internal class CivsConstructionRuntime(
             val order = city.construction ?: continue
             if (order.phase == ConstructionPhase.PAUSED && (order.failure == "placement-failed" ||
                 order.failure in worldWaits || CivsStreetStairs.retryDeck(city, order) ||
-                CivsStreetStairs.checkPausedVerge(city, order))) legacyPlacementRetries[city.id] = order
+                CivsStreetStairs.checkPausedVerge(city, order) || canCheckPausedEarthwork(city, order)))
+                legacyPlacementRetries[city.id] = order
         }
     }
 
@@ -414,11 +415,10 @@ internal class CivsConstructionRuntime(
             val w = plugin.server.getWorld(city.worldId) ?: continue
             if (!w.isChunkLoaded(b.entrance.x shr 4, b.entrance.z shr 4)) continue
             if (order.phase == ConstructionPhase.PAUSED && legacyPlacementRetries.remove(city.id) == order) {
-                if (order.failure == "protected-terrain") {
-                    if (!CivsStreetStairs.checkPausedVerge(city, order)) continue
-                    // This reason also covers real protections. Reuse the normal
-                    // off-thread capture and check the row before changing state.
-                    startPlacement(city, order)
+                if (order.failure == "protected-terrain" || order.failure == "world-changed") {
+                    // Rebuild the current batch from the capture before releasing an ambiguous pause.
+                    if (CivsStreetStairs.checkPausedVerge(city, order) || canCheckPausedEarthwork(city, order))
+                        startPlacement(city, order)
                     continue
                 }
                 mutate(city.id) { CivsRules.retryConstruction(it, it.owner, order.id) }
@@ -522,14 +522,25 @@ internal class CivsConstructionRuntime(
         }
     }
 
-    private fun currentProbe(cityId: UUID, order: CivConstruction): Boolean {
-        val city = cities[cityId] ?: return false
-        return city.construction == order && city.pendingDeletion == null &&
-            CivsStreetStairs.checkPausedVerge(city, order)
-    }
+    private fun canCheckPausedEarthwork(city: Settlement, order: CivConstruction): Boolean =
+        order.phase == ConstructionPhase.PAUSED && order.failure == "world-changed" && city.autonomy?.paused == false &&
+            order.batches != null && order.workDone in 0 until order.workRequired && order.plannedBuilding?.type?.let {
+                !it.isInfrastructure && it != BuildingType.DECORATION && it != BuildingType.PLAN_BOARD
+            } == true
 
     private fun startPlacement(city: Settlement, order: CivConstruction) {
         val probe = order.takeIf { it.phase == ConstructionPhase.PAUSED }
+        val earthworkProbe = probe?.failure == "world-changed"
+        val planIds = if (earthworkProbe) listOf(order.id) else emptyList()
+        val planGeneration = if (earthworkProbe) store.planGeneration(planIds) else null
+        fun currentProbe(current: Settlement?): Boolean {
+            if (probe == null || current == null || current.construction != probe || current.pendingDeletion != null) return false
+            if (!earthworkProbe) return CivsStreetStairs.checkPausedVerge(current, probe)
+            return canCheckPausedEarthwork(current, probe) && current.id !in unhealthy &&
+                current.owner == city.owner && current.worldId == city.worldId &&
+                current.pendingControls.orEmpty().none { it.buildingId == probe.buildingId } &&
+                store.planGeneration(planIds) == planGeneration
+        }
         placing += city.id
         val run = UUID.randomUUID().also { placementRuns[city.id] = it }
         val retarget = civsAutonomousHallRetargetOrder(city) == order
@@ -537,7 +548,7 @@ internal class CivsConstructionRuntime(
         val previous = preparedPlans[city.id]
         store.loadPlan(order.id).thenCompose { plan ->
             requireNotNull(plan) { "Missing captured construction plan ${order.id}" }
-            require(plan.cityId == city.id && plan.worldId == city.worldId && plan.building == order.plannedBuilding)
+            require(plan.id == order.id && plan.cityId == city.id && plan.worldId == city.worldId && plan.building == order.plannedBuilding)
             val matching = previous?.takeIf { it.matches(plan, order) }
             val capture = matching?.capture ?: CivsBlueprints.Capture(plan)
             blueprints.recoverConstruction(capture).thenApplyAsync({ snapshot ->
@@ -572,40 +583,61 @@ internal class CivsConstructionRuntime(
             }, executor)
         }.whenCompleteSync(tasks) { recovered, failure ->
             if (closed || placementRuns[city.id] != run) return@whenCompleteSync
-            if (probe != null && !currentProbe(city.id, probe)) return@whenCompleteSync releasePlacement(city.id)
+            if (probe != null && !currentProbe(cities[city.id])) return@whenCompleteSync releasePlacement(city.id)
             if (failure != null) return@whenCompleteSync placementFailed(city.id, order.id, failure,
                 retryAdmission = true, preparingSchematic = true, probe = probe)
             if (releasePausedPreparation(city.id)) return@whenCompleteSync
             val (snapshot, access, batchPlan) = requireNotNull(recovered)
             val plan = access.plan
             val batch = access.batch
-            if (probe != null && batch?.stair == null) {
+            if (probe != null && !earthworkProbe && batch?.stair == null) {
                 releasePlacement(city.id)
                 return@whenCompleteSync
             }
-            preparedPlans[city.id] = access.prepared
             val terrainBatch = batch?.preparation == true
-            val validation = if (batch?.stair != null) {
+            val validation = if (earthworkProbe) {
+                val terrainStart = batch?.takeUnless { it.stair != null }?.terrainStart
+                    ?: return@whenCompleteSync releasePlacement(city.id)
+                val edges = plan.terrain?.platformEdgeCells.orEmpty()
+                if (plan.adminPlacement || batchPlan.blocks.none { it.position in edges })
+                    return@whenCompleteSync releasePlacement(city.id)
+                world.checkPausedEarthwork(plan, city.owner, batchPlan.blocks, terrainStart).also {
+                    terraformOperations[city.id] = it
+                }
+            } else if (batch?.stair != null) {
                 if (order.payment?.reservedBatch == order.workDone) CompletableFuture.completedFuture(Unit)
                 else world.streetStep(plan, city.owner, batch.stair)
             } else if (plan.terrain?.paidGateFloors.isNullOrEmpty() && (terrainBatch || batchPlan.blocks.isEmpty()))
                 CompletableFuture.completedFuture(Unit)
             else world.revalidate(batchPlan, city.owner, terrainBatch)
+            preparedPlans[city.id] = access.prepared
             validation.whenCompleteSync(tasks) { _, validationFailure ->
                 if (closed || placementRuns[city.id] != run) return@whenCompleteSync
-                if (probe != null && !currentProbe(city.id, probe)) return@whenCompleteSync releasePlacement(city.id)
+                if (probe != null && !currentProbe(cities[city.id])) return@whenCompleteSync releasePlacement(city.id)
                 if (validationFailure != null)
                     return@whenCompleteSync placementFailed(city.id, order.id, validationFailure, probe = probe)
                 if (probe != null) {
-                    prepareWhenAvailable(city.id, run) { current ->
-                        if (!currentProbe(city.id, probe)) CompletableFuture.completedFuture(current)
-                        else mutate(city.id) { CivsRules.retryConstruction(it, it.owner, probe.id) }
-                    }.whenCompleteSync(tasks) { saved, problem ->
-                        if (placementRuns[city.id] != run) return@whenCompleteSync
+                    val resume = runCatching {
+                        prepareWhenAvailable(city.id, run) {
+                            mutate(city.id) { current ->
+                                rejectIf(!currentProbe(current), "stale-construction")
+                                CivsRules.retryConstruction(current, current.owner, probe.id)
+                            }
+                        }
+                    }.getOrElse { CompletableFuture.failedFuture(it) }
+                    resume.whenCompleteSync(tasks) resumed@{ saved, problem ->
+                        if (closed || placementRuns[city.id] != run) return@resumed
+                        val rejection = problem?.let(CivsDiagnostics::rejection)
+                        // A refused admission never started its write. A timeout or ambiguous result must not replay it.
+                        if (problem != null && rejection?.cause is CivsStorageAdmissionRejected && currentProbe(cities[city.id]))
+                            return@resumed placementFailed(city.id, order.id, problem, retryAdmission = true, probe = probe)
                         releasePlacement(city.id)
-                        if (problem != null) log("resume street row ${order.id}", problem, city.id)
-                        else if (saved?.construction?.let { it.id == probe.id && it.phase != ConstructionPhase.PAUSED } == true)
-                            CivsDiagnostics.event("construction_stair_recovered", "city" to city.id,
+                        if (problem != null) {
+                            if (rejection?.reason != "stale-construction")
+                                log("resume construction ${order.id}", problem, city.id)
+                        } else if (saved?.construction?.let { it.id == probe.id && it.phase != ConstructionPhase.PAUSED } == true)
+                            CivsDiagnostics.event(if (earthworkProbe) "construction_earthwork_recovered" else "construction_stair_recovered",
+                                "city" to city.id,
                                 "order" to probe.id, "batch" to probe.workDone)
                     }
                     return@whenCompleteSync
@@ -1035,8 +1067,11 @@ internal class CivsConstructionRuntime(
         // when there is still an obstacle, without another write or a retry loop.
         if (probe != null) {
             val rejection = causes.filterIsInstance<CivsRejection>().firstOrNull()
-            CivsDiagnostics.event("construction_stair_blocked", "reason" to (rejection?.reason ?: "placement-failed"),
-                "block" to rejection?.values?.get("block"))
+            val reason = rejection?.reason ?: "placement-failed"
+            if (probe.failure == "world-changed")
+                CivsDiagnostics.event("construction_earthwork_blocked", "city" to cityId, "order" to orderId,
+                    "batch" to probe.workDone, "reason" to reason, "block" to rejection?.values?.get("block"))
+            else CivsDiagnostics.event("construction_stair_blocked", "reason" to reason, "block" to rejection?.values?.get("block"))
             return
         }
         log("place construction $orderId", failure, cityId)
