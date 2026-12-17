@@ -64,6 +64,13 @@ internal class CivsInventoryJournal(
             tx.mineOpening?.let { CivsMineOpening.positions(it.building) }.orEmpty() +
             tx.platformEdge?.witnesses.orEmpty().map(CivPlatformEdgeWitness::position)
         val keys = positions.mapTo(linkedSetOf()) { PaperChunkKey(tx.after.worldId, it.x shr 4, it.z shr 4) }
+        // STREET receipts sign the supporting block below each cap. Native replay also
+        // checks its four neighbours for liquid, possibly across a chunk boundary.
+        // All terrain receipts recheck the four lateral liquid neighbours before replay.
+        tx.platformEdge?.let { edge ->
+            for (cell in edge.cells) for (p in CivsPlatformEdge.neighbors(cell.position))
+                keys += PaperChunkKey(tx.after.worldId, p.x shr 4, p.z shr 4)
+        }
         tx.upkeep?.work?.let { work ->
             val upkeep = requireNotNull(work.upkeep)
             val repair = upkeep.stairRow?.retiredGrade ?: upkeep.routeOverride ?: tx.after.roadRouteOverrides?.get(upkeep.source.id.toString())

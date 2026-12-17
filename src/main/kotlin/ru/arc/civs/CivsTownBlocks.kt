@@ -69,21 +69,43 @@ internal class CivsTownBlocks(private val hall: CivBuilding, private val grid: C
         for (x in xs) for (z in zs) result.landing(point(x, z))
         result.landing(point(0, cross), court)
         for (sign in listOf(-1, 1)) result.landing(point(sign * CivsHallGarden.offset(hall, sign), cross), court)
+        val heights = IntArray(9)
         for (p in grid.lots) {
             val link = grid.links.firstOrNull { it.x in p.minX - 1..p.maxX + 1 && it.z in p.minZ - 1..p.maxZ + 1 } ?: continue
             val x = link.x
             val z = link.z
             var lowest = Int.MAX_VALUE
+            var count = 0
             for (a in intArrayOf(p.minX, (p.minX + p.maxX) / 2, p.maxX)) {
                 for (b in intArrayOf(p.minZ, (p.minZ + p.maxZ) / 2, p.maxZ)) {
                     val q = point(a, b)
                     val col = surface.columns[civsTerrainKey(q.x, q.z)] ?: continue
-                    if (col.loaded) lowest = minOf(lowest, col.groundY + 1)
+                    if (col.loaded) {
+                        lowest = minOf(lowest, col.groundY + 1)
+                        if (col.natural && col.waterTopY == null) heights[count++] = col.groundY + 1
+                    }
                 }
             }
             val u = if (p.turn % 2 == 0) x else xs[p.district % 3 + if (p.turn == 3) 1 else 0]
             val v = if (p.turn % 2 != 0) z else zs[p.district / 3 + if (p.turn == 0) 1 else 0]
-            result.landing(point(u, v), lowest)
+            val entry = point(u, v)
+            // A low rear corner of an unsurveyed home must not sink both doorways into a hillside.
+            // Keep the original cap unless both verges rise. At most four samples may need two blocks of fill.
+            var ceiling = lowest
+            if (p.type == BuildingType.HOUSE && count == heights.size) {
+                val dx = if (p.turn % 2 == 0) front.x else front.z
+                val dz = if (p.turn % 2 == 0) front.z else -front.x
+                fun verge(sign: Int): Int {
+                    val col = surface.at(entry.x + sign * 2 * dx, entry.z + sign * 2 * dz)
+                    return if (col != null && col.loaded && col.natural && col.waterTopY == null) col.groundY + 1 else lowest
+                }
+                val bank = minOf(verge(-1), verge(1))
+                if (bank > lowest) {
+                    java.util.Arrays.sort(heights)
+                    ceiling = minOf(bank, heights[4], lowest + 2)
+                }
+            }
+            result.landing(entry, ceiling)
         }
         return result
     }

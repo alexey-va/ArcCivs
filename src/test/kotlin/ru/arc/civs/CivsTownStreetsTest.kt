@@ -301,7 +301,7 @@ class CivsTownStreetsTest : FunSpec({
         val road = CivsAutonomousTerraform.materialize(draft, cells).blocks
         val edit = road.associateBy { it.position }
         for ((p, depth) in gaps) {
-            edit[p]?.after shouldBe CivsStreetStairs.BED
+            edit[p]?.after shouldBe "minecraft:dirt_path"
             for (i in 1..depth) {
                 val fill = requireNotNull(edit[p.copy(y = p.y - i)])
                 fill.before shouldBe "minecraft:air"
@@ -557,6 +557,52 @@ class CivsTownStreetsTest : FunSpec({
         reserved.columns.none { it.x == 2 * outer && it.z == 10 } shouldBe true
     }
 
+    test("the far hillside meets both sides of a three-wide rising street without adding curbs or more reads") {
+        val terrain = ground { x, z -> if (abs(x) in 29..49 && z in 2..14) 69 else 64 }
+        for (dir in listOf(-1, 1)) {
+            val route = (0..8).map { CivPosition(0, 65, it) } +
+                (1..48).map { CivPosition(it * dir, 65 + (it - 36).coerceIn(0, 5), 8) }
+            val building = templates.getValue(builder).first.copy(entrance = route.last(),
+                bounds = CivBox(CivPosition(-6, 65, 16), CivPosition(6, 75, 25)))
+            val lanes = CivsAutonomousTerraform.roadProfile(route)
+            fun sample(limit: Long, lock: Long? = null, axis: Long? = null): CivTerraformDraft {
+                val columns = lanes.mapValuesTo(linkedMapOf()) { (_, p) ->
+                    val ground = requireNotNull(terrain.at(p.x, p.z)).groundY
+                    CivTerraformColumn(p.x, p.z, p.y, p.y, ground, supportY = minOf(p.y, ground))
+                }
+                val reads = CivsStreetGrading.append(town, route, terrain, columns, emptyMap(), limit,
+                    reservedAxis = { it == axis }) { p, _ ->
+                    civsTerrainKey(p.x, p.z) == lock
+                }
+                (reads <= minOf(640L, limit)) shouldBe true
+                return CivTerraformDraft(building, columns.values.toList(), route, 69)
+            }
+            val draft = sample(4096)
+            val journal = measuredGrading(draft, terrain)
+            val byPos = journal.blocks.associateBy { it.position }
+            for (p in journal.platformEdgeCells.orEmpty()) {
+                val cell = byPos.getValue(p)
+                CivsStreetGrading.valid(building, route, cell) shouldBe true
+                if (abs(p.x) > 24) {
+                    (cell.after == CivsEntrancePath.GRASS || cell.after == "minecraft:air") shouldBe true
+                    CivsStreetGrading.valid(building, route, cell.copy(after = "minecraft:andesite")) shouldBe false
+                }
+            }
+            for (x in 34..39) for (sign in listOf(-1, 1)) {
+                val y = route[x + 8].y - 1
+                val verge = CivPosition(x * dir, y + 1, 8 + sign * 2)
+                byPos[verge]?.after shouldBe CivsEntrancePath.GRASS
+                byPos[verge.copy(y = 69)]?.after shouldBe "minecraft:air"
+            }
+            val guarded = sample(640, axis = civsTerrainKey(dir * 36, 10)).columns
+            guarded.none { abs(it.x - dir * 36) <= 1 && it.z >= 10 } shouldBe true
+            guarded.any { it.x == dir * 36 && it.z == 6 && it.streetEdge != null } shouldBe true
+            guarded.any { it.x == dir * 34 && it.z == 10 && it.streetEdge != null } shouldBe true
+            sample(0).columns.none { it.streetEdge != null } shouldBe true
+            sample(640, civsTerrainKey(dir * 36, 10)).columns.none { it.x == dir * 36 && it.z >= 10 } shouldBe true
+        }
+    }
+
     test("a descending cross street tapers snowy banks through the last turn without widening its stairs") {
         val surface = ground { x, z -> if (abs(x) in 9..19 && z in 1..8) 66 else 64 }
         for (dir in listOf(-1, 1)) {
@@ -666,7 +712,7 @@ class CivsTownStreetsTest : FunSpec({
         CivsStreetGrading.valid(draft.building, draft.route.drop(9), sidewalk) shouldBe false
         CivsStreetGrading.valid(draft.building, draft.route, sidewalk.copy(position = CivPosition(2, 65, 7))) shouldBe false
         CivsStreetGrading.valid(draft.building, draft.route, sidewalk.copy(before = "minecraft:glass")) shouldBe false
-        for (x in -1..1) after[CivPosition(x, 64, 7)] shouldBe "minecraft:coarse_dirt"
+        for (x in -1..1) after[CivPosition(x, 64, 7)] shouldBe "minecraft:dirt_path"
         for (sign in listOf(-1, 1)) {
             after[CivPosition(2 * sign, 64, 7)] shouldBe "minecraft:andesite"
             for (i in 3..6)

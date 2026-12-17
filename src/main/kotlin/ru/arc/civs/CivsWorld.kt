@@ -231,10 +231,16 @@ class CivsWorld(
     }
 
     /** Capture only the explicitly selected window, under the ordinary world-scan budget. */
-    internal fun capturePlatformEdge(city: Settlement, building: CivBuilding, window: CivPlatformEdgeWindow):
+    internal fun capturePlatformEdge(city: Settlement, building: CivBuilding, window: CivPlatformEdgeWindow,
+        source: CivPlatformEdgeSource? = null):
         CompletableFuture<Map<CivPosition, CivPlatformEdgeCell>> = admit(loadedOnly = true) {
         window.check(building)
-        PlatformEdgeCapture(city, building, window.samples(building))
+        val points = when {
+            window.roadBank -> CivsStreetBank.samples(window, requireNotNull(source).verge)
+            window.finishStreet -> CivsStreetFinish.samples(requireNotNull(source).lanes)
+            else -> window.samples(building)
+        }
+        PlatformEdgeCapture(city, building, points)
     }
 
     internal fun checkAuthoredVegetationCell(city: Settlement, building: CivBuilding, block: Block, after: Material) {
@@ -884,7 +890,7 @@ class CivsWorld(
                 if (block.blockData.asString !in setOf(cell.before, cell.after)) rejectAt("world-changed", block)
                 if (!naturalTerraform(block)) rejectAt("autonomy-terrain", block)
             }
-            checkTerraformBlock(block, after, acceptedPlan = true)
+            checkTerraformBlock(block, after, acceptedPlan = true, route = terraform.route)
             var turfChanged = false
             val applied = if (cell.position in terraform.platformEdgeCells.orEmpty()) {
                 val current = block.blockData.asString

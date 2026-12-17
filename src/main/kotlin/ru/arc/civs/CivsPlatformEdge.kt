@@ -4,13 +4,15 @@ import com.google.gson.Gson
 import java.util.UUID
 import kotlin.math.abs
 
-enum class CivPlatformEdgeFace { NORTH, EAST, SOUTH, WEST, APRON, HALL_VERGE }
+enum class CivPlatformEdgeFace { NORTH, EAST, SOUTH, WEST, APRON, HALL_VERGE, STREET }
 
 data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, val last: Int, val maxJoinStep: Int = 1,
-    val contour: Boolean? = null, val streetCut: Boolean? = null) {
+    val contour: Boolean? = null, val streetCut: Boolean? = null, val slope: Boolean? = null) {
+    internal val roadBank: Boolean get() = slope == true
     internal val terrace: Boolean get() = streetCut == true
     internal val apron: Boolean get() = face == CivPlatformEdgeFace.APRON
     internal val hallVerge: Boolean get() = face == CivPlatformEdgeFace.HALL_VERGE
+    internal val finishStreet: Boolean get() = face == CivPlatformEdgeFace.STREET
     internal val curved: Boolean get() = contour == true
     internal fun axis(p: CivPosition) = if (face == CivPlatformEdgeFace.NORTH || face == CivPlatformEdgeFace.SOUTH) p.x else p.z
 
@@ -69,6 +71,17 @@ data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, 
     }
 
     internal fun check(building: CivBuilding) {
+        if (slope != null) {
+            edgeRequire(roadBank && contour == null && streetCut == null && maxJoinStep == 1 &&
+                building.type == BuildingType.TOWN_HALL && last.toLong() - first + 1 in 6..26, "platform-edge-window")
+            CivsStreetBank.checkAxis(building, this)
+            return
+        }
+        if (finishStreet) {
+            edgeRequire(building.type == BuildingType.TOWN_HALL && contour == null && streetCut == null && maxJoinStep == 1 &&
+                first >= 0 && last <= 65_535 && last.toLong() - first + 1 in 1..96, "platform-edge-window")
+            return
+        }
         edgeRequire(streetCut == null || terrace && !apron && !hallVerge && contour == null &&
             maxJoinStep == 2 && !building.type.isInfrastructure && building.type != BuildingType.TOWN_HALL, "platform-edge-window")
         if (hallVerge) {
@@ -94,6 +107,7 @@ data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, 
     internal fun point(building: CivBuilding, axis: Int, distance: Int, y: Int = building.anchor.y): CivPosition {
         val box = building.bounds
         return when (face) {
+            CivPlatformEdgeFace.STREET -> throw CivsRejection("platform-edge-window")
             CivPlatformEdgeFace.NORTH -> CivPosition(axis, y, box.min.z - distance)
             CivPlatformEdgeFace.EAST -> CivPosition(box.max.x + distance, y, axis)
             CivPlatformEdgeFace.SOUTH -> CivPosition(axis, y, box.max.z + distance)
@@ -155,12 +169,24 @@ data class CivPlatformEdgeReceipt(
             "platform-edge-source")
         val span = window.axes(building)
         edgeRequire((cut || window.maxJoinStep == 1) &&
-            (if (window.curved) profiles.size in 1..span.count() else profiles.size == span.count()) &&
+            (if (window.curved || window.finishStreet) profiles.size in 1..span.count() else profiles.size == span.count()) &&
             cells.size in 1..CivsPlatformEdge.WRITES && witnesses.size in 1..CivsPlatformEdge.WITNESSES, "platform-edge-size")
         val changes = cells.associateBy { it.position }
         val observed = witnesses.associateBy { it.position }
         edgeRequire(changes.size == cells.size && observed.size == witnesses.size &&
             changes.keys.none { it in observed }, "platform-edge-proof")
+        if (window.roadBank) {
+            val rim = profiles.map { it.firstOrNull() ?: throw CivsRejection("platform-edge-proof") }
+            val replay = CivsStreetBank.shape(building, window, sourceId, sourceProof, rim) { p ->
+                changes[p]?.before ?: observed[p]?.state ?: throw CivsRejection("platform-edge-proof")
+            }
+            edgeRequire(this == replay, "platform-edge-proof")
+            return
+        }
+        if (window.finishStreet) {
+            CivsStreetFinish.validate(building, this)
+            return
+        }
         if (window.hallVerge) {
             val rim = profiles.map { it.firstOrNull() ?: throw CivsRejection("platform-edge-proof") }
             val expected = CivsHallVerge.shape(city, building, window, sourceId, sourceProof, rim) { p ->
@@ -286,6 +312,17 @@ data class CivPlatformEdgeReceipt(
     internal fun proof(city: Settlement): String = CivsPlatformEdge.digest(listOf(city.id, city.worldId, city.owner, this))
 
     internal fun verifyRims(building: CivBuilding, source: CivPlatformEdgeSource) {
+        if (window.roadBank) {
+            edgeRequire(profiles.map { it.first() } == source.verge, "platform-edge-source")
+            val actual = witnesses.associate { it.position to it.state }
+            CivsStreetCut.verify(source.street) { p -> actual[p] ?: throw CivsRejection("platform-edge-proof") }
+            return
+        }
+        if (window.finishStreet) {
+            val edited = cells.mapTo(hashSetOf()) { it.position }
+            edgeRequire(source.lanes.filter { it in edited } == cells.map { it.position }, "platform-edge-source")
+            return
+        }
         if (window.apron) return
         if (window.hallVerge) {
             edgeRequire(profiles.map { it.first() } == source.verge, "platform-edge-source")
@@ -315,6 +352,8 @@ internal data class CivPlatformEdgeSource(
     val protected: Set<Long>,
     val verge: List<CivPosition> = emptyList(),
     val street: CivsStreetCut.Street? = null,
+    val lanes: List<CivPosition> = emptyList(),
+    val totalLanes: Int = 0,
 )
 
 internal object CivsPlatformEdge {
@@ -350,14 +389,21 @@ internal object CivsPlatformEdge {
         val id = CivsWarehouseRefit.retainedPlanId(building)
         val saved = plans.singleOrNull { it.id == id } ?: throw CivsRejection("platform-edge-source")
         val original = saved.building
-        val terrain = saved.terrain ?: throw CivsRejection("platform-edge-source")
+        val sameFamily = original.level in 1 until building.level &&
+            original.schematicId.endsWith("/level" + original.level) && building.schematicId.endsWith("/level" + building.level) &&
+            original.schematicId.substringBeforeLast('/') == building.schematicId.substringBeforeLast('/')
         val sameSchematic = original.level == building.level && original.schematicId == building.schematicId ||
             building.type == BuildingType.TOWN_HALL && original.level < building.level &&
-                original.schematicId.substringBeforeLast('/') == building.schematicId.substringBeforeLast('/')
+                original.schematicId.substringBeforeLast('/') == building.schematicId.substringBeforeLast('/') ||
+            window.terrace && building.type == BuildingType.BUILDER_HUT && sameFamily
         edgeRequire(saved.cityId == city.id && saved.worldId == city.worldId && !saved.adminPlacement &&
             saved.capturedSha256?.matches(PROOF) == true && original.id == building.id && original.type == building.type &&
             original.bounds == building.bounds && original.anchor == building.anchor && original.rotation == building.rotation &&
-            original.entrance == building.entrance && sameSchematic && terrain.groundY == building.anchor.y, "platform-edge-source")
+            original.entrance == building.entrance && sameSchematic, "platform-edge-source")
+        if (window.roadBank) return CivsStreetBank.source(city, building, window, saved, plans)
+        if (window.finishStreet) return CivsStreetFinish.source(city, building, window, saved, plans)
+        val terrain = saved.terrain ?: throw CivsRejection("platform-edge-source")
+        edgeRequire(terrain.groundY == building.anchor.y, "platform-edge-source")
         val rimColumns = (window.first..window.last).associateBy { axis ->
             window.point(building, axis, 0).let { civsTerrainKey(it.x, it.z) }
         }
@@ -375,8 +421,16 @@ internal object CivsPlatformEdge {
         val access = CivAutonomousAccess.from(city, plans)
         val street = if (window.hallVerge) CivsHallVerge.street(building, window, access) else null
         val road = if (window.terrace) {
-            edgeRequire(original.copy(phase = BuildingPhase.ACTIVE) == building, "platform-edge-source")
-            CivsStreetCut.street(city, building, window, access)
+            val exact = original.copy(phase = BuildingPhase.ACTIVE) == building
+            // A completed hut refit can keep the founding terrain and move its barrel.
+            // Both controls remain protected. Neither a missing one nor a moved wall is evidence.
+            val sameHut = building.type == BuildingType.BUILDER_HUT && original.control != null && building.control != null &&
+                original.phase in setOf(BuildingPhase.ACTIVE, BuildingPhase.CONSTRUCTING) &&
+                original.copy(phase = BuildingPhase.ACTIVE, control = building.control, production = building.production,
+                    level = building.level, schematicId = building.schematicId) == building
+            edgeRequire(exact || sameHut, "platform-edge-source")
+            val witness = CivsStreetCut.street(city, building, window, access)
+            if (exact) witness else witness.copy(proof = digest(listOf(witness.proof, original, building)))
         } else null
         val cap = if (window.apron) {
             edgeRequire(access.routes[building.id] == terrain.route, "platform-edge-source")
@@ -432,7 +486,7 @@ internal object CivsPlatformEdge {
     fun clearance(profile: List<CivPosition>, index: Int): Int {
         val floor = profile[index]
         // A bank can finish below an untouched higher surface without offering a climb to its top.
-        if (index == profile.lastIndex && floor.y - profile[index - 1].y > 1) return 0
+        if (index > 0 && index == profile.lastIndex && floor.y - profile[index - 1].y > 1) return 0
         return if (profile.getOrNull(index - 1)?.y == floor.y + 1 || profile.getOrNull(index + 1)?.y == floor.y + 1) 3 else 2
     }
 
@@ -493,6 +547,19 @@ internal object CivsPlatformEdge {
 
     fun plan(city: Settlement, building: CivBuilding, window: CivPlatformEdgeWindow, source: CivPlatformEdgeSource,
         native: Map<CivPosition, CivPlatformEdgeCell>): CivPlatformEdgeReceipt? {
+        if (window.roadBank) {
+            fun read(p: CivPosition) = native[p]?.data ?: throw CivsRejection("platform-edge-survey")
+            CivsStreetCut.verify(source.street, ::read)
+            val receipt = CivsStreetBank.shape(building, window, source.id, source.proof, source.verge, ::read)
+                ?: return null
+            for (cell in receipt.cells) {
+                val p = cell.position
+                edgeRequire(civsTerrainKey(p.x, p.z) !in source.protected, "platform-edge-reserved", p)
+                edgeRequire(native.getValue(p).dry, "platform-edge-liquid", p)
+            }
+            return receipt.also { it.validated(city); it.verifyRims(building, source) }
+        }
+        if (window.finishStreet) return CivsStreetFinish.plan(building, window, source, native)
         val grade = building.anchor.y
         val changes = linkedMapOf<CivPosition, CivPlanBlock>()
         val witnessed = linkedSetOf<CivPosition>()

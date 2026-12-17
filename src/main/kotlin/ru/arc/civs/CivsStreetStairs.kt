@@ -1,11 +1,36 @@
 package ru.arc.civs
 
-/** A new street has a continuous earth bed before it receives any stair.
+/** A rise has a continuous earth bed before it receives any stair.
  * The order retains one style marker. Rebuild the rows from its frozen plan
  * on the blueprint executor, including on restart. Older orders have no marker. */
 internal object CivsStreetStairs {
     const val BED = "minecraft:coarse_dirt"
+    const val PATH = "minecraft:dirt_path"
     val bill = mapOf("COBBLESTONE" to 3L)
+
+    fun dry(data: String) = data != "minecraft:ice" && !data.startsWith("minecraft:water") && !data.startsWith("minecraft:lava")
+
+    fun validPath(building: CivBuilding, cell: CivPlanBlock, route: List<CivPosition>,
+        profile: Map<Long, CivPosition>, farm: CivsAutonomousTerraform.FarmPlatform?, edge: Boolean): Boolean {
+        if (cell.after != PATH || route.lastOrNull() != building.entrance || !dry(cell.before)) return false
+        if (edge) return CivsStreetGrading.valid(building, route, cell)
+        val at = cell.position
+        val exit = route.first()
+        if (exit.x == at.x && exit.z == at.z) return false
+        return flatFloor(building, at, profile, farm)
+    }
+
+    /** Work from this route's already computed cross sections. A lowered path
+     * is a walking surface only, never generic fill or a foundation. Leave an
+     * entire high tread full-height until the paid stair stage can replace it. */
+    fun flatFloor(building: CivBuilding, p: CivPosition, profile: Map<Long, CivPosition>,
+        farm: CivsAutonomousTerraform.FarmPlatform?): Boolean {
+        if (building.level != 1 || building.type.isInfrastructure || p == building.control ||
+            profile[civsTerrainKey(p.x, p.z)] != p || CivsAutonomousGeometry.horizontalContains(building.bounds, p) ||
+            farm?.protects(p) == true) return false
+        fun lower(x: Int, z: Int) = (profile[civsTerrainKey(x, z)]?.y ?: p.y) < p.y
+        return !lower(p.x + 1, p.z) && !lower(p.x - 1, p.z) && !lower(p.x, p.z + 1) && !lower(p.x, p.z - 1)
+    }
 
     /** A pre-existing autonomous order signed for three-wide street batches. */
     private fun pausedStreet(city: Settlement, order: CivConstruction): Boolean =

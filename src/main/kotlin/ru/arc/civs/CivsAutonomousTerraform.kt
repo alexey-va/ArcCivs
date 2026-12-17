@@ -69,7 +69,7 @@ internal data class CivTerraformDraft(val building: CivBuilding, val columns: Li
     val route: List<CivPosition>, val groundY: Int, val access: CivAutonomousAccess = CivAutonomousAccess(),
     val waterFoundations: List<CivWaterFoundation> = emptyList(), val prepareControl: Boolean = false,
     val requiredGrass: List<CivPosition> = emptyList(), val paidGateFloors: List<CivPosition> = emptyList(),
-    val recheckRetainedFloor: CivPosition? = null)
+    val recheckRetainedFloor: CivPosition? = null, val finishStreet: Boolean = false)
 
 /** Exact native state; [supportSafe] permits retaining a solid block, never changing it. */
 internal data class CivTerraformCell(val position: CivPosition, val data: String, val safe: Boolean,
@@ -775,7 +775,9 @@ internal object CivsAutonomousTerraform {
                 }
             }
         }
-        val reserved = roadReservations(city, building, reservedShoulders)
+        val axes = roadReservations(city, building)
+        val reserved: (Long) -> Boolean = if (reservedShoulders.isEmpty()) axes
+            else { key -> key in reservedShoulders || axes(key) }
         if (unpaidTerrace(city, building) && city.inventory?.mode == CivStorageMode.PHYSICAL && reservedRoute == null) {
             // A route around the back of the block cannot repair a doorstep that
             // rises more than one block per step above its retained frontage.
@@ -1025,7 +1027,8 @@ internal object CivsAutonomousTerraform {
                 val farm = farmPlatform(building)
                 val crossings by lazy { CivsStreetGrading.gardenCrossings(city, building) }
                 val continuation by lazy { CivsStreetGrading.gardenContinuation(city, route) }
-                capture += CivsStreetGrading.append(city, route, surface, columns, banks, MAXIMUM_CAPTURE_CELLS - capture) { p, walk ->
+                capture += CivsStreetGrading.append(city, route, surface, columns, banks, MAXIMUM_CAPTURE_CELLS - capture,
+                    { key -> key in preferredRoads || axes(key) }) { p, walk ->
                     val key = civsTerrainKey(p.x, p.z)
                     key in profile || key in standing || key in protectedRoads || key in existingRoads || key in crossingRoadbed ||
                         (key in preferredRoads || reserved(key)) && !(walk && p in crossings ||
@@ -1063,7 +1066,8 @@ internal object CivsAutonomousTerraform {
             }
         }
         return CivTerraformDraft(building, columns.values.toList(), route, building.anchor.y, access, waterFoundations.toList(),
-            paidGateFloors = gateFloors.values.toList())
+            paidGateFloors = gateFloors.values.toList(),
+            finishStreet = reservedPlot && city.autonomy.plan.routes[building.id.toString()] == route)
     }
 
     /** Extend an artificial cut or fill into proven natural terrain. */
@@ -1161,7 +1165,9 @@ internal object CivsAutonomousTerraform {
         val result = linkedMapOf<CivPosition, CivPlanBlock>()
         // Earthworks prepare the complete walking ribbon. Grass between its lanes must
         // not depend on residents trampling it or a later upkeep trip to become a road.
-        val routeColumns = roadProfile(draft.route).keys
+        val profile = roadProfile(draft.route)
+        val routeColumns = profile.keys
+        val farm = if (draft.finishStreet) farmPlatform(draft.building) else null
         val bankFloors = CivsRoadTerraces.banks(draft.route).values.toSet()
         fun at(x: Int, y: Int, z: Int) = cells[CivPosition(x, y, z)] ?: throw CivsRejection("invalid-plan")
         fun rejectTerrain(cell: CivTerraformCell, stage: String): Nothing = throw CivsRejection("autonomy-terrain",
@@ -1316,7 +1322,12 @@ internal object CivsAutonomousTerraform {
                     else -> "minecraft:stone"
                 })
             }
-            if (civsTerrainKey(x, z) in routeColumns) change(at(x, ground, z), "minecraft:coarse_dirt")
+            if (civsTerrainKey(x, z) in routeColumns) {
+                val cap = at(x, ground, z)
+                val finish = draft.finishStreet && CivsStreetStairs.flatFloor(draft.building, cap.position, profile, farm) &&
+                    CivsStreetStairs.dry(cap.data)
+                change(cap, if (finish) CivsStreetStairs.PATH else CivsStreetStairs.BED)
+            }
             else if (CivPosition(x, ground, z) in bankFloors) change(at(x, ground, z), "minecraft:grass_block[snowy=false]")
             else if (draft.route.isNotEmpty() && column.surfaceY > ground &&
                 !CivsAutonomousGeometry.horizontalContains(draft.building.bounds, CivPosition(x, ground, z)))
@@ -1521,7 +1532,7 @@ internal object CivsAutonomousTerraform {
     private data class HorizontalOpen(val key: Long, val distance: Int)
 
     /** Only veto optional grading. An adopted road may not have a building or a journal yet. */
-    private fun roadReservations(city: Settlement, building: CivBuilding, shoulders: Set<Long> = emptySet()): (Long) -> Boolean {
+    private fun roadReservations(city: Settlement, building: CivBuilding): (Long) -> Boolean {
         val fixed = city.building(building.id)?.phase == BuildingPhase.ACTIVE || city.constructionOrder(building.id) != null
         val axes by lazy {
             val own = building.id.toString()
@@ -1530,7 +1541,7 @@ internal object CivsAutonomousTerraform {
                     for (p in route) add(civsTerrainKey(p.x, p.z))
             }
         }
-        return { fixed || it in shoulders || axes.contains(it) }
+        return { fixed || axes.contains(it) }
     }
 
     /** One immutable input family; every source depot shares its maps and each destination's reverse field. */
@@ -1979,5 +1990,5 @@ internal object CivsAutonomousTerraform {
 /** Only exact journaled centreline surfaces qualify; similarly coloured foundation fill does not. */
 internal fun CivTerraformPlan.preparedRouteSurfaces(): List<CivPlanBlock> {
     val surfaces = route.mapTo(hashSetOf()) { it.copy(y = it.y - 1) }
-    return blocks.filter { it.position in surfaces && it.after == "minecraft:coarse_dirt" }
+    return blocks.filter { it.position in surfaces && it.after in CivsWallApproachCleanup.FINISHES }
 }

@@ -230,12 +230,159 @@ class CivsTownGridTest : FunSpec({
             for (z in 7..9) {
                 val p = CivPosition(x, 64, z)
                 val entry = edits.getValue(p)
-                entry.after shouldBe CivsStreetStairs.BED
+                entry.after shouldBe "minecraft:dirt_path"
                 if (p in journal.platformEdgeCells.orEmpty()) CivsStreetGrading.valid(draft.building, road, entry) shouldBe true
             }
             val border = edits.getValue(CivPosition(x, 64, 6))
             border.after shouldBe "minecraft:andesite"
             CivsStreetGrading.valid(draft.building, road, border.copy(after = CivsStreetStairs.BED)) shouldBe false
+            CivsStreetGrading.valid(draft.building, road, border.copy(after = CivsStreetStairs.PATH)) shouldBe false
+        }
+        // A later order leaves through the other side. Its three path blocks are
+        // paid, although none of them is inside the builder's route profile.
+        val outside = (-1..1).map { CivPosition(-2 * road[9].x, 64, 8 + it) }
+        val active = initial.copy(buildings = town.buildings + shop.copy(phase = BuildingPhase.ACTIVE),
+            constructionQueue = emptyList())
+        val capture = CivPlacementPlan(shop.id, town.id, town.worldId, draft.building,
+            listOf(CivPlanBlock(shop.bounds.min, "minecraft:air", "minecraft:stone")), "a".repeat(64), journal)
+        val access = CivAutonomousAccess.from(active, listOf(capture))
+        val surveyed = surface.copy(columns = surface.columns + journal.blocks.filter { it.after == CivsStreetStairs.PATH }
+            .associate { civsTerrainKey(it.position.x, it.position.z) to CivTerrainSurfaceColumn(64, false, dirtPath = true) })
+        val garden = CivsHallGarden.template
+        val templates = sizes.keys.associateWith { val b = shape(it); b to b } +
+            mapOf(hall.type to (hall to hall), garden.type to (garden to garden))
+        val next = CivsSettlementPlans.prepareDevelopmentGrowth(active, templates, surveyed, access,
+            listOf(hall.type, shop.type, BuildingType.HOUSE), null, emptyList(), grid)
+        val house = next.plots.first { it.building.type == BuildingType.HOUSE }.building
+        val branch = next.routes.getValue(house.id.toString())
+        branch.contains(outside[1].copy(y = 65)) shouldBe true
+        val queued = active.copy(autonomy = active.autonomy!!.copy(plan = next),
+            buildings = active.buildings + house, constructionQueue = listOf(house.id))
+        fun second(proof: CivAutonomousAccess) = CivsAutonomousTerraform.draft(queued,
+            CivTerraformOption(house.copy(phase = BuildingPhase.CONSTRUCTING), 0), surveyed, proof, reservedRoute = branch)
+        val continued = second(access)
+        continued.columns.single { it.x == outside[1].x && it.z == outside[1].z }.preserve shouldBe true
+        val unsigned = capture.copy(terrain = journal.copy(blocks = journal.blocks.filterNot { it.position in outside },
+            platformEdgeCells = journal.platformEdgeCells.orEmpty() - outside.toSet()))
+        for (invalid in listOf(unsigned, capture.copy(adminPlacement = true), capture.copy(capturedSha256 = null))) {
+            val refusal = runCatching { second(CivAutonomousAccess.from(active, listOf(invalid))) }.exceptionOrNull()
+            (refusal as? CivsRejection)?.reason shouldBe "autonomy-terrain"
+        }
+        // The new path is never evidence for breaking an old andesite curb.
+        val donor = CivRetainedPlanSource.from(capture)
+        outside.none { civsTerrainKey(it.x, it.z) in donor.pavedWalks } shouldBe true
+    }
+
+    test("a first order keeps the outside of its T but leaves each planned street and driveway three lanes") {
+        val small = hall.copy(bounds = CivBox(CivPosition(-4, 0, -24), CivPosition(4, 13, -1)))
+        val blocks = requireNotNull(CivsQuarterPacking.plan(small, sizes))
+        val garden = CivsHallGarden.template
+        val templates = sizes.keys.associateWith { val b = shape(it); b to b } +
+            mapOf(small.type to (small to small), garden.type to (garden to garden))
+        for (turn in 0..3) {
+            val b = CivsSettlementPlans.at(small, CivPosition(0, 64, 0), turn * 90)
+            val city = town.copy(buildings = listOf(b))
+            val front = CivsAutonomousGeometry.frontage(b)
+            fun at(x: Int, z: Int) = CivPosition(b.entrance.x + x * front.z + z * front.x, 64,
+                b.entrance.z - x * front.x + z * front.z)
+            val surface = settlementPlanSurface(city)
+            for (type in listOf(BuildingType.BUILDER_HUT, BuildingType.HOUSE, BuildingType.QUARRY, BuildingType.FORESTER)) {
+                val plan = CivsSettlementPlans.prepareDevelopmentGrowth(city, templates, surface,
+                    CivAutonomousAccess(), listOf(small.type, type), null, emptyList(), blocks)
+                val site = plan.plots.single { it.building.type == type }.building
+                val initial = city.copy(autonomy = city.autonomy!!.copy(plan = plan, layoutHalfWidth = plan.halfWidth),
+                    buildings = city.buildings + site, constructionQueue = listOf(site.id))
+                val road = plan.routes.getValue(site.id.toString())
+                // The built apron has width. Only street axes get the two extra side lanes.
+                val standing = CivAutonomousAccess().standing(initial, site.id)
+                val draft = CivsAutonomousTerraform.draft(initial,
+                    CivTerraformOption(site.copy(phase = BuildingPhase.CONSTRUCTING), 0), surface, reservedRoute = road,
+                    reservedShoulders = standing.keys)
+                val cells = buildMap {
+                    for (c in draft.columns) for (y in c.supportY..maxOf(c.surfaceY, c.groundY) + 2) {
+                        val p = CivPosition(c.x, y, c.z)
+                        put(p, CivTerraformCell(p, if (y <= 64) "minecraft:dirt" else "minecraft:air", true, y <= 64, y > 64))
+                    }
+                }
+                val stones = CivsAutonomousTerraform.materialize(draft, cells).blocks
+                    .filter { it.after == "minecraft:andesite" }.mapTo(hashSetOf()) { it.position }
+                val future = plan.routes.values.flatMapTo(hashSetOf()) { CivsAutonomousTerraform.roadProfile(it).keys }
+                stones.filter { civsTerrainKey(it.x, it.z) in future } shouldBe emptyList()
+                for (x in listOf(-2, 2)) for (z in 1..6) (at(x, z) in stones) shouldBe true
+                for (i in -1..1) {
+                    (at(i, 10) in stones) shouldBe true
+                    for (x in listOf(-2, 2)) (at(x, 8 + i) in stones) shouldBe false
+                    if (type == BuildingType.QUARRY) for (z in listOf(6, 10)) {
+                        (at(blocks.x[2] + i, z) in stones) shouldBe false
+                        for (offset in listOf(-2, 2)) (at(blocks.x[2] + offset, z) in stones) shouldBe true
+                    }
+                    if (type == BuildingType.FORESTER) {
+                        (at(-16 + i, 10) in stones) shouldBe false // builder's future turn
+                        (at(-22 + i, 6) in stones) shouldBe false // quarter park
+                    }
+                }
+            }
+        }
+    }
+
+    test("a low back corner does not hold a rising avenue below both verges until the second doorway") {
+        // Local east arm of a hillside settlement. Facing houses share one landing across x=29..36.
+        val homes = listOf(CivTownLot(BuildingType.HOUSE, 5, 28, -14, 37, 5, 0),
+            CivTownLot(BuildingType.HOUSE, 8, 28, 11, 37, 30, 2))
+        val layout = CivTownGrid(listOf(-66, -39, 24, 67), listOf(-69, -42, 8, 67), homes,
+            listOf(CivTownLink(34, 6, 34, 8), CivTownLink(31, 10, 31, 8)))
+        layout.validate()
+        val h = hall.copy(bounds = CivBox(CivPosition(-12, 0, -21), CivPosition(13, 16, -1)))
+        for (rotation in 0..3) {
+            val b = CivsSettlementPlans.at(h, CivPosition(0, 67, 0), rotation * 90)
+            val front = CivsAutonomousGeometry.frontage(b)
+            fun at(x: Int, z: Int = 8) = CivPosition(b.entrance.x + x * front.z + z * front.x, 68,
+                b.entrance.z - x * front.x + z * front.z)
+            fun key(p: CivPosition) = civsTerrainKey(p.x, p.z)
+            val line = (0..8).map { at(0, it) } + (1..76).map { at(it) }
+            val target = shape(BuildingType.QUARRY).copy(entrance = at(76).copy(y = 75))
+            val ground = settlementPlanSurface(town).columns.toMutableMap()
+            for (x in 0..76) for (z in 6..10) {
+                val y = when (x) {
+                    in 17..25 -> 66
+                    28 -> 68
+                    29, 30 -> 69
+                    in 31..38 -> 70
+                    in 39..69 -> 71
+                    in 70..72 -> 72
+                    in 73..75 -> 73
+                    76 -> 74
+                    else -> 67
+                }
+                ground[key(at(x, z))] = CivTerrainSurfaceColumn(y, true)
+            }
+            for (z in 0..5) ground[key(at(0, z))] = CivTerrainSurfaceColumn(67, true)
+            val samples = listOf(66, 67, 66, 68, 70, 68, 69, 71, 71, 69, 70, 70, 70, 70, 71, 70, 71, 74).iterator()
+            for (plot in homes) for (x in listOf(28, 32, 37))
+                for (z in listOf(plot.minZ, (plot.minZ + plot.maxZ) / 2, plot.maxZ))
+                    ground[key(at(x, z))] = CivTerrainSurfaceColumn(samples.next(), true)
+            fun road(pins: Map<Long, CivPosition> = emptyMap()): List<CivPosition> {
+                val grade = CivsTownBlocks(b, layout).grade(CivTerrainSurface(-64, 320, ground), 68)
+                return requireNotNull(grade.street(line, target, 68, pins, emptySet(), emptyMap()))
+            }
+            val path = road()
+            path.take(11) shouldBe line.take(11)
+            path.drop(8 + 29).take(8).map { it.y }.distinct() shouldBe listOf(69)
+            val floors = CivsAutonomousTerraform.roadProfile(path).mapValues { it.value.y }
+            for ((low, high) in path.zipWithNext()) {
+                (high.y - low.y in 0..1) shouldBe true
+                if (high.y == low.y) continue
+                val dx = low.x - high.x
+                val dz = low.z - high.z
+                for (lane in -1..1) {
+                    val floor = CivPosition(high.x + lane * dz, high.y - 1, high.z - lane * dx)
+                    CivsSettlementLayout.pathPavement(floor, floors, town.style) shouldBe CivsSettlementLayout.pathStair(town.style, dx, dz)
+                }
+            }
+            val paid = at(34).copy(y = 67)
+            road(mapOf(key(paid) to paid))[8 + 34] shouldBe paid
+            ground[key(at(34, 6))] = CivTerrainSurfaceColumn(66, true)
+            road()[8 + 34] shouldBe paid
         }
     }
 

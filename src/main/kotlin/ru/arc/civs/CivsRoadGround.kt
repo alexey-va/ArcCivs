@@ -131,7 +131,7 @@ internal object CivsRoadGrounds {
         fun delta(x: Int, feet: Int, z: Int): Int {
             val p = CivPosition(x, feet - 1, z)
             val cap = edits[p] ?: return 0
-            if (cap.after != "minecraft:coarse_dirt" || profile[civsTerrainKey(x, z)] != p) return 0
+            if (cap.after !in CivsWallApproachCleanup.FINISHES || profile[civsTerrainKey(x, z)] != p) return 0
             if (emptyOrCover(cap.before)) {
                 // Filling stops at the first bearing surface. The actual support is checked again on site.
                 var depth = 1

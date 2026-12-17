@@ -17,7 +17,20 @@ internal object CivsStreetCut {
         val owners = access.publicRoutes(city).filterValues { route ->
             CivsAutonomousTerraform.roadProfile(route).keys.any { it in strip }
         }
-        val (id, route) = owners.entries.singleOrNull() ?: throw CivsRejection("platform-edge-street")
+        // Each overlapping owner must independently prove this entire cross-section,
+        // including the grade and direction of every stair. Never join partial claims.
+        val streets = owners.toSortedMap().map { (id, route) ->
+            witnessedStreet(city, building, window, access, id, route)
+        }
+        val first = streets.firstOrNull() ?: throw CivsRejection("platform-edge-street")
+        if (streets.size == 1) return first
+        edgeRequire(streets.all { it.tread == first.tread }, "platform-edge-street")
+        return Street(CivsPlatformEdge.digest(streets.map { it.proof }), first.tread)
+    }
+
+    private fun witnessedStreet(city: Settlement, building: CivBuilding, window: CivPlatformEdgeWindow,
+        access: CivAutonomousAccess, id: java.util.UUID, route: List<CivPosition>): Street {
+        val span = window.first..window.last
         val owner = access.sharedRoadCaptures[id] ?: throw CivsRejection("platform-edge-street")
         edgeRequire(id != building.id && owner.sameLevel && owner.source == city.building(id) &&
             !owner.source.type.isInfrastructure && route == access.routes[id], "platform-edge-street")

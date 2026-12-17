@@ -324,7 +324,7 @@ into dirt. Accept this support only under an exact installed tread. An empty
 stair position still requires the original street surface.
 
 For existing artificial edges, the console can preview a single bounded repair
-with `civs repair-platform-edge preview <city> <building> <face> <first> <last> [1|2|3|contour|terrace]`.
+with `civs repair-platform-edge preview <city> <building> <face> <first> <last> [1|2|3|contour|terrace|slope]`.
 Use two UUIDs or an exact pair such as `name:Auto2 type:BUILDER_HUT`.
 Each selector must match exactly one record, including at apply time.
 The proof includes the original identifiers. A dry cut may remove a single
@@ -349,6 +349,25 @@ the four to six blocks of rise into three steps, rounding down toward the
 yard. A rise of five becomes 1, 2, 2. This is a landscaped slope. Residents
 still use the stairs on the street. A queued alignment, an old route, a
 reserved port or a change in the confirmed owner can veto the repair.
+Multiple retained streets must each prove the full span with identical
+treads. A hut with a moved control still needs both control records, the
+same footprint and a fresh proof binding the original and current building.
+
+For a completed hall, a compass face with `slope` selects 6 to 26 rows
+along the straight cross street, including two unmodified terminal rows.
+Supply world X values for north or south, world Z for east or west.
+The signed route supplies all three walking lanes. Only the natural hillside
+outside them may be cut, at most four columns deep. Rejoin the retained
+surface within one step on either axis. A single ridge between a stair
+and a lower yard can meet the stair flush. Native treads, reservations and
+the recorded state of each changed cell are checked again during replay.
+
+For a completed hall, `street <first> <last>` previews a zero-based page
+of up to 96 legacy level lanes, ordered outwards from the intersection.
+It finishes only the confirmed bed at the same grade or the exact public
+threshold of a signed walk. A permanent hole, curb or step needs its own
+repair. `skipped` counts excluded native cells on the selected page.
+
 Use `apron` instead of the face and coordinates to preview retirement of the six
 surplus cells of a raised side entrance. Apply repeats the preview with
 `apply` and the returned proof as the final argument. It requires the retained
@@ -2241,9 +2260,12 @@ After the native writes, check the affected chunks again before publishing
 the new walk and retiring the receipt. The two passes each save at most one
 loaded holder per tick. Ordinary surface maintenance keeps its RAM checkpoint.
 
-On a new, reserved physical street the builder first finishes a continuous
-coarse dirt bed. Where the accepted survey covers all three new caps, a
-straight stair row is then a construction stage before the first schematic
+On a new, reserved physical street the builder finishes level lanes as dirt
+paths in the existing cut/fill pass. The three lanes at a junction stay open
+across the whole entry, including side lanes reserved for later streets. Only
+the outside edge gets a curb. A rising row keeps its continuous coarse dirt
+bed until all three stairs can be built. Where the accepted survey covers
+all three new caps, a straight stair row is a construction stage before the first schematic
 block. Three COBBLESTONE now pay for that row in one stage instead of three
 later one-column repairs. Money, premium currency and rewards are unchanged.
 Check the entire row before requesting payment and again after the worker
@@ -2254,6 +2276,11 @@ three blocks in their one or two chunks. A transient failure retries the same
 paid row after five seconds. On runtimes without that persistence adapter,
 new orders leave stair installation to grouped maintenance. An unmarked older
 order keeps its original batch indices and material bill.
+For N new flat caps this replaces up to N one-stone finishing repairs with
+zero, leaving that much cobblestone available for other settlement orders.
+The change creates no items and pays players 0 Vault coins and 0 tokens both
+before and after. Ordinary repair, reinforcement, contracts and shop sales
+keep their existing terms. An existing order still uses its saved surface.
 The hall preserves its authored yard axis inside the plot. A signed avenue
 owns the flight from the high tread onwards, including on a descent. Its
 first two flat rows meet the hall without moving the street when it opens.
@@ -2267,6 +2294,11 @@ does not reserve a worker or supersede the shared eight-probe budget.
 During the first build of a reserved street, a straight eight-step start from
 the hall can add an andesite walk on each side of the three-wide road. This
 follows level sections of the first 32 steps of the axis and its cross street.
+Farther out, through step 64, use the remaining budget to trim high natural
+soil along the straight cross street. Leave the first grass row one block
+above the road. New houses can lift a shared landing by at most two blocks
+over the lowest sample, bounded by the median of nine dry terrain samples
+and the lower of the two verges. Existing paid grades remain fixed.
 Secondary turns never widen. Beside the common stairs, grade the cheeks with
 grass instead of laying a stone strip. Return to natural soil one step per row.
 The usual cut or fill is at most five blocks. Only the first four rows beside

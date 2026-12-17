@@ -247,7 +247,10 @@ internal data class CivAutonomousAccess(val routes: Map<UUID, List<CivPosition>>
                 pavedWalks = buildSet {
                     for (id in routes.keys) {
                         val source = retained.getValue(id)
-                        if (!source.adminPlacement && source.capturedSha256 != null) addAll(source.pavedWalks)
+                        if (!source.adminPlacement && source.capturedSha256 != null) {
+                            addAll(source.pavedWalks)
+                            addAll(source.pavedEntries)
+                        }
                     }
                 })
         }

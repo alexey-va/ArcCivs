@@ -7,6 +7,8 @@ internal data class CivStreetEdge(val parent: CivPosition, val surface: String, 
 
 internal object CivsStreetGrading {
     private const val LENGTH = 32
+    // Outside the civic centre only taper high natural banks, never widen a walk or add a curb.
+    private const val BANK_END = 64
     private const val MAX_READS = 640
     private const val BANK_WIDTH = CivsTownStreets.MAX_GRADING + 1
     private val soil = CivsTerrainPolicy.PLATFORM_EDGE_GROUND.mapTo(hashSetOf()) { "minecraft:${it.name.lowercase()}" }
@@ -113,16 +115,16 @@ internal object CivsStreetGrading {
         val side = (p.x.toLong() - start.x) * dz - (p.z.toLong() - start.z) * dx
         val along = (p.x.toLong() - start.x) * dx + (p.z.toLong() - start.z) * dz
         val axial = abs(side) in 2L..8L && along in 1L..LENGTH.toLong()
-        val transverse = abs(along - cross) in 2L..6L && abs(side) in 1L..(LENGTH - cross).toLong()
+        val transverse = abs(along - cross) in 2L..6L && abs(side) in 1L..(BANK_END - cross).toLong()
         val past = along - cross
         val corner = past in 1L..6L && abs(side) <= 6L && maxOf(past, abs(side)) >= 2L
         val apron = abs(past) <= BANK_WIDTH && abs(side) - (route.lastIndex - 2 - cross) in 1L..BANK_WIDTH.toLong()
         if (!axial && !transverse && !corner && !apron) return false
         if (!CivsTownStreets.matchesLead(route, dx, dz)) return false
-        fun dryCut(floor: Int, width: Int): Boolean {
-            val depth = p.y.toLong() - (floor + width - 2)
+        fun dryCut(floor: Int, width: Int, rise: Int = 0): Boolean {
+            val depth = p.y.toLong() - (floor + width - 2 + rise)
             val ground = cell.before.substringBefore('[') in soil
-            val maxCut = CivsTownStreets.MAX_GRADING + 2L - width
+            val maxCut = CivsTownStreets.MAX_GRADING + 2L - width - rise
             return when (cell.after) {
                 CivsEntrancePath.GRASS -> ground && depth == 0L
                 "minecraft:air" -> ground && depth in 1L..maxCut ||
@@ -143,6 +145,7 @@ internal object CivsStreetGrading {
             if (index >= route.lastIndex) return false
             val r = route[index]
             if (r.x != x || r.z != z || width > CivsTownStreets.gradeLimit(index) + 1) return false
+            if (index > LENGTH) return arm && straight(route, index) && dryCut(r.y - 1, width, rise = 1)
             val level = r.y == route[index - 1].y && r.y == route[index + 1].y
             if (!level && index > cross) return arm && dryCut(r.y - 1, width)
             val relative = p.y.toLong() - (r.y - 1)
@@ -152,8 +155,8 @@ internal object CivsStreetGrading {
             val cover = CivsAutonomousTerraform.hallCover(cell.before)
             val max = CivsTownStreets.gradeLimit(index)
             return when (cell.after) {
-                "minecraft:andesite", CivsStreetStairs.BED -> level && width == 2 && relative == 0L &&
-                    (empty || cover || old in soil) && (cell.after != CivsStreetStairs.BED ||
+                "minecraft:andesite", CivsStreetStairs.BED, CivsStreetStairs.PATH -> level && width == 2 && relative == 0L &&
+                    (empty || cover || old in soil) && (cell.after == "minecraft:andesite" ||
                         abs(side) == 2L && abs(along - cross) <= 1L)
                 "minecraft:grass_block[snowy=false]" -> (width > 2 || !level) && abs(relative) <= distance && (empty || cover || old in soil)
                 "minecraft:dirt" -> (empty || cover) && relative in -distance - max + 1 until distance
@@ -174,6 +177,13 @@ internal object CivsStreetGrading {
                 start.x + cross * dx + side.toInt() * dz, start.z + cross * dz - side.toInt() * dx, arm = true)
     }
 
+    private fun straight(route: List<CivPosition>, i: Int): Boolean {
+        val a = route[i - 1]
+        val b = route[i]
+        val c = route[i + 1]
+        return b.x - a.x == c.x - b.x && b.z - a.z == c.z - b.z
+    }
+
     /**
      * Widen the initial straight avenue and the arms of its square. Beyond the
      * last stair only trim high soil. The stair builder owns the walking lanes.
@@ -181,12 +191,33 @@ internal object CivsStreetGrading {
      */
     fun append(city: Settlement, route: List<CivPosition>, surface: CivTerrainSurface,
         columns: MutableMap<Long, CivTerraformColumn>, banks: Map<Long, CivPosition>, budget: Long,
-        blocked: (CivPosition, Boolean) -> Boolean): Long {
+        reservedAxis: (Long) -> Boolean = { false }, blocked: (CivPosition, Boolean) -> Boolean): Long {
         val hall = city.buildings.firstOrNull { it.type == BuildingType.TOWN_HALL } ?: return 0
         val exit = hall.entrance
         val front = CivsAutonomousGeometry.frontage(hall)
         val cross = CivsTownStreets.CROSS
         if (route.firstOrNull() != exit || !CivsTownStreets.matchesLead(route, front.x, front.z)) return 0
+        val grid = city.autonomy?.plan?.grid
+        val parks = grid?.parks?.map { lot ->
+            CivsGridStreets.frontage(grid, lot, -CivsTownGreen.template(lot).bounds.min.x)
+        }.orEmpty()
+        fun reservedApproach(px: Int, pz: Int): Boolean {
+            for (dx in -1..1) for (dz in -1..1)
+                if (reservedAxis(civsTerrainKey(px + dx, pz + dz))) return true
+            return false
+        }
+        // A later order owns all three lanes, including each wing beside a reserved centre.
+        // The grid already knows its streets and doors before those orders have a route.
+        fun entry(px: Int, pz: Int): Boolean {
+            if (grid != null) {
+                val x = (px - exit.x) * front.z - (pz - exit.z) * front.x
+                val z = (px - exit.x) * front.x + (pz - exit.z) * front.z
+                if (abs(z - cross) == 2 && grid.x.any { abs(x - it) <= 1 } ||
+                    grid.links.any { abs(x - it.x) <= 1 && abs(z - it.z) <= 1 } ||
+                    parks.any { abs(x - it.x) <= 1 && abs(z - it.z) <= 1 }) return true
+            }
+            return reservedApproach(px, pz)
+        }
         var reads = 0L
         val limit = minOf(budget, MAX_READS.toLong())
         fun extend(parent: CivPosition, px: Int, pz: Int, width: Int, step: Int, pave: Boolean,
@@ -197,22 +228,24 @@ internal object CivsStreetGrading {
             if (!native.loaded || !native.natural || native.dirtPath || native.waterTopY != null ||
                 native.topY != native.groundY) return null
             val floor = native.groundY
-            val grade = if (width == 2) parent.y else floor.coerceIn(parent.y - 1, parent.y + 1)
+            val rise = if (step > LENGTH) 1 else 0
+            val grade = if (width == 2) parent.y + rise else floor.coerceIn(parent.y - 1, parent.y + 1)
             // The outside step cannot take another five blocks off an ever-rising hill.
-            if (cutOnly && floor - grade !in 1..(CivsTownStreets.MAX_GRADING + 2 - width)) return null
+            if (cutOnly && floor - grade !in 1..(CivsTownStreets.MAX_GRADING + 2 - width - rise)) return null
             if ((!pave || width > 2) && grade == floor || abs(grade - floor) > CivsTownStreets.gradeLimit(step) ||
                 minOf(grade, floor) <= surface.minHeight || maxOf(grade, floor) + 2 >= surface.maxHeight) return null
             val target = CivPosition(px, grade, pz)
-            if (blocked(target, width == 2 && pave)) return null
+            if (blocked(target, width == 2 && pave) || step > LENGTH && reservedApproach(px, pz)) return null
             val size = abs(grade - floor) + 3
             if (reads + size > limit || columns.size >= CivsAutonomousTerraform.MAXIMUM_SURFACE_COLUMNS) return null
             // The grid has a through street in front of the hall. Even if the first
             // building turns away, leave its three lanes open on the opposite side.
             val finish = when {
                 !pave || width > 2 -> CivsEntrancePath.GRASS
-                city.autonomy?.plan?.grid != null &&
+                grid != null &&
                     abs((px - exit.x) * front.z - (pz - exit.z) * front.x) == 2 &&
-                    abs((px - exit.x) * front.x + (pz - exit.z) * front.z - cross) <= 1 -> CivsStreetStairs.BED
+                    abs((px - exit.x) * front.x + (pz - exit.z) * front.z - cross) <= 1 -> CivsStreetStairs.PATH
+                entry(px, pz) -> return null
                 else -> "minecraft:andesite"
             }
             columns[key] = CivTerraformColumn(px, pz, grade, floor, floor, supportY = minOf(floor, grade),
@@ -240,7 +273,7 @@ internal object CivsStreetGrading {
         }
         // Existing sidewalks and the main junction get the first claim on the 640 reads.
         // Use the remainder only to cut high soil beside a transverse flight and its last turn.
-        for (cutOnly in listOf(false, true)) for (i in 1..minOf(LENGTH, route.lastIndex - 1)) {
+        for (cutOnly in listOf(false, true)) for (i in 1..minOf(if (cutOnly) BANK_END else LENGTH, route.lastIndex - 1)) {
             if (reads + 3 > limit) break
             val p = route[i]
             val x = p.x - exit.x
@@ -249,8 +282,9 @@ internal object CivsStreetGrading {
             val side = x * front.z - z * front.x
             val axial = depth == i && side == 0
             if (!axial && (depth != cross || abs(side) != i - cross)) break
-            val level = route[i - 1].y == p.y && route[i + 1].y == p.y
-            if ((!level && i > cross) != cutOnly || cutOnly && axial) continue
+            val far = i > LENGTH
+            val level = !far && route[i - 1].y == p.y && route[i + 1].y == p.y
+            if ((!level && i > cross) != cutOnly || cutOnly && axial || far && !straight(route, i)) continue
             for (sign in listOf(-1, 1)) {
                 val dx = sign * if (axial) front.z else front.x
                 val dz = sign * if (axial) -front.x else front.z
@@ -269,7 +303,7 @@ internal object CivsStreetGrading {
                 val key = civsTerrainKey(parent.x + dx, parent.z + dz)
                 val bank = banks[key]
                 val owned = columns[key]
-                val first = if (bank != null && bank.y == parent.y && owned != null && !owned.preserve &&
+                val first = if (!far && bank != null && bank.y == parent.y && owned != null && !owned.preserve &&
                     owned.streetEdge == null && owned.groundY == bank.y && !blocked(bank, level)) {
                     parent = bank
                     3

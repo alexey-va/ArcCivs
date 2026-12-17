@@ -45,17 +45,26 @@ internal class CivsPlatformEdgeMaintenance(
                 val acceptedSource = requireNotNull(source)
                 runCatching {
                     checkCurrent()
-                    world.capturePlatformEdge(city, building, window).thenApplyAsync({
-                        CivsPlatformEdge.plan(city, building, window, acceptedSource, it)
+                    world.capturePlatformEdge(city, building, window, acceptedSource).thenApplyAsync({
+                        val receipt = CivsPlatformEdge.plan(city, building, window, acceptedSource, it)
+                        val finished = acceptedSource.lanes.count { p -> it.getValue(p).data == CivsStreetStairs.PATH }
+                        receipt to finished
                     }, executor)
-                }.getOrElse { finish(failure = it); return@sourceReady }.whenCompleteSync(tasks) planReady@ { receipt, problem ->
+                }.getOrElse { finish(failure = it); return@sourceReady }.whenCompleteSync(tasks) planReady@ { survey, problem ->
                     if (problem != null) { finish(failure = problem); return@planReady }
                     runCatching {
                         checkCurrent()
+                        val (receipt, finished) = requireNotNull(survey)
+                        val pending = receipt?.cells.orEmpty().size
+                        val skipped = acceptedSource.lanes.size - finished - pending
                         val summary = mapOf("city" to city.id, "building" to building.id, "window" to window,
-                            "revision" to city.revision, "changed_cells" to receipt?.cells.orEmpty().size)
+                            "revision" to city.revision, "changed_cells" to pending) +
+                            if (window.finishStreet) mapOf("eligible_lanes" to acceptedSource.totalLanes,
+                                "page_size" to acceptedSource.lanes.size, "already_finished" to finished, "skipped" to skipped)
+                            else emptyMap()
                         if (receipt == null) {
-                            finish(summary + ("state" to "current"))
+                            edgeRequire(!(window.finishStreet || window.roadBank) || applyProof == null, "platform-edge-stale-preview")
+                            finish(summary + ("state" to if (window.finishStreet && skipped > 0) "skipped" else "current"))
                             return@planReady
                         }
                         val proof = receipt.proof(city)
@@ -64,7 +73,8 @@ internal class CivsPlatformEdgeMaintenance(
                             emptyList(), worldChanges = receipt.cells, platformEdge = receipt).validated()
                         requirePlatformEdgeNative(validateNative(tx, fresh = true))
                         val preview = summary + mapOf("proof" to proof, "source" to receipt.sourceId, "profiles" to receipt.profiles,
-                            "join_step" to receipt.profiles.maxOf { kotlin.math.abs(it.last().y - it[it.lastIndex - 1].y) },
+                            "join_step" to if (window.finishStreet) 0 else
+                                receipt.profiles.maxOf { kotlin.math.abs(it.last().y - it[it.lastIndex - 1].y) },
                             "after_materials" to receipt.cells.groupingBy { it.after.substringBefore('[') }.eachCount().toSortedMap())
                         if (applyProof == null) {
                             finish(preview + ("state" to "preview"))
@@ -159,7 +169,8 @@ internal class CivsPlatformEdgeMaintenance(
                 edgeRequire(data.asString == cell.before || !fresh && data.asString == cell.after, "platform-edge-world-changed", p)
                 val target = Bukkit.createBlockData(cell.after)
                 edgeRequire(CivsTerrainPolicy.naturalTerraform(block) ||
-                    receipt.window.apron && data.asString == CivsRetiredApron.PATH, "platform-edge-obstructed", p)
+                    (receipt.window.apron || receipt.window.finishStreet && !fresh) &&
+                        data.asString == CivsRetiredApron.PATH, "platform-edge-obstructed", p)
                 edgeRequire(world.canModify(city.owner, block, target.material), "lands-denied", p)
                 for (near in CivsPlatformEdge.neighbors(p)) {
                     val neighbor = read(near)
@@ -172,7 +183,8 @@ internal class CivsPlatformEdgeMaintenance(
                     val block = read(floor)
                     // A dry retained tread may describe the read-only street edge. The native
                     // base of each filled column is checked separately and must be solid soil.
-                    edgeRequire(receipt.window.hallVerge && index == 0 && CivsTerrainPolicy.routeTerraformSupport(block) ||
+                    edgeRequire((receipt.window.hallVerge || receipt.window.roadBank) && index == 0 &&
+                        CivsTerrainPolicy.routeTerraformSupport(block) ||
                         receipt.window.apron && index == 0 && block.blockData.asString == CivsRetiredApron.PATH ||
                         CivsTerrainPolicy.fullTerraformSupport(block) && !block.type.hasGravity(),
                         "platform-edge-support", floor)
@@ -181,7 +193,8 @@ internal class CivsPlatformEdgeMaintenance(
                     val p = floor.copy(y = floor.y + dy)
                     val block = read(p)
                     edgeRequire(p in changes || block.type.isAir ||
-                        block.type in CivsTerrainPolicy.AUTONOMOUS_PLANTS && CivsTerrainPolicy.passableTerraform(block),
+                        !receipt.window.finishStreet && block.type in CivsTerrainPolicy.AUTONOMOUS_PLANTS &&
+                            CivsTerrainPolicy.passableTerraform(block),
                         "platform-edge-clearance", p)
                 }
             }

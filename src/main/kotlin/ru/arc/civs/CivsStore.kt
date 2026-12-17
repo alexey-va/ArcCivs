@@ -1350,6 +1350,8 @@ class CivsStore(
                     building.level == 1 && building.phase == BuildingPhase.CONSTRUCTING &&
                     plan.capturedSha256 != null && !plan.adminPlacement && terrain.groundY == building.anchor.y))
             val terrainCoordinates = hashSetOf<CivPosition>()
+            var street: Map<Long, CivPosition>? = null
+            var streetFarm = farmPlatform
             terrain.blocks.forEach { cell ->
                 requireSafePosition(cell.position)
                 require(terrain.bounds.contains(cell.position.x, cell.position.y, cell.position.z))
@@ -1363,6 +1365,15 @@ class CivsStore(
                 if (cell.position in platformEdges)
                     require(CivsAutonomousTerraform.validPlatformEdgeCell(building, cell, terrain.route.isEmpty(), farmPlatform,
                         terrain.route))
+                if (cell.after == CivsStreetStairs.PATH) {
+                    if (street == null) {
+                        require(!plan.adminPlacement && terrain.route.size in 2..CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH)
+                        street = CivsAutonomousTerraform.roadProfile(terrain.route)
+                        if (streetFarm == null) streetFarm = CivsAutonomousTerraform.farmPlatform(building)
+                    }
+                    require(CivsStreetStairs.validPath(building, cell, terrain.route, requireNotNull(street), streetFarm,
+                        cell.position in platformEdges))
+                }
                 if (terrain.route.isEmpty() && cell.position !in platformEdges) {
                     val p = cell.position
                     val footprint = p.x in bounds.min.x..bounds.max.x && p.z in bounds.min.z..bounds.max.z

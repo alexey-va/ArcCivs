@@ -610,7 +610,7 @@ internal class CivsTownHallApproach private constructor(
                 val edge = branch.prefix[3]
                 source.pavedWalks.isNotEmpty() || (-1..1).all { side ->
                     val floor = CivPosition(edge.x + side * front.z, edge.y - 1, edge.z - side * front.x)
-                    source.pavement.any { it.position == floor && it.after == CivsStreetStairs.BED }
+                    source.pavement.any { it.position == floor && it.after in CivsWallApproachCleanup.FINISHES }
                 }
             }
             // Legacy stock towns have no paid three-wide road jobs. Keep

@@ -19,12 +19,29 @@ internal data class CivRetainedPlanSource(
     val paidWaterFloors: List<CivPosition>,
     val earthworks: List<CivRoadGround>,
     val pavedWalks: Set<Long> = emptySet(),
+    val pavedEntries: Set<Long> = emptySet(),
 ) {
     companion object {
         fun from(plan: CivPlacementPlan): CivRetainedPlanSource {
             val terrain = plan.terrain
             val route = terrain?.route
             val infrastructure = plan.building.type.isInfrastructure
+            // The outside of a T is beyond the three-wide route profile. It is
+            // already paid, but a finished path cannot witness an andesite curb.
+            val walks = hashSetOf<Long>()
+            val entries = hashSetOf<Long>()
+            if (!infrastructure && !route.isNullOrEmpty() && !terrain.platformEdgeCells.isNullOrEmpty()) {
+                for (cell in terrain.blocks) {
+                    if (cell.position !in terrain.platformEdgeCells) continue
+                    val target = when (cell.after) {
+                        "minecraft:andesite" -> walks
+                        CivsStreetStairs.PATH -> entries
+                        else -> continue
+                    }
+                    if (CivsStreetGrading.valid(plan.building, route, cell))
+                        target += civsTerrainKey(cell.position.x, cell.position.z)
+                }
+            }
             return CivRetainedPlanSource(plan.id, plan.cityId, plan.worldId,
                 plan.building.copy(transit = plan.building.transit?.let { java.util.List.copyOf(it) }),
                 plan.capturedSha256, plan.adminPlacement, route?.let { java.util.List.copyOf(it) },
@@ -39,12 +56,7 @@ internal data class CivRetainedPlanSource(
                 if (infrastructure) java.util.List.copyOf(terrain?.waterFoundations.orEmpty()) else emptyList(),
                 if (infrastructure) java.util.List.copyOf(terrain?.paidGateFloors.orEmpty()) else emptyList(),
                 if (infrastructure) java.util.List.copyOf(terrain?.paidWaterFloors.orEmpty()) else emptyList(),
-                CivsRoadGrounds.capture(plan),
-                if (infrastructure || route.isNullOrEmpty() || terrain.platformEdgeCells.isNullOrEmpty()) emptySet()
-                else java.util.Set.copyOf(terrain.blocks.asSequence().filter {
-                    it.after == "minecraft:andesite" && it.position in terrain.platformEdgeCells &&
-                        CivsStreetGrading.valid(plan.building, route, it)
-                }.map { civsTerrainKey(it.position.x, it.position.z) }.toSet()))
+                CivsRoadGrounds.capture(plan), java.util.Set.copyOf(walks), java.util.Set.copyOf(entries))
         }
     }
 }

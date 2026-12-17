@@ -268,7 +268,10 @@ internal abstract class CivsWorldScan<T>(
             if (!naturalTerraform(ground) || ground.type.hasGravity() || !fullTerraformSupport(ground))
                 rejectAt("autonomy-terrain", ground)
         }
-        requireCivs(after.material.isAir || after.material in TERRAFORM_GROUND, "invalid-plan")
+        // checkTerrainTarget has already proved the exact lane or signed mouth.
+        // A control preparation has no route and can never use a lowered path.
+        requireCivs(after.material.isAir || after.material in TERRAFORM_GROUND ||
+            after.material == Material.DIRT_PATH && route.isNotEmpty(), "invalid-plan")
         if (!ownerCanModify(block, after.material)) rejectAt("lands-denied", block)
     }
 
@@ -343,7 +346,7 @@ internal abstract class CivsWorldScan<T>(
         // The normal support, neighbourhood, protection and ownership checks still apply.
         fun light(state: String) = state == "minecraft:air" || CivsAutonomousTerraform.hallCover(state)
         if (light(current) && light(cell.before) &&
-            (soil(cell.after) || cell.after == "minecraft:air" || cell.after == CivsStreetStairs.BED)) return false
+            (soil(cell.after) || cell.after == "minecraft:air" || cell.after in CivsWallApproachCleanup.FINISHES)) return false
         // A paid, already excavated cell can collect a fresh snow layer before replay.
         if (paid && cell.after == "minecraft:air" && CivsAutonomousTerraform.hallCover(current) &&
             parse(cell.before).material in CivsTerrainPolicy.PLATFORM_EDGE_GROUND) return false
@@ -423,8 +426,13 @@ internal abstract class CivsWorldScan<T>(
                 else cell.after == "minecraft:dirt" && p.y <= ground, "invalid-plan")
         } else requireCivs(cell.before == cell.after || cell.position.x != source.x || cell.position.z != source.z ||
             cell.position.y !in source.y - 1..source.y + 1, "autonomy-no-path")
-        requireCivs(parse(cell.before).asString == cell.before && parse(cell.after).asString == cell.after &&
-            (parse(cell.after).material.isAir || parse(cell.after).material in TERRAFORM_GROUND), "invalid-plan")
+        val after = parse(cell.after)
+        if (after.material == Material.DIRT_PATH) {
+            if (building.type == BuildingType.FARM && farmPlatform == null) farmPlatform = CivsAutonomousTerraform.farmPlatform(building)
+            requireCivs(CivsStreetStairs.validPath(building, cell, terrain.route, roadFloors(terrain.route), farmPlatform, edge),
+                "invalid-plan")
+        } else requireCivs(after.material.isAir || after.material in TERRAFORM_GROUND, "invalid-plan")
+        requireCivs(parse(cell.before).asString == cell.before && after.asString == cell.after, "invalid-plan")
     }
 
     /** A one-cell pocket below the turf must stay empty until the last cut or
@@ -461,7 +469,8 @@ internal abstract class CivsWorldScan<T>(
         if (cursor < 3) requireCivs(change == null || change.before == change.after, "autonomy-no-path")
         val after = change?.let { parse(it.after) }
         if (offset == -1) {
-            val support = if (after == null) routeTerraformSupport(block) else after.material in TERRAFORM_GROUND
+            val support = if (after == null) routeTerraformSupport(block) else
+                after.material in TERRAFORM_GROUND || after.material == Material.DIRT_PATH
             if (!support) rejectAt("autonomy-no-path", block)
         } else {
             val clear = if (after == null) passableTerraform(block) else after.material.isAir

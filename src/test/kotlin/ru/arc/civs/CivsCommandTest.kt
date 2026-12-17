@@ -26,7 +26,7 @@ class CivsCommandTest : FunSpec({
         }
         val calls = mutableListOf<Triple<UUID, UUID, String?>>()
         val windows = mutableListOf<CivPlatformEdgeWindow>()
-        val router = CivsCommand(host, mockk(), mockk(), mockk(relaxed = true), repairPlatformEdge = { city, building, window, proof ->
+        val router = CivsCommand(host, mockk(), mockk(relaxed = true), mockk(relaxed = true), repairPlatformEdge = { city, building, window, proof ->
             windows += window
             calls += Triple(city, building, proof)
             java.util.concurrent.CompletableFuture()
@@ -73,6 +73,30 @@ class CivsCommandTest : FunSpec({
         run(grade)
         windows.size shouldBe 5
         windows.takeLast(2) shouldBe List(2) { CivPlatformEdgeWindow(CivPlatformEdgeFace.WEST, 0, 5, 2, streetCut = true) }
+        calls.takeLast(2) shouldBe listOf(Triple(town.id, plot.id, null), Triple(town.id, plot.id, proof))
+        towns = listOf(town.copy(buildings = listOf(plot.copy(type = BuildingType.TOWN_HALL))))
+        val street = arrayOf("repair-platform-edge", "preview", "name:Auto2", "type:TOWN_HALL", "street", "0", "95")
+        val pave = (street + proof).also { it[1] = "apply" }
+        router.onCommand(player, cmd, "civs", pave)
+        every { console.hasPermission("arccivs.use") } returns false
+        run(street)
+        every { console.hasPermission("arccivs.use") } returns true
+        every { console.hasPermission("arccivs.admin") } returns false
+        run(pave)
+        every { console.hasPermission("arccivs.admin") } returns true
+        run(pave.copyOf().also { it[it.lastIndex] = "bad" })
+        run(street)
+        run(pave)
+        windows.size shouldBe 7
+        windows.takeLast(2) shouldBe List(2) { CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95) }
+        val slope = arrayOf("repair-platform-edge", "preview", "name:Auto2", "type:TOWN_HALL", "south", "32", "47", "slope")
+        val cut = (slope + proof).also { it[1] = "apply" }
+        router.onCommand(player, cmd, "civs", cut)
+        run(slope + "unexpected")
+        run(slope)
+        run(cut)
+        windows.size shouldBe 9
+        windows.takeLast(2) shouldBe List(2) { CivPlatformEdgeWindow(CivPlatformEdgeFace.SOUTH, 32, 47, slope = true) }
         calls.takeLast(2) shouldBe listOf(Triple(town.id, plot.id, null), Triple(town.id, plot.id, proof))
     }
 
