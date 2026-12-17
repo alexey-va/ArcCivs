@@ -282,7 +282,7 @@ internal sealed class CivsPlacementScan<T>(
                                 route = plan.route)?.let { rejectEdge(block, it) }
                             val support = cell.position.copy(y = cell.position.y - 1)
                             if ((block.type.isAir || !after.material.isAir && CivsAutonomousTerraform.hallCover(current)) &&
-                                support !in plan.platformEdgeCells.orEmpty() && !platformEdgeSupport(block))
+                                support !in plan.platformEdgeCells.orEmpty() && !platformEdgeSupport(block, cell, plan, placing = false))
                                 rejectAt("platform-edge-support", block)
                         }
                         terrainBlocks += cell

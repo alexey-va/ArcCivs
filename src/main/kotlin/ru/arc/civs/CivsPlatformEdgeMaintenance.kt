@@ -88,10 +88,14 @@ internal class CivsPlatformEdgeMaintenance(
                             if (counts != null) mapOf("eligible_lanes" to acceptedSource.totalLanes,
                                 "page_size" to acceptedSource.lanes.size, "already_finished" to counts.finished,
                                 "skipped" to skipped, "skipped_by_reason" to counts.skipped)
-                            else emptyMap()
+                            else emptyMap<String, Any>()
+                        val totals = if (window.snow == true) {
+                            val floors = receipt?.profiles.orEmpty().size
+                            summary + mapOf("path_cells" to floors, "thin_snow" to pending - floors)
+                        } else summary
                         if (receipt == null) {
                             edgeRequire(!(window.finishStreet || window.roadBank) || applyProof == null, "platform-edge-stale-preview")
-                            finish(summary + ("state" to if (window.finishStreet && skipped > 0) "skipped" else "current"))
+                            finish(totals + ("state" to if (window.finishStreet && skipped > 0) "skipped" else "current"))
                             return@planReady
                         }
                         val proof = receipt.proof(city)
@@ -99,7 +103,7 @@ internal class CivsPlatformEdgeMaintenance(
                         val tx = CivInventoryTransaction(id, cityId, city.revision, city.copy(revision = city.revision + 1),
                             emptyList(), worldChanges = receipt.cells, platformEdge = receipt).validated()
                         requirePlatformEdgeNative(validateNative(tx, fresh = true))
-                        val preview = summary + mapOf("proof" to proof, "source" to receipt.sourceId, "profiles" to receipt.profiles,
+                        val preview = totals + mapOf("proof" to proof, "source" to receipt.sourceId, "profiles" to receipt.profiles,
                             "join_step" to if (window.finishStreet) 0 else
                                 receipt.profiles.maxOf { kotlin.math.abs(it.last().y - it[it.lastIndex - 1].y) },
                             "after_materials" to receipt.cells.groupingBy { it.after.substringBefore('[') }.eachCount().toSortedMap())
@@ -262,26 +266,12 @@ internal class CivsPlatformEdgeMaintenance(
     private fun checkLand(city: Settlement, building: CivBuilding, columns: List<CivPosition>, changes: Set<CivPosition>) {
         val changedByColumn = changes.groupBy { civsTerrainKey(it.x, it.z) }
         fun intersects(box: CivBox) = columns.any { CivsAutonomousGeometry.horizontalContains(box, it) }
-        fun fieldRim(box: CivBox) = columns.any {
-            it.x.toLong() in box.min.x.toLong() - 1..box.max.x.toLong() + 1 &&
-                it.z.toLong() in box.min.z.toLong() - 1..box.max.z.toLong() + 1
-        }
         fun contains(p: CivPosition) = columns.any { it.x == p.x && it.z == p.z }
         edgeRequire(columns.all { city.contains(it.x, it.z) } && !intersects(building.bounds), "outside-city")
         for (other in world.scanCities()) {
             if (city.worldId != other.worldId) continue
             edgeRequire(other.id == city.id || columns.none { other.contains(it.x, it.z) }, "city-overlap")
-            edgeRequire(other.inventory?.containers.orEmpty().none(::contains) &&
-                other.pendingControls.orEmpty().none {
-                    contains(it.position) || it.retire?.position?.let(::contains) == true ||
-                        it.approach.orEmpty().any { cell -> contains(cell.position) }
-                }, "platform-edge-reserved")
-            for (protected in civsProtectedBuildings(other)) {
-                edgeRequire(protected.control?.let(::contains) != true &&
-                    !intersects(CivsAutonomousGeometry.futureBounds(other, protected)) &&
-                    (protected.type != BuildingType.FARM || listOfNotNull(CivsWorksiteLayouts.fieldBounds(protected),
-                        CivsFarmFields.bounds(protected)).none(::fieldRim)), "platform-edge-reserved")
-            }
+            civsPlatformReservations(other, columns) { throw CivsRejection("platform-edge-reserved") }
             val mines = other.buildings.filter { it.type == BuildingType.QUARRY } +
                 other.minePlans.orEmpty().values.flatMap { it.levels.orEmpty().map { level -> level.building } }
             for (mine in mines) if (CivsMinePlan.forBuilding(mine) != null) {
@@ -293,11 +283,6 @@ internal class CivsPlatformEdgeMaintenance(
                 edgeRequire(versions.none { version -> CivsMinePlan.forBuilding(mine, version)?.shaftColumns.orEmpty().any { (x, z) ->
                     contains(CivsWorksiteLayouts.point(mine, CivPosition(x, 0, z)))
                 } }, "platform-edge-mine")
-            }
-            val adopted = other.autonomy?.plan
-            if (adopted != null) {
-                edgeRequire(adopted.plots.none { intersects(it.envelope) } && adopted.walls.none(::intersects) &&
-                    adopted.gates.none(::intersects), "platform-edge-reserved")
             }
             edgeRequire(other.forestryJobs.orEmpty().values.none { job ->
                 contains(job.root) || job.roots.any(::contains) || job.cells.any { contains(job.position(it)) }

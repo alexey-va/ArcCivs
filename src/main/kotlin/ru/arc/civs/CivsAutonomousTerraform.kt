@@ -1234,7 +1234,17 @@ internal object CivsAutonomousTerraform {
                 val top = maxOf(ground, column.floorY)
                 val base = cells[CivPosition(x, bottom, z)] ?: return@forEach
                 val baseType = base.data.substringBefore('[')
-                if (!base.safe || !base.solid || baseType !in platformGround) return@forEach
+                if (!base.safe || !base.solid) return@forEach
+                if (baseType !in platformGround) {
+                    // Nothing is written to ice or water. The step only spans the inside
+                    // corner of the separately signed approach and yard fills.
+                    if (base.data != "minecraft:ice" || difference != 1 ||
+                        (ground..ground + 2).any { cells[CivPosition(x, it, z)]?.data != "minecraft:air" } ||
+                        !civsDoorstepFill(draft.building, draft.route, CivPosition(x, ground, z)) { at, target ->
+                            val fill = result[at]
+                            fill?.before == "minecraft:air" && fill.after == target && at !in platformEdgeCells
+                        }) return@forEach
+                }
                 val clearance = (bottom + 1..top + 2).map { y -> cells[CivPosition(x, y, z)] ?: return@forEach }
                 val cover = clearance[if (cut) amount else 0].takeIf { hallCover(it.data) }
                 // A thin ledge may hang just above the proven grade. Leave its dry gap alone.

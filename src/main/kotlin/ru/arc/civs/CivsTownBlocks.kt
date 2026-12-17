@@ -62,13 +62,42 @@ internal class CivsTownBlocks(private val hall: CivBuilding, private val grid: C
         frame(exit).gates.map { it.center to ((it.side + hall.rotation / 90) % 2 != 0) }
     }
 
-    fun grade(surface: CivTerrainSurface, court: Int): CivsBlockGrade {
+    // Both future garden landings share the court before the first order. Do not send a
+    // five-high embankment across dry low ground solely because the hall sits on a knoll.
+    fun foundingCourt(surface: CivTerrainSurface, court: Int, grade: CivsBlockGrade, changed: () -> Unit): Int {
+        var high = Int.MIN_VALUE
+        for (sign in listOf(-1, 1)) for (lane in -1..1) {
+            val p = point(sign * CivsHallGarden.offset(hall, sign), cross + lane)
+            val col = surface.at(p.x, p.z) ?: return court
+            if (!col.loaded || !col.natural || col.waterTopY != null || col.dirtPath) return court
+            high = maxOf(high, col.groundY + 1)
+        }
+        if (court - high < 4) return court
+        val lower = maxOf(exit.y - 3, court - 3, high + 2)
+        if (lower >= court) return court
+        // The first forester and quarry must extend these exact landings after the hut.
+        for (sign in listOf(-1, 1)) {
+            val p = point(sign * CivsHallGarden.offset(hall, sign), cross)
+            if (!grade.canLeaveGarden(p, sign * front.z, -sign * front.x, lower)) return court
+        }
+        courtLandings(grade, lower)
+        changed()
+        return lower
+    }
+
+    private fun courtLandings(grade: CivsBlockGrade, court: Int) {
+        grade.landing(point(0, cross), court)
+        for (sign in listOf(-1, 1)) grade.landing(point(sign * CivsHallGarden.offset(hall, sign), cross), court)
+    }
+
+    fun grade(surface: CivTerrainSurface, court: Int): CivsBlockGrade = grade(surface, court, null)
+
+    fun grade(surface: CivTerrainSurface, court: Int, founding: (() -> Unit)?): CivsBlockGrade {
         val result = CivsBlockGrade(surface) { route ->
             gateAxes.firstNotNullOfOrNull { (center, alongX) -> CivsGateCrossing.find(route, center, alongX) }
         }
         for (x in xs) for (z in zs) result.landing(point(x, z))
-        result.landing(point(0, cross), court)
-        for (sign in listOf(-1, 1)) result.landing(point(sign * CivsHallGarden.offset(hall, sign), cross), court)
+        courtLandings(result, court)
         val heights = IntArray(9)
         for (p in grid.lots) {
             val link = grid.links.firstOrNull { it.x in p.minX - 1..p.maxX + 1 && it.z in p.minZ - 1..p.maxZ + 1 } ?: continue
@@ -92,7 +121,8 @@ internal class CivsTownBlocks(private val hall: CivBuilding, private val grid: C
             // A low rear corner of an unsurveyed home must not sink both doorways into a hillside.
             // Keep the original cap unless both verges rise. At most four samples may need two blocks of fill.
             var ceiling = lowest
-            if (p.type == BuildingType.HOUSE && count == heights.size) {
+            val hut = p.type == BuildingType.BUILDER_HUT && founding != null
+            if ((p.type == BuildingType.HOUSE || hut) && count == heights.size) {
                 val dx = if (p.turn % 2 == 0) front.x else front.z
                 val dz = if (p.turn % 2 == 0) front.z else -front.x
                 fun verge(sign: Int): Int {
@@ -102,7 +132,10 @@ internal class CivsTownBlocks(private val hall: CivBuilding, private val grid: C
                 val bank = minOf(verge(-1), verge(1))
                 if (bank > lowest) {
                     java.util.Arrays.sort(heights)
-                    ceiling = minOf(bank, heights[4], lowest + 2)
+                    if (!hut || minOf(bank, heights[4]) >= lowest + 3) {
+                        ceiling = minOf(bank, heights[4], lowest + 2)
+                        if (hut) founding?.invoke()
+                    }
                 }
             }
             result.landing(entry, ceiling)

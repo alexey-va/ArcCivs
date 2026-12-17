@@ -11,7 +11,11 @@ data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, 
     // Omitted on the original STREET receipts. Their ordered pages must replay without any new positions.
     val landings: Boolean? = null,
     // Preserve the original and the landing-only page order for already journaled repairs.
-    val sharedRoutes: Boolean? = null) {
+    val sharedRoutes: Boolean? = null,
+    // Opt in to lifting one layer of snow over each eligible bed in the same receipt.
+    val snow: Boolean? = null,
+    // Preserve the original order of every STREET page saved before refitted plots were eligible.
+    val retainedOwners: Boolean? = null) {
     internal val roadBank: Boolean get() = slope == true
     internal val terrace: Boolean get() = streetCut == true
     internal val apron: Boolean get() = face == CivPlatformEdgeFace.APRON
@@ -77,6 +81,9 @@ data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, 
     internal fun check(building: CivBuilding) {
         edgeRequire(landings == null || landings && finishStreet, "platform-edge-window")
         edgeRequire(sharedRoutes == null || sharedRoutes && landings == true && finishStreet, "platform-edge-window")
+        edgeRequire(retainedOwners == null || retainedOwners && sharedRoutes == true, "platform-edge-window")
+        edgeRequire(snow == null || snow && sharedRoutes == true &&
+            last.toLong() - first + 1 in 1..CivsPlatformEdge.WRITES / 2, "platform-edge-window")
         if (slope != null) {
             edgeRequire(roadBank && contour == null && streetCut == null && maxJoinStep == 1 &&
                 building.type == BuildingType.TOWN_HALL && last.toLong() - first + 1 in 6..26, "platform-edge-window")
@@ -325,9 +332,10 @@ data class CivPlatformEdgeReceipt(
             return
         }
         if (window.finishStreet) {
-            val edited = cells.mapTo(hashSetOf()) { it.position }
-            edgeRequire(source.lanes.filter { it in edited } == cells.map { it.position } &&
-                witnesses.drop(cells.size) == CivsStreetFinish.treads(source, cells), "platform-edge-source")
+            val floors = CivsStreetFinish.floors(this)
+            val edited = floors.mapTo(hashSetOf()) { it.position }
+            edgeRequire(source.lanes.filter { it in edited } == floors.map { it.position } &&
+                witnesses.drop(floors.size) == CivsStreetFinish.treads(source, floors), "platform-edge-source")
             return
         }
         if (window.apron) return
@@ -397,13 +405,10 @@ internal object CivsPlatformEdge {
         val id = CivsWarehouseRefit.retainedPlanId(building)
         val saved = plans.singleOrNull { it.id == id } ?: throw CivsRejection("platform-edge-source")
         val original = saved.building
-        val sameFamily = original.level in 1 until building.level &&
-            original.schematicId.endsWith("/level" + original.level) && building.schematicId.endsWith("/level" + building.level) &&
-            original.schematicId.substringBeforeLast('/') == building.schematicId.substringBeforeLast('/')
         val sameSchematic = original.level == building.level && original.schematicId == building.schematicId ||
             building.type == BuildingType.TOWN_HALL && original.level < building.level &&
                 original.schematicId.substringBeforeLast('/') == building.schematicId.substringBeforeLast('/') ||
-            window.terrace && building.type == BuildingType.BUILDER_HUT && sameFamily
+            window.terrace && building.type == BuildingType.BUILDER_HUT && CivsStreetCut.sameFamilyUpgrade(original, building)
         edgeRequire(saved.cityId == city.id && saved.worldId == city.worldId && !saved.adminPlacement &&
             saved.capturedSha256?.matches(PROOF) == true && original.id == building.id && original.type == building.type &&
             original.bounds == building.bounds && original.anchor == building.anchor && original.rotation == building.rotation &&
@@ -437,7 +442,7 @@ internal object CivsPlatformEdge {
                 original.copy(phase = BuildingPhase.ACTIVE, control = building.control, production = building.production,
                     level = building.level, schematicId = building.schematicId) == building
             edgeRequire(exact || sameHut, "platform-edge-source")
-            val witness = CivsStreetCut.street(city, building, window, access)
+            val witness = CivsStreetCut.street(city, building, window, access, plans)
             if (exact) witness else witness.copy(proof = digest(listOf(witness.proof, original, building)))
         } else null
         val cap = if (window.apron) {

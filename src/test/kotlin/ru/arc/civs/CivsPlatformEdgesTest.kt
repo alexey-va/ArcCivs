@@ -222,6 +222,99 @@ class CivsPlatformEdgesTest : FunSpec({
             CivsAutonomousTerraform.validPlatformEdgeCell(slope.building, c, false, route = route) shouldBe false
     }
 
+    test("a raised hut keeps a one-step escape from a frozen inlet without replacing ice or water") {
+        failOnUnsupportedMockBukkitOperation {
+            MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use { paper ->
+                val world = CivsWorksiteWorldFixture("doorstep").also(paper.server::addWorld)
+                val slope = PlatformEdgeFixture(raised = false, worldId = world.uid)
+                val ledge = CivPosition(12, 63, 18)
+                val lane = ledge.copy(x = 11)
+                val pad = ledge.copy(z = 19)
+                val low = listOf(ledge, lane, pad, ledge.copy(x = 13)).associate {
+                    civsTerrainKey(it.x, it.z) to CivTerrainSurfaceColumn(62, true)
+                }
+                val surface = slope.surface.copy(columns = slope.surface.columns + low)
+                val draft = slope.draft(surface).copy(finishStreet = true)
+                fun block(p: CivPosition) = world.getBlockAt(p.x, p.y, p.z)
+                for (x in -1..1) for (z in -1..2) world.loadChunk(x, z)
+                for ((p, cell) in slope.cells(draft, surface)) if (p.y >= 61)
+                    block(p).setBlockData(Bukkit.createBlockData(cell.data), false)
+                val base = block(ledge.copy(y = 62))
+                val water = block(ledge.copy(y = 61))
+                base.type = Material.ICE
+                water.type = Material.WATER
+                block(ledge.copy(x = 13, y = 62)).type = Material.ICE
+                val scheduler = TestTaskScheduler()
+                val direct = Executor(Runnable::run)
+                var live = slope.city
+                LifecycleTaskScope(scheduler, true).use { tasks ->
+                    CivsWorld(paper.createSimplePlugin("Doorstep"), tasks, { 0L }) { listOf(live) }.use { access ->
+                        fun <T> await(f: CompletableFuture<T>): T {
+                            repeat(200) { if (!f.isDone) scheduler.tick() }
+                            check(f.isDone)
+                            return f.join()
+                        }
+                        fun capture(d: CivTerraformDraft = draft) = await(access.captureTerraform(live, d, direct))
+                        fun missing() = capture().blocks.none { it.position == ledge }
+                        block(pad).type = Material.STONE
+                        missing() shouldBe true
+                        block(pad).type = Material.AIR
+                        block(lane).type = Material.STONE
+                        missing() shouldBe true
+                        block(lane).type = Material.AIR
+                        base.type = Material.WATER
+                        missing() shouldBe true
+                        base.type = Material.ICE
+                        block(ledge.copy(y = 64)).type = Material.CAVE_AIR
+                        missing() shouldBe true
+                        block(ledge.copy(y = 64)).type = Material.AIR
+                        val reserved = slope.draft(surface, reservedShoulders = setOf(civsTerrainKey(12, 18)))
+                        capture(reserved.copy(finishStreet = true)).blocks.none { it.position == ledge } shouldBe true
+                        val plan = capture()
+                        plan.blocks.filter { it.position.z == 18 && it.position.x in 12..13 } shouldBe
+                            listOf(CivPlanBlock(ledge, "minecraft:air", CivsEntrancePath.GRASS))
+                        (ledge in plan.platformEdgeCells.orEmpty()) shouldBe true
+                        val accepted = await(access.captureAutonomousSite(live.id, live.owner, world.uid,
+                            slope.building, platformSchematic(slope.building), plan))
+                        val root = Files.createTempDirectory("civs-doorstep-")
+                        try {
+                            CivsStore(root, direct).use { it.savePlan(accepted).join() }
+                            val restored = CivsStore(root, direct).use { requireNotNull(it.loadPlan(accepted.id).join()) }
+                            restored shouldBe accepted
+                            live = live.copy(buildings = live.buildings + slope.building.copy(phase = BuildingPhase.SITE),
+                                construction = CivConstruction(restored.id, restored.building.id, 1, 1, 0,
+                                    ConstructionPhase.PLACING, Stock(), plannedBuilding = restored.building))
+                            val blocks = requireNotNull(restored.terrain).blocks
+                            val index = blocks.indexOfFirst { it.position == ledge }
+                            fun apply() = await(access.applyTerraform(restored, live.owner, listOf(blocks[index]), index, { true }, {}))
+                            for (p in listOf(pad, lane, pad.copy(y = 64), lane.copy(y = 64))) {
+                                val fill = blocks.take(index).single { it.position == p }
+                                block(p).setBlockData(Bukkit.createBlockData(fill.after), false)
+                            }
+                            for ((p, material) in listOf(ledge to Material.BARREL, pad to Material.AIR,
+                                lane to Material.BRICKS, ledge.copy(y = 62) to Material.WATER, ledge.copy(y = 64) to Material.STONE)) {
+                                val prior = block(p).blockData
+                                block(p).type = material
+                                shouldThrow<CompletionException> { apply() }
+                                block(p).type shouldBe material
+                                block(p).type = prior.material
+                                block(p).setBlockData(prior, false)
+                                block(ledge).type shouldBe Material.AIR
+                            }
+                            apply()
+                            apply()
+                            block(ledge).type shouldBe Material.GRASS_BLOCK
+                            base.type shouldBe Material.ICE
+                            water.type shouldBe Material.WATER
+                        } finally {
+                            Files.walk(root).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     test("a raised new plot feathers soil over the exposed base across the same boundary") {
         val slope = PlatformEdgeFixture(raised = true)
         val draft = slope.draft()

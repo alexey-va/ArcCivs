@@ -390,10 +390,18 @@ internal abstract class CivsWorldScan<T>(
         return null
     }
 
-    protected fun platformEdgeSupport(block: Block): Boolean {
+    protected fun platformEdgeSupport(block: Block, cell: CivPlanBlock, plan: CivTerraformPlan, placing: Boolean): Boolean {
         if (block.y <= world.minHeight) return false
         val below = read(CivPosition(block.x, block.y - 1, block.z))
-        return below.type in CivsTerrainPolicy.PLATFORM_EDGE_GROUND && fullTerraformSupport(below)
+        if (below.type in CivsTerrainPolicy.PLATFORM_EDGE_GROUND) return fullTerraformSupport(below)
+        if (below.type != Material.ICE || !fullTerraformSupport(below) || cell.before != "minecraft:air" ||
+            cell.after != CivsEntrancePath.GRASS || block.type != Material.AIR ||
+            (1..2).any { read(cell.position.copy(y = block.y + it)).type != Material.AIR }) return false
+        return civsDoorstepFill(building, plan.route, cell.position) { at, target ->
+            val fill = plan.blocks.firstOrNull { it.position == at }
+            fill?.before == "minecraft:air" && fill.after == target && at !in plan.platformEdgeCells.orEmpty() &&
+                (!placing || read(at).blockData.asString == target)
+        }
     }
 
     protected fun checkTerraformCell(cell: CivPlanBlock, terrain: CivTerraformPlan) {

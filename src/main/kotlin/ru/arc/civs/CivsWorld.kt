@@ -903,7 +903,7 @@ class CivsWorld(
                         rejectEdge(block, obstacle)
                     }
                     if ((block.type.isAir || !after.material.isAir && CivsAutonomousTerraform.hallCover(current)) &&
-                        !platformEdgeSupport(block)) rejectAt("platform-edge-support", block)
+                        !platformEdgeSupport(block, cell, terraform, placing = true)) rejectAt("platform-edge-support", block)
                 }
                 done
             } else sameConstructionState(block.blockData, after)

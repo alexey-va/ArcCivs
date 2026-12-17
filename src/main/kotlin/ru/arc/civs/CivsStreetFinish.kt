@@ -8,7 +8,7 @@ import kotlin.math.abs
  * Sorting from the hall out keeps a junction together, independent of order or cursor history. */
 internal object CivsStreetFinish {
     private data class Lane(val floor: CivPosition, val owner: CivPerimeterCapture, val bed: CivPerimeterCapture?,
-        val treads: List<CivPlatformEdgeWitness>? = null)
+        val treads: List<CivPlatformEdgeWitness>? = null, val refit: String? = null)
 
     fun source(city: Settlement, hall: CivBuilding, window: CivPlatformEdgeWindow, saved: CivPlacementPlan,
         plans: List<CivPlacementPlan>): CivPlatformEdgeSource {
@@ -18,10 +18,19 @@ internal object CivsStreetFinish {
         edgeRequire(network.groupStairs, "platform-edge-source")
         val profiles = access.routes.mapValues { CivsAutonomousTerraform.roadProfile(it.value) }
         val donors = hashMapOf<CivPosition, CivPerimeterCapture>()
+        val refits = hashMapOf<CivPerimeterCapture, String>()
         val blocked = hashSetOf<Long>()
         for ((id, capture) in access.sharedRoadCaptures) {
-            if (!capture.sameLevel || capture.source.type.isInfrastructure || capture.source.phase != BuildingPhase.ACTIVE) continue
+            val owner = capture.source
+            if (owner.type.isInfrastructure || owner.phase != BuildingPhase.ACTIVE) continue
             val current = profiles[id] ?: continue
+            if (!capture.sameLevel) {
+                if (window.retainedOwners != true || city.roadRouteOverrides?.containsKey(id.toString()) == true ||
+                    access.routes[id] != capture.route) continue
+                val old = plans.singleOrNull { it.building.id == id }?.building ?: continue
+                if (owner.level != old.level + 1 || !CivsStreetCut.retainedUpgrade(old, owner)) continue
+                refits[capture.capture] = CivsPlatformEdge.digest(listOf(old, owner, capture.route))
+            }
             for (p in capture.preparedFor(capture.route)) {
                 val key = civsTerrainKey(p.x, p.z)
                 // A regrade elsewhere on the street does not invalidate this exact unchanged lane.
@@ -55,13 +64,20 @@ internal object CivsStreetFinish {
             val p = job.floor
             val key = civsTerrainKey(p.x, p.z)
             val capture = access.sharedRoadCaptures[job.source.id] ?: continue
-            if (!capture.sameLevel || profiles[job.source.id]?.get(key) != p || key in blocked ||
+            if (profiles[job.source.id]?.get(key) != p || key in blocked ||
                 access.reservedFortificationPorts.any { CivsAutonomousGeometry.horizontalContains(it, p) }) continue
             val donor = donors[p]
+            val refit = refits[capture.capture]
+            // A refit can finish only its own original bed on the unchanged route.
+            // Neither the hall threshold exception nor a neighbour can lend it a claim.
+            if (!capture.sameLevel || donor != null && donor in refits) {
+                if (refit == null || p == exit || donor != capture.capture || job.route != capture.route ||
+                    profiles.values.any { it[key]?.let { floor -> floor != p } == true }) continue
+            }
             // Nothing is excavated at the threshold. Only the exact public door on a signed outgoing walk qualifies.
             if (donor == null && (p != exit || job.route.firstOrNull() != hall.entrance ||
                     capture.route.firstOrNull() != hall.entrance)) continue
-            if (lanes.putIfAbsent(key, Lane(p, capture.capture, donor, treads)) != null) blocked += key
+            if (lanes.putIfAbsent(key, Lane(p, capture.capture, donor, treads, refit)) != null) blocked += key
         }
         val front = CivsAutonomousGeometry.frontage(hall)
         val x = exit.x + front.x * CivsTownStreets.CROSS
@@ -70,8 +86,12 @@ internal object CivsStreetFinish {
             { maxOf(abs(it.floor.x - x), abs(it.floor.z - z)) }, { it.floor.x }, { it.floor.z }))
         val page = ordered.drop(window.first).take(window.last - window.first + 1)
         val digest = CivsPlatformEdge.digest(listOf(saved.capturedSha256, hall.entrance, window, page))
+        // Preserve the page indices and the signed source of any pending receipt.
+        // A protected lane cannot veto unrelated work, or become writable on replay.
+        val floors = page.map { it.floor }
+        civsPlatformReservations(city, floors) { blocked += civsTerrainKey(it.x, it.z) }
         return CivPlatformEdgeSource(saved.id, digest, emptyMap(), blocked,
-            lanes = page.map { it.floor }, totalLanes = ordered.size,
+            lanes = floors, totalLanes = ordered.size,
             landings = page.mapNotNull { lane -> lane.treads?.let { lane.floor to it } }.toMap())
     }
 
@@ -128,10 +148,11 @@ internal object CivsStreetFinish {
         }
     }
 
-    private fun skip(hall: CivBuilding, p: CivPosition, source: CivPlatformEdgeSource,
+    private fun skip(hall: CivBuilding, p: CivPosition, source: CivPlatformEdgeSource, snow: Boolean,
         native: Map<CivPosition, CivPlatformEdgeCell>): String? {
         val before = native.getValue(p)
         if (before.data == CivsStreetStairs.PATH) return "finished"
+        if (civsTerrainKey(p.x, p.z) in source.protected) return "reserved"
         if (!allowed(hall, p, before.data)) return if (before.data == CivsRoadCurb.STONE) "curb" else "other-floor"
         // One missing wing keeps every landing lane full height. A path against a full
         // uphill block would leave a rise of 17/16 even if the plan showed stairs.
@@ -141,6 +162,7 @@ internal object CivsStreetFinish {
         if (!before.support || !base.support || !soil(base.type)) return "support"
         for (dy in 1..2) {
             val cover = native.getValue(p.copy(y = p.y + dy))
+            if (snow && dy == 1 && cover.data == CivsPlatformEdge.THIN_SNOW && cover.dry) continue
             if (cover.data != AIR) return if (cover.type == "minecraft:snow") "snow" else "obstructed"
         }
         return null
@@ -149,12 +171,18 @@ internal object CivsStreetFinish {
     fun plan(hall: CivBuilding, window: CivPlatformEdgeWindow, source: CivPlatformEdgeSource,
         native: Map<CivPosition, CivPlatformEdgeCell>, survey: Survey? = null): CivPlatformEdgeReceipt? {
         val cells = mutableListOf<CivPlanBlock>()
+        val covers = mutableListOf<CivPlanBlock>()
         val proof = mutableListOf<CivPlatformEdgeWitness>()
         for (p in source.lanes) {
-            val reason = skip(hall, p, source, native)
+            val reason = skip(hall, p, source, window.snow == true, native)
             if (reason != null) {
                 survey?.observed(reason)
                 continue
+            }
+            if (window.snow == true) {
+                val above = p.copy(y = p.y + 1)
+                if (native.getValue(above).data == CivsPlatformEdge.THIN_SNOW)
+                    covers += CivPlanBlock(above, CivsPlatformEdge.THIN_SNOW, AIR)
             }
             val base = p.copy(y = p.y - 1)
             cells += CivPlanBlock(p, native.getValue(p).data, CivsStreetStairs.PATH)
@@ -162,7 +190,7 @@ internal object CivsStreetFinish {
         }
         if (cells.isEmpty()) return null
         return CivPlatformEdgeReceipt(hall.id, window, source.id, source.proof, false,
-            cells.map { listOf(it.position) }, proof + treads(source, cells), cells)
+            cells.map { listOf(it.position) }, proof + treads(source, cells), covers + cells)
     }
 
     private const val AIR = "minecraft:air"
@@ -172,8 +200,26 @@ internal object CivsStreetFinish {
     private fun allowed(hall: CivBuilding, p: CivPosition, before: String): Boolean =
         before == CivsStreetStairs.BED || before == CivsEntrancePath.GRASS && p == hall.entrance.copy(y = hall.entrance.y - 1)
 
+    // Covers precede paving, so a saved prefix never replaces the support under unhandled snow.
+    // Profiles, base witnesses and stair rows continue to describe floors exclusively.
+    fun floors(receipt: CivPlatformEdgeReceipt): List<CivPlanBlock> {
+        val count = receipt.profiles.size
+        val cleared = receipt.cells.size - count
+        edgeRequire(count > 0 && (cleared == 0 || receipt.window.snow == true && cleared in 1..count),
+            "platform-edge-size")
+        return if (cleared == 0) receipt.cells else receipt.cells.subList(cleared, receipt.cells.size)
+    }
+
     fun validate(style: String, hall: CivBuilding, receipt: CivPlatformEdgeReceipt) {
-        val cells = receipt.cells
+        val cells = floors(receipt)
+        val cleared = receipt.cells.size - cells.size
+        if (cleared > 0) {
+            val snow = receipt.cells.subList(0, cleared)
+            val covers = snow.mapTo(hashSetOf()) { it.position }
+            val expected = cells.map { it.position.copy(y = it.position.y + 1) }.filter { it in covers }
+            edgeRequire(snow == expected.map { CivPlanBlock(it, CivsPlatformEdge.THIN_SNOW, AIR) },
+                "platform-edge-proof")
+        }
         val extra = receipt.witnesses.size - cells.size
         edgeRequire(!receipt.cut && cells.size <= receipt.window.last - receipt.window.first + 1 &&
             (extra == 0 || receipt.window.landings == true && extra in 3..cells.size * 3 && extra % 3 == 0) &&

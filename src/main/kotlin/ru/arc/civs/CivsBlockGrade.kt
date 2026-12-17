@@ -14,6 +14,25 @@ internal class CivsBlockGrade(private val surface: CivTerrainSurface,
         caps.put(key, minOf(ceiling, caps.get(key)))
     }
 
+    // A lower garden may restrict the only straight way to a producer. Once even
+    // the highest allowed floor is reachable, no later rise needs the old level.
+    // Unknown ground or no such reset in the short window keeps the old court.
+    fun canLeaveGarden(start: CivPosition, dx: Int, dz: Int, court: Int): Boolean {
+        var highest = court
+        val limit = CivsTownStreets.MAX_GRADING
+        for (step in 1..(2 + 2 * limit)) {
+            val x = start.x + step * dx
+            val z = start.z + step * dz
+            val col = surface.at(x, z) ?: return false
+            if (!col.loaded || !col.natural || col.waterTopY != null || col.dirtPath) return false
+            // street() fixes the edges from landing - 1 through landing + 2.
+            if ((-2..1).none { caps.containsKey(civsTerrainKey(x + dx * it, z + dz * it)) }) highest++
+            if (highest < col.groundY + 1 - limit) return false
+            if (highest >= col.groundY + 1 + limit) return true
+        }
+        return false
+    }
+
     // Landings cover two rows on either side of a junction. Opposite
     // doorways can share that space even when approached from different
     // directions. Prefer an elevation that leaves their street continuous.

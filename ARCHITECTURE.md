@@ -357,6 +357,20 @@ Multiple retained streets must each prove the full span with identical
 treads. A hut with a moved control still needs both control records, the
 same footprint and a fresh proof binding the original and current building.
 
+Since 0.1.424, an upgraded co-owner may keep its signed road if both
+controls, footprint, doorway, rotation and schematic family agree. The
+original and current control positions can differ. The founding capture
+and completed payment must still agree. Compare the public, paid and
+founding walks through the whole frontage and one centre on either end.
+The full three-lane floor, height and stair facing must match inside the
+frontage even when a hall projection or a distant paid repair changed
+the route elsewhere. A local mismatch or an overlapping active owner
+missing from the public walks stops the cut. Retired wall approaches and
+redundant road approaches use the same retirement proof as the public
+network and retain their previous recovery semantics. The proof covers all distinct
+walks and both building records. Keep 0.1.424 or later available for these
+new receipts. The proof format for existing accepted cuts is unchanged.
+
 For a completed hall, a compass face with `slope` selects 6 to 26 rows
 along the straight cross street, including two unmodified terminal rows.
 Supply world X values for north or south, world Z for east or west.
@@ -385,6 +399,27 @@ point and builder standing area. Keep the original exclusion rule and page
 order when resuming older repairs. If a plot changes while paging, preview
 the affected pages again. A receipt created with shared routes requires
 0.1.422 or a later compatible build for recovery.
+
+Since 0.1.424 new STREET previews may also recognize an owner's own bed
+after one level upgrade. Both building records must have controls and the
+same geometry and schematic family. The original signed route must still be
+current. Exclude the hall threshold, contested heights, reroutes and floors
+claimed by a different owner. The page proof binds the old and new buildings
+and route. Older receipts retain their original selection and page order.
+A reservation for a plot, wall, gate, field margin, container or control in
+the same town now skips only the affected lane (`reserved` in the summary).
+The native check repeats the same protection before any write. Region,
+occupancy, overlap, mine and forestry checks still apply to the transaction.
+
+For a snow-covered street, use `STREET <first> <last> snow` in the console
+preview and the same arguments before the proof in apply. Limit this mode
+to 64 lanes so that all covers and floors fit the 128-block write budget.
+It can remove exactly one snow layer immediately above a selected dry bed
+with air above it. Skip deeper snow, obstacles and unsigned beds. Profiles
+count the `path_cells` floors. The `thin_snow` covers precede those floors
+in the same journal and both contribute to `changed_cells`. A changed
+preview must be surveyed again. Keep 0.1.424 or later for recovery of
+new receipts. The ordinary STREET mode continues to skip all snow.
 
 Use `apron` instead of the face and coordinates to preview retirement of the six
 surplus cells of a raised side entrance. Apply repeats the preview with
@@ -2344,6 +2379,24 @@ soil along the straight cross street. Leave the first grass row one block
 above the road. New houses can lift a shared landing by at most two blocks
 over the lowest sample, bounded by the median of nine dry terrain samples
 and the lower of the two verges. Existing paid grades remain fixed.
+
+For the first builder's hut on a fresh grid with paired gardens, use the
+same nine samples and both verges. Raise the hut's cap by two only if the
+median and both verges exceed the lowest sample by at least three. When
+both three-wide garden landings are four or more below the proposed court,
+lower their common grade by at most three. Keep it within three of the
+exit and check that each producer street can climb out past its junctions.
+Use the detached survey. If the relief changes and the mandatory first
+order cannot be placed, try the old profile once in the same planning job.
+An adopted plan or paid approach keeps its grade.
+
+The one-block outlet beside a new builder's doorway may rest over intact
+ice if two perpendicular columns of the current order fill the yard and
+lane beside it. Require a clear two-block space, a signed earth support
+and top on both sides, and the same supports in the world before placing
+the turf. Leave the ice and water intact. This is a local check for the
+first hut level. It does not change the general terrain support policy.
+
 Secondary turns never widen. Beside the common stairs, grade the cheeks with
 grass instead of laying a stone strip. Return to natural soil one step per row.
 The usual cut or fill is at most five blocks. Only the first four rows beside

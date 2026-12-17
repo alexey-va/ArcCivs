@@ -32,8 +32,10 @@ internal data class CivAutonomousAccess(val routes: Map<UUID, List<CivPosition>>
     val sharedRoadCaptures: Map<UUID, CivSharedRoadCapture> = emptyMap(),
     val pavedWalks: Set<Long> = emptySet()) {
     /** Retained construction journals stay immutable; only their public street view is filtered. */
-    fun publicRoutes(city: Settlement): Map<UUID, List<CivPosition>> {
-        val retired = CivsWallApproachCleanup.retired(city, routes)
+    fun publicRoutes(city: Settlement): Map<UUID, List<CivPosition>> =
+        publicRoutes(city, CivsWallApproachCleanup.retired(city, routes))
+
+    fun publicRoutes(city: Settlement, retired: Set<UUID>): Map<UUID, List<CivPosition>> {
         val public = if (retired.isEmpty()) routes else routes.filterKeys { it !in retired }
         val hall = hallApproach(city) ?: return public
         return public.mapValues { (id, route) ->

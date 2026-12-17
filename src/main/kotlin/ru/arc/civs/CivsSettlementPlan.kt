@@ -461,17 +461,25 @@ internal object CivsSettlementPlans {
             var first: CivsRejection? = null
             for (type in listOf(profile.last()) + laterGrowth) {
                 val request = if (type == profile.last()) profile else profile.dropLast(1) + type
-                var forecast: CivSettlementPlan? = null
-                try {
-                    return prepareOnce(city, templates, surface, retained, null, 0, request, CivsQuarterPacking.HALF,
-                        {}, { plan, _ -> forecast = plan }, parkReserved = {}, newGrid = grid)
-                } catch (failure: CivsRejection) {
-                    if (failure.reason == "autonomy-layout-obstructed" && failure.values["stage"] == "infrastructure" &&
-                        forecast != null && fullyLoadedSurvey(city, surface))
-                        ordinaryGrowth(city, requireNotNull(forecast), retained, type, failure, current(city) == null)?.let { return it }
-                    if (!canYieldGrowth(failure)) throw failure
-                    if (first == null) first = failure
-                }
+                var prefer = type == BuildingType.BUILDER_HUT && request.size == 2 && city.autonomy?.plan == null &&
+                    retained.routes.isEmpty() && retained.infrastructure.isEmpty() && retained.paidHallLeadOut.isEmpty()
+                do {
+                    var changed = false
+                    var forecast: CivSettlementPlan? = null
+                    try {
+                        return prepareOnce(city, templates, surface, retained, null, 0, request, CivsQuarterPacking.HALF,
+                            {}, { plan, _ -> forecast = plan }, parkReserved = {}, newGrid = grid,
+                            preferFounding = if (prefer) ({ changed = true }) else null)
+                    } catch (failure: CivsRejection) {
+                        if (failure.reason == "autonomy-layout-obstructed" && failure.values["stage"] == "infrastructure" &&
+                            forecast != null && fullyLoadedSurvey(city, surface))
+                            ordinaryGrowth(city, requireNotNull(forecast), retained, type, failure, current(city) == null)?.let { return it }
+                        if (!canYieldGrowth(failure)) throw failure
+                        if (!changed && first == null) first = failure
+                    }
+                    // A softer first approach can lose a mandatory plot. Retry its original grade exactly once.
+                    prefer = false
+                } while (changed)
             }
             throw requireNotNull(first)
         }
@@ -933,7 +941,7 @@ internal object CivsSettlementPlans {
         inspect: ((CivSettlementPlan, CivSettlementInfrastructure) -> Unit)?,
         candidateFrame: CivSettlementFrame? = null, redrawUnbuiltPerimeter: Boolean = false,
         deferPerimeter: CivsRejection? = null, parkReserved: (() -> Unit)? = null,
-        newGrid: CivTownGrid? = null): CivSettlementPlan {
+        newGrid: CivTownGrid? = null, preferFounding: (() -> Unit)? = null): CivSettlementPlan {
         val frameCity = if (redrawUnbuiltPerimeter) city.copy(autonomy = city.autonomy?.copy(plan = null)) else city
         val adopted = current(city)
         val garden = templates[BuildingType.DECORATION]?.first
@@ -1053,7 +1061,11 @@ internal object CivsSettlementPlans {
                 (if (twin) 2 else 1) <= CivsRules.MAX_AUTONOMOUS_SCENERY
         val paired = reservePark && twin || plots.count { it.building.schematicId == CivsHallGarden.ID } == 2
         val streets = if (paired) baseStreets?.withGarden() else baseStreets
-        val grade = blocks?.grade(surface, requireNotNull(streets).courtY)
+        val founding = preferFounding?.takeIf { reservePark && twin && blocks != null && protectedRoadColumns.isEmpty() }
+        val initialCourt = streets?.courtY
+        val grade = blocks?.grade(surface, requireNotNull(initialCourt), founding)
+        val court = if (founding == null) initialCourt else
+            requireNotNull(blocks).foundingCourt(surface, requireNotNull(initialCourt), requireNotNull(grade), founding)
         val keepGardenFree = if (paired && streets != null) listOf(streets.readingGarden()) else emptyList()
         // Add at most one optional order while the detached terrain is already available.
         // Never generate a survey, another tick or extra loads just to find a park.
@@ -1149,7 +1161,7 @@ internal object CivsSettlementPlans {
                 }
                 if (preset && candidates.isEmpty()) continue
                 stages["${stage}_candidates"] = candidates.size.toString()
-                val streetFeet = if (preset) requireNotNull(streets).courtY else null
+                val streetFeet = if (preset) requireNotNull(court) else null
                 val options = CivsAutonomousTerraform.gradedOptions(navigable, candidates, surface, standing, streetFeet,
                     legacyForecast = bulk, rejected = { reason, at ->
                     rejected.merge(reason, 1, Int::plus)

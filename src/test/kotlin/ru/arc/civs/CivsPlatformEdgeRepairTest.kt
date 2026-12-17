@@ -146,6 +146,70 @@ class CivsPlatformEdgeRepairTest : FunSpec({
         }
     }
 
+    test("one reserved column in a street page invalidates the old preview and lets neighbours finish once") {
+        edgeScenario { f ->
+            val caps = f.installRoadCaps()
+            val page = CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 5, landings = true, sharedRoutes = true)
+            val held = CivPosition(0, 68, 8)
+            val allowed = caps.filter { it.z >= 7 && it != held }
+            val old = f.terrace(page)
+            val inventory = requireNotNull(f.city.inventory)
+            f.replaceCity(f.city.copy(inventory = inventory.copy(containers = listOf(held.copy(y = 61)))))
+            val before = f.city
+            val preview = f.terrace(page)
+            preview["eligible_lanes"] shouldBe old["eligible_lanes"]
+            preview["page_size"] shouldBe 6
+            preview["changed_cells"] shouldBe allowed.size
+            preview["skipped_by_reason"] shouldBe mapOf("reserved" to 1)
+            f.reason { f.terrace(page, old["proof"] as String) } shouldBe "platform-edge-stale-preview"
+            f.written shouldBe emptyList()
+            f.terrace(page, preview["proof"] as String)["state"] shouldBe "committed"
+            val tx = f.written.single()
+            requireNotNull(tx.worldChanges).map { it.position }.toSet() shouldBe allowed.toSet()
+            f.nativePersists shouldBe listOf(tx.id)
+            f.retired shouldBe listOf(tx.id)
+            f.city.copy(revision = before.revision) shouldBe before
+            allowed.all { f.block(it) == CivsStreetStairs.PATH } shouldBe true
+            (caps - allowed.toSet()).all { f.block(it) == CivsStreetStairs.BED } shouldBe true
+            val repeat = f.terrace(page)
+            repeat["state"] shouldBe "skipped"
+            repeat["changed_cells"] shouldBe 0
+            repeat["already_finished"] shouldBe allowed.size
+            repeat["skipped_by_reason"] shouldBe mapOf("reserved" to 1)
+            f.written.size shouldBe 1
+        }
+    }
+
+    test("the farm rim protects only its own street columns on preview and journal replay") {
+        edgeScenario { f ->
+            val town = f.installLongStreet()
+            val page = CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95, landings = true, sharedRoutes = true)
+            val former = f.transaction(page)
+            val farm = CivBuilding(UUID(78, 35), BuildingType.FARM, 1, CivPosition(20, 68, 18), 180,
+                "${FARM_SOURCE}1", CivBox(CivPosition(12, 67, 19), CivPosition(28, 87, 44)), CivPosition(20, 69, 18),
+                BuildingPhase.ACTIVE, control = CivPosition(20, 69, 21))
+            f.replaceCity(town.copy(buildings = town.buildings + farm))
+            val protected = (24..40).map { CivPosition(0, 68, it) }.toSet()
+            val expected = requireNotNull(former.worldChanges).map { it.position }.toSet() - protected
+            val preview = f.terrace(page)
+            (preview["skipped_by_reason"] as Map<*, *>)["reserved"] shouldBe protected.size
+            preview["changed_cells"] shouldBe expected.size
+            val draft = f.transaction(page)
+            val tx = Gson().fromJson(Gson().toJson(draft), CivInventoryTransaction::class.java).validated()
+            requireNotNull(tx.worldChanges).map { it.position }.toSet() shouldBe expected
+            f.put(expected.first(), CivsStreetStairs.PATH)
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.retired shouldBe listOf(tx.id)
+            f.nativePersists shouldBe listOf(tx.id)
+            protected.all { f.block(it) == CivsStreetStairs.BED } shouldBe true
+            expected.all { f.block(it) == CivsStreetStairs.PATH } shouldBe true
+            f.terrace(page)["state"] shouldBe "skipped"
+        }
+    }
+
     test("street preview accounts for uncovered beds, snow and protected materials without touching the blocks") {
         edgeScenario { f ->
             val caps = f.installRoadCaps()
@@ -165,6 +229,80 @@ class CivsPlatformEdgeRepairTest : FunSpec({
         }
     }
 
+    test("a snow page lifts only one natural layer directly over a verified path") {
+        edgeScenario { f ->
+            val beds = f.installRoadCaps()
+            val w = CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 63, landings = true,
+                sharedRoutes = true, snow = true)
+            val caps = beds.map { it.copy(y = it.y + 1) }
+            val snow = CivsPlatformEdge.THIN_SNOW
+            caps.forEach { f.put(it, snow) }
+            f.put(caps[0], "minecraft:snow[layers=2]")
+            f.put(caps[1].copy(y = 70), "minecraft:oak_planks")
+            f.put(beds[2], CivsRoadCurb.STONE)
+            f.put(beds[3].copy(y = 67), "minecraft:air")
+            f.put(caps[4], "minecraft:air")
+            for (bad in listOf(w.copy(last = 64), w.copy(sharedRoutes = null), w.copy(snow = false)))
+                shouldThrow<CivsRejection> { f.terrace(bad) }.reason shouldBe "platform-edge-window"
+            val before = f.city
+            val preview = f.terrace(w)
+            preview["path_cells"] shouldBe 8
+            preview["thin_snow"] shouldBe 7
+            preview["changed_cells"] shouldBe 15
+            preview["after_materials"] shouldBe mapOf("minecraft:dirt_path" to 8, "minecraft:air" to 7)
+            f.put(caps[5], "minecraft:snow[layers=2]")
+            val proof = preview["proof"] as String
+            f.reason { f.terrace(w, proof) } shouldBe "platform-edge-stale-preview"
+            f.written shouldBe emptyList()
+            f.put(caps[5], snow)
+            f.terrace(w, proof)["state"] shouldBe "committed"
+            for (p in beds.drop(4)) f.block(p) shouldBe CivsStreetStairs.PATH
+            for (p in caps.drop(4)) f.block(p) shouldBe "minecraft:air"
+            for (p in caps.subList(1, 4)) f.block(p) shouldBe snow
+            f.block(caps.first()) shouldBe "minecraft:snow[layers=2]"
+            f.block(beds[2]) shouldBe CivsRoadCurb.STONE
+            f.city.copy(revision = before.revision) shouldBe before
+            val again = f.terrace(w)
+            again["state"] shouldBe "skipped"
+            again["changed_cells"] shouldBe 0
+            f.nativePersists shouldBe listOf(f.written.single().id)
+        }
+    }
+
+    test("snow recovery binds every lifted layer to a floor in the same receipt and preserves the page order") {
+        edgeScenario { f ->
+            val beds = f.installRoadCaps()
+            val w = CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 63, landings = true,
+                sharedRoutes = true, snow = true)
+            beds.forEach { f.put(it.copy(y = it.y + 1), CivsPlatformEdge.THIN_SNOW) }
+            val tx = f.transaction(w)
+            val receipt = requireNotNull(tx.platformEdge)
+            val cells = receipt.cells
+            val first = cells.first()
+            val covers = beds.map { it.copy(y = it.y + 1) }.toSet()
+            cells.take(beds.size).map { it.position }.toSet() shouldBe covers
+            cells.size shouldBe 2 * beds.size
+            for (bad in listOf(
+                first.copy(position = first.position.copy(y = 70)), first.copy(before = "minecraft:snow[layers=2]"),
+                first.copy(position = CivPosition(2, 69, 6)), first.copy(after = "minecraft:stone"),
+            )) shouldThrow<CivsRejection> { receipt.copy(cells = listOf(bad) + cells.drop(1)).validated(f.city) }
+            shouldThrow<CivsRejection> { receipt.copy(window = w.copy(snow = null)).validated(f.city) }
+            shouldThrow<CivsRejection> { receipt.copy(cells = cells.take(2).reversed() + cells.drop(2)).validated(f.city) }
+            cells.take(beds.size + 2).forEach { f.put(it.position, it.after) }
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.journal.blockedCount shouldBe 0
+            f.journal.pendingCount shouldBe 0
+            f.nativePersists shouldBe listOf(tx.id)
+            for (p in covers) f.block(p) shouldBe "minecraft:air"
+            for (p in beds) f.block(p) shouldBe CivsStreetStairs.PATH
+            f.block(CivPosition(2, 68, 6)) shouldBe "minecraft:andesite"
+            f.terrace(w)["changed_cells"] shouldBe 0
+        }
+    }
+
     test("pave the three level lanes at the foot of an intact flight without paying for or replacing its treads") {
         edgeScenario { f ->
             f.installAvenue()
@@ -181,6 +319,68 @@ class CivsPlatformEdgeRepairTest : FunSpec({
             high.map(f::block) shouldBe actual
             f.written.single().worldChanges!!.none { it.position in high } shouldBe true
             f.pave()["changed_cells"] shouldBe 0
+        }
+    }
+
+    test("only new STREET pages finish the original beds of the refitted owner and preserve the stair row") {
+        edgeScenario { f ->
+            f.refittedAvenue()
+            val old = CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95, landings = true, sharedRoutes = true)
+            Gson().toJson(old).contains("retainedOwners") shouldBe false
+            f.terrace(old)["eligible_lanes"] shouldBe 0
+            val window = old.copy(retainedOwners = true)
+            shouldThrow<CivsRejection> { f.terrace(window.copy(sharedRoutes = null)) }.reason shouldBe "platform-edge-window"
+            val lower = (7..9).map { CivPosition(9, 68, it) }
+            val level = (7..9).map { CivPosition(8, 68, it) }
+            val row = (7..9).map { CivPosition(10, 69, it) }
+            val treads = row.map(f::block)
+            val exit = CivPosition(0, 68, 0)
+            f.put(exit.copy(y = 67), "minecraft:dirt")
+            f.put(exit, CivsEntrancePath.GRASS)
+            val tx = Gson().fromJson(Gson().toJson(f.transaction(window)), CivInventoryTransaction::class.java).validated()
+            val cells = requireNotNull(tx.worldChanges)
+            cells.map { it.position }.containsAll(lower + level) shouldBe true
+            cells.all { it.before == CivsStreetStairs.BED && it.after == CivsStreetStairs.PATH } shouldBe true
+            requireNotNull(tx.platformEdge).witnesses.filter { it.position in row }.map { it.position } shouldBe row
+            val before = f.city
+            f.put(lower.first(), CivsStreetStairs.PATH)
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.retired shouldBe listOf(tx.id)
+            f.nativePersists shouldBe listOf(tx.id)
+            f.city.copy(revision = before.revision) shouldBe before
+            (lower + level).map(f::block) shouldBe List(6) { CivsStreetStairs.PATH }
+            row.map(f::block) shouldBe treads
+            f.block(exit) shouldBe CivsEntrancePath.GRASS
+        }
+    }
+
+    test("the captured owner must still prove the refit at preview and cold replay") {
+        edgeScenario { f ->
+            f.refittedAvenue()
+            val window = CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95,
+                landings = true, sharedRoutes = true, retainedOwners = true)
+            val plan = f.avenueOwner
+            val old = plan.building
+            val tx = f.transaction(window)
+            val proof = f.terrace(window)["proof"] as String
+            for (bad in listOf(old.copy(schematicId = "fixture/other/level1"), old.copy(control = null),
+                old.copy(phase = BuildingPhase.SITE), old.copy(rotation = 180))) {
+                f.avenueOwner = plan.copy(building = bad)
+                f.terrace(window)["eligible_lanes"] shouldBe 0
+            }
+            f.avenueOwner = plan.copy(building = old.copy(control = CivPosition(19, 72, 7)))
+            f.reason { f.terrace(window, proof) } shouldBe "platform-edge-stale-preview"
+            f.written shouldBe emptyList()
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.journal.blockedCount shouldBe 1
+            f.nativePersists.size shouldBe 0
+            f.block(CivPosition(9, 68, 8)) shouldBe CivsStreetStairs.BED
         }
     }
 
@@ -1167,6 +1367,150 @@ class CivsPlatformEdgeRepairTest : FunSpec({
         }
     }
 
+    test("a retired wall approach sharing permanent paving does not strand a partially applied cut") {
+        edgeScenario(cut = true) { f ->
+            val w = f.installStreet()
+            val old = f.city.buildings.last()
+            val wall = old.copy(type = BuildingType.WALL, schematicId = "civs/infrastructure/v1/wall/${old.id}")
+            f.replaceCity(CivsRules.validate(f.city.copy(buildings = f.city.buildings.dropLast(1) + wall)))
+            val tx = f.transaction(w)
+            f.changeOwners(true)
+            f.alterPeer { it.copy(building = wall.copy(phase = BuildingPhase.CONSTRUCTING)) }
+            tx.worldChanges!!.take(9).forEach { f.put(it.position, it.after) }
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.journal.blockedCount shouldBe 0
+            f.journal.pendingCount shouldBe 0
+            f.nativePersists.size shouldBe 1
+            f.crossSection() shouldBe listOf(68, 69, 71, 73)
+        }
+    }
+
+    test("an upgraded co-owner still needs its whole signed section and original geometry") {
+        edgeScenario(cut = true) { f ->
+            val w = f.installStreet()
+            f.changeOwners(true)
+            val previous = f.terrace(w)["proof"] as String
+            val old = f.city.buildings.last().copy(schematicId = "fixture/road/level1",
+                phase = BuildingPhase.CONSTRUCTING, control = CivPosition(7, 74, 14))
+            val current = old.copy(level = 2, schematicId = "fixture/road/level2",
+                phase = BuildingPhase.ACTIVE, control = CivPosition(8, 74, 14))
+            f.replaceCity(f.city.copy(buildings = f.city.buildings.map { if (it.id == current.id) current else it }))
+            f.alterPeer { it.copy(building = old) }
+            val proof = f.terrace(w)["proof"] as String
+            f.reason { f.terrace(w, previous) } shouldBe "platform-edge-stale-preview"
+            for (bad in listOf(old.copy(control = null), old.copy(schematicId = "other/road/level1"),
+                old.copy(phase = BuildingPhase.SITE), old.copy(transit = listOf(old.entrance)),
+                old.copy(bounds = old.bounds.copy(max = old.bounds.max.copy(z = 17))))) {
+                f.alterPeer { it.copy(building = bad) }
+                f.reason { f.terrace(w, proof) } shouldBe "platform-edge-street"
+            }
+            f.alterPeer { it.copy(building = old, capturedSha256 = null) }
+            f.reason { f.terrace(w) } shouldBe "platform-edge-street"
+            f.alterPeer { it.copy(building = old, adminPlacement = true) }
+            f.reason { f.terrace(w) } shouldBe "platform-edge-street"
+            f.alterPeer { it.copy(building = old, terrain = it.terrain!!.copy(route = it.terrain!!.route.drop(8))) }
+            f.reason { f.terrace(w) } shouldBe "platform-edge-street"
+            f.alterPeer { it.copy(building = old.copy(control = CivPosition(6, 74, 14))) }
+            f.reason { f.terrace(w, proof) } shouldBe "platform-edge-stale-preview"
+            f.written shouldBe emptyList()
+            f.alterPeer { it.copy(building = old) }
+            f.terrace(w, proof)["state"] shouldBe "committed"
+            f.crossSection() shouldBe listOf(68, 69, 71, 73)
+            for (x in -2..2) for (z in 8..10)
+                f.block(CivPosition(x, 73, z)) shouldBe "minecraft:coarse_dirt"
+        }
+    }
+
+    test("a remote paid grade after a street owner's upgrade does not license a changed local tread") {
+        edgeScenario(cut = true) { f ->
+            val w = f.installStreet()
+            f.changeOwners(true)
+            val former = f.city.buildings.last().copy(schematicId = "fixture/road/level1",
+                phase = BuildingPhase.CONSTRUCTING, control = CivPosition(7, 74, 14))
+            val current = former.copy(level = 2, schematicId = "fixture/road/level2",
+                phase = BuildingPhase.ACTIVE, control = CivPosition(8, 74, 14))
+            val town = f.city.copy(buildings = f.city.buildings.map { if (it.id == current.id) current else it })
+            f.replaceCity(town)
+            f.alterPeer { it.copy(building = former) }
+            val flat = f.terrace(w)["proof"] as String
+            // A valid payment for a different starting road must not silently fall back
+            // to the retained flat capture, even if the native surface is still flat.
+            f.alterPeer { plan ->
+                val route = requireNotNull(plan.terrain).route
+                val original = route.map { if (it.z == 9 && (it.x == 0 || it.x == 5)) it.copy(y = it.y + 1) else it }
+                val settled = route.map { if (it.z == 9 && it.x == 0) it.copy(y = it.y + 1) else it }
+                val different = CivRoadRouteOverride(original, settled)
+                different.validated(town, current)
+                f.replaceCity(CivsRules.validate(town.copy(roadRouteOverrides = mapOf(current.id.toString() to different))))
+                plan.copy(building = former)
+            }
+            f.reason { f.terrace(w) } shouldBe "platform-edge-street"
+            f.reason { f.terrace(w, flat) } shouldBe "platform-edge-street"
+            f.alterPeer { plan ->
+                val t = requireNotNull(plan.terrain)
+                plan.copy(building = former, terrain = t.copy(route = t.route.drop(12)))
+            }
+            // Only the payment overlaps. The second owner vanished from publicRoutes.
+            f.reason { f.terrace(w) } shouldBe "platform-edge-street"
+            f.replaceCity(town)
+            f.terrace(w)["state"] shouldBe "preview"
+            // Conversely, an overlapping capture with a stale anchor cannot disappear
+            // just because there is no grade override and another owner covers the road.
+            f.alterPeer { it.copy(building = former.copy(anchor = former.anchor.copy(x = 8))) }
+            f.reason { f.terrace(w) } shouldBe "platform-edge-street"
+            f.written shouldBe emptyList()
+
+            fun paidGrade(x: Int) {
+                f.alterPeer { plan ->
+                    val t = requireNotNull(plan.terrain)
+                    val earlier = t.route.map { if (it.x == x && it.z == 9) it.copy(y = it.y + 1) else it }
+                    val grade = CivRoadRouteOverride(earlier, t.route)
+                    grade.validated(town, current)
+                    f.replaceCity(town.copy(roadRouteOverrides = mapOf(current.id.toString() to grade)))
+                    plan.copy(building = former, terrain = t.copy(route = earlier))
+                }
+            }
+            paidGrade(5)
+            val before = f.terrace(w)["proof"] as String
+            // X=3 is just outside the -2..2 frontage. Its original slope affects the last tread.
+            for (x in listOf(0, 3)) {
+                paidGrade(x)
+                f.reason { f.terrace(w) } shouldBe "platform-edge-street"
+                f.reason { f.terrace(w, before) } shouldBe "platform-edge-street"
+            }
+            paidGrade(4)
+            f.reason { f.terrace(w, before) } shouldBe "platform-edge-stale-preview"
+            f.written shouldBe emptyList()
+            val fresh = f.terrace(w)["proof"] as String
+            f.terrace(w, fresh)["state"] shouldBe "committed"
+            f.terrace(w)["state"] shouldBe "current"
+            f.crossSection() shouldBe listOf(68, 69, 71, 73)
+        }
+    }
+
+    test("a changed founding road owner invalidates a journal after an upgrade") {
+        edgeScenario(cut = true) { f ->
+            val w = f.installStreet()
+            f.changeOwners(true)
+            val old = f.city.buildings.last().copy(schematicId = "fixture/road/level1",
+                phase = BuildingPhase.CONSTRUCTING, control = CivPosition(7, 74, 14))
+            val current = old.copy(level = 2, schematicId = "fixture/road/level2", phase = BuildingPhase.ACTIVE)
+            f.replaceCity(f.city.copy(buildings = f.city.buildings.map { if (it.id == current.id) current else it }))
+            f.alterPeer { it.copy(building = old) }
+            f.recovered = listOf(f.transaction(w))
+            f.alterPeer { it.copy(building = old.copy(control = CivPosition(6, 74, 14))) }
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.journal.blockedCount shouldBe 1
+            f.nativePersists.size shouldBe 0
+            f.crossSection() shouldBe listOf(68, 73, 73, 73)
+        }
+    }
+
     test("a street terrace requires the same target and a single contiguous centreline") {
         edgeScenario(cut = true) { f ->
             val w = f.installStreet()
@@ -1351,6 +1695,23 @@ private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
     }
 
     fun replaceCity(value: Settlement) { cities[value.id] = value; storage.updateCity(value) }
+
+    var avenueOwner: CivPlacementPlan
+        get() = adjacent.single()
+        set(value) { adjacent[0] = value }
+
+    fun refittedAvenue() {
+        installAvenue()
+        val old = avenueOwner.building.copy(schematicId = "fixture/avenue/level1", control = CivPosition(19, 72, 8))
+        avenueOwner = avenueOwner.copy(building = old)
+        val current = old.copy(schematicId = "fixture/avenue/level2", level = 2,
+            phase = BuildingPhase.ACTIVE, control = CivPosition(20, 72, 8))
+        replaceCity(CivsRules.validate(city.copy(buildings = listOf(city.buildings.first(), current))))
+        for (x in 8..9) for (z in 7..9) {
+            put(CivPosition(x, 67, z), "minecraft:dirt")
+            put(CivPosition(x, 68, z), CivsStreetStairs.BED)
+        }
+    }
 
     fun installAvenue(unsigned: Boolean = false): CivPlatformEdgeWindow {
         installRoadCaps()
