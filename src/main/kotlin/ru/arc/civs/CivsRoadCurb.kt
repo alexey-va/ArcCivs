@@ -22,7 +22,7 @@ internal object CivsRoadCurb {
     }
 
     /** Three floor blocks immediately in front of the current noticeboard, never the barrel behind them. */
-    private fun boardMouth(board: CivBuilding, route: List<CivPosition>): List<CivPosition>? {
+    fun boardMouth(board: CivBuilding, route: List<CivPosition>): List<CivPosition>? {
         val cross = CivsTownStreets.CROSS
         if (board.type != BuildingType.PLAN_BOARD || board.schematicId != CivsPlanBoardBlueprint.SCHEMATIC_ID ||
             board.level != 1 || route.size != cross + 3 || route.last() != board.entrance) return null

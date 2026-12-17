@@ -237,6 +237,7 @@ class CivsWorld(
         window.check(building)
         val points = when {
             window.roadBank -> CivsStreetBank.samples(window, requireNotNull(source).verge)
+            window.curb -> CivsCurbGaps.samples(requireNotNull(source))
             window.finishStreet -> CivsStreetFinish.samples(requireNotNull(source))
             else -> window.samples(building)
         }

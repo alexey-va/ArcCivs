@@ -17,8 +17,9 @@ SOIL = {"grass_block", "coarse_dirt", "dirt", "stone", "gravel", "podzol", "root
 FACING = {"north": (0, -1), "east": (1, 0), "south": (0, 1), "west": (-1, 0)}
 # Four rises and one possible shelf. Match CivsSlopeContour.REACH.
 SHOULDER = 5
-COVER = {"air", "cave_air", "void_air", "short_grass", "tall_grass", "fern", "leaf_litter", "wildflowers",
-         "pink_petals", "dandelion", "poppy", "torch"}
+PLANTS = {"short_grass", "tall_grass", "fern", "wildflowers", "pink_petals", "dandelion", "poppy",
+          "bush", "oxeye_daisy"}
+COVER = PLANTS | {"air", "cave_air", "void_air", "leaf_litter", "torch"}
 
 
 def corridor(layout, routes, city):
@@ -71,7 +72,7 @@ def roads(scan, area):
     scan = scan.get("terrain", scan)
     if scan.get("error"):
         raise ValueError("unsuccessful block-scan")
-    top, material, border = {}, {}, {}
+    top, material, border, plants = {}, {}, {}, {}
     ceiling = None
     if "yRadius" in scan:
         ceiling = floor(scan["origin"]["y"]) + scan["yRadius"]
@@ -80,11 +81,14 @@ def roads(scan, area):
         p = x, z
         name = block["name"]
         if name in COVER:
+            if name in PLANTS and (ceiling is None or y < ceiling):
+                plants[x, y-1, z] = name
             continue
         if area and p not in area:
-            # A noticeboard backing is one row beyond its control. Keep these observed
-            # blocks as evidence only, even when the frame lies beyond the road mask.
-            if name in {"stripped_spruce_log", "smooth_sandstone", "barrel"}:
+            # A noticeboard or a side entrance behind the curb may lie beyond the mask.
+            # Keep their blocks as evidence only. They are never road candidates.
+            if (name in {"stripped_spruce_log", "smooth_sandstone", "barrel"}
+                    or name in PAVEMENT or name.endswith("_stairs")):
                 material[x, y, z] = name
             # Keep only immediate neighbours as evidence. They are never road candidates.
             if any((x+dx, z+dz) in area for dx, dz in FACING.values()) and (p not in border or border[p]["y"] < y):
@@ -125,6 +129,7 @@ def roads(scan, area):
     findings.extend(runs(ledges, "road_ledge", "blocks"))
     findings.extend(runs(seams, "unfinished_seam", "construction_stage"))
     findings.extend(crossing_curbs(top, paved, material))
+    findings.extend(vegetated_curbs(plants, top, border, paved, material))
     findings.extend(stair_checks(stairs, top, material, paved, area, border))
     unknown = sum((b.get("properties") or {}).get("facing") not in FACING for b in stairs.values())
     coverage = dict(observed_columns=len(top), clipped_columns=len(clipped), notch_checks=checked,
@@ -206,6 +211,62 @@ def stair_crests(straight, top, paved):
                        adjacent=xyz(top[x+dx, z+dz]), facing=facing)
 
 
+def faces_board(strip, y, u, v, material):
+    """The control sits over the middle lane, immediately before the timber/sandstone frame."""
+    x, z = strip[1]
+    return (material.get((x+u, y+1, z+v)) == "barrel"
+            and all(material.get((a+u, y, b+v)) in PAVEMENT
+                    and material.get((a+2*u, y+1, b+2*v)) == "stripped_spruce_log"
+                    and material.get((a+2*u, y+2, b+2*v)) == "smooth_sandstone"
+                    for a, b in strip))
+
+
+def vegetated_curbs(plants, top, border, paved, material):
+    """A plant on turf interrupts an observed level edge. Never extrapolate a free end."""
+    def surface(p):
+        return top.get(p) or border.get(p)
+
+    for (x, y, z), plant in sorted(plants.items()):
+        ground = surface((x, z))
+        if not ground or ground["y"] != y or ground["name"] != "grass_block":
+            continue
+
+        def flat(p):
+            return p in paved and paved[p]["y"] == y
+
+        def curb(p):
+            b = surface(p)
+            return b and b["y"] == y and b["name"] == "andesite"
+
+        for dx, dz in FACING.values():
+            def at(side, depth):
+                return x+dx*depth-dz*side, z+dz*depth+dx*side
+
+            if not all(flat(at(s, i)) for s in (-1, 0, 1) for i in (1, 2, 3)):
+                continue
+            if curb(at(-1, 0)) and curb(at(1, 0)):
+                a, b = at(0, -1)
+                back = (material.get((a, y+h, b), "") for h in (-1, 0, 1))
+                if any(name in PAVEMENT or name.endswith("_stairs") for name in back):
+                    continue
+                shape = "straight"
+            else:
+                # A corner must turn along a second full street, or frame a verified board mouth.
+                sign = 1 if curb(at(-1, 0)) else -1
+                strip = [at(sign*i, 0) for i in (1, 2, 3)]
+                if not (curb(at(-sign, 0)) and curb(at(-2*sign, 0)) and all(map(flat, strip))):
+                    continue
+                if (curb(at(0, -1)) and curb(at(0, -2))
+                        and all(flat(at(sign*i, j)) for i in (1, 2, 3) for j in (-1, -2))):
+                    shape = "corner"
+                elif curb(at(4*sign, 0)) and faces_board(strip, y, -dx, -dz, material):
+                    shape = "board"
+                else:
+                    continue
+            yield dict(kind="vegetated_curb_gap", evidence="review", at=xyz(ground), plant=plant, shape=shape)
+            break
+
+
 def crossing_curbs(top, paved, material):
     """Distinguish a through road from a three-wide entrance terminating at a board."""
     for (x, z), centre in sorted(top.items()):
@@ -223,16 +284,8 @@ def crossing_curbs(top, paved, material):
                 continue
             for direction in (-1, 1):
                 u, v = direction * dx, direction * dz
-                if material.get((x+u, y+1, z+v)) != "barrel":
-                    continue
-                # The barrel obscures the middle lane. Require its measured support, both
-                # wings, two approach rows and the actual timber/sandstone backing.
                 approach = ((a-i*u, b-i*v) for a, b in strip for i in (1, 2))
-                if (all(p in paved and paved[p]["y"] == y for p in approach)
-                        and all(material.get((a+u, y, b+v)) in PAVEMENT
-                                and material.get((a+2*u, y+1, b+2*v)) == "stripped_spruce_log"
-                                and material.get((a+2*u, y+2, b+2*v)) == "smooth_sandstone"
-                                for a, b in strip)):
+                if faces_board(strip, y, u, v, material) and all(p in paved and paved[p]["y"] == y for p in approach):
                     yield dict(kind="curb_at_board", evidence="blocks", at=xyz(centre),
                                start=xyz(top[strip[0]]), end=xyz(top[strip[2]]), length=3)
                     break

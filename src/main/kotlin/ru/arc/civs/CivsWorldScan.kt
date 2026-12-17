@@ -319,12 +319,14 @@ internal abstract class CivsWorldScan<T>(
         val data = block.blockData
         val cover = (column.streetEdge != null && column.groundY <= column.floorY ||
             column.platformShoulderFrom != null && column.groundY < column.floorY) &&
-            y == column.floorY + 1 && CivsAutonomousTerraform.hallCover(data.asString)
+            y == column.floorY + 1 && CivsAutonomousTerraform.hallCover(data.asString) ||
+            CivsCurbPlants.clearing(column, y, data.asString)
         val after = if (cover) Material.AIR else column.shoulderChange(y)?.let { parse(it).material }
         val infill = !column.preserve && column.platformShoulderFrom == null && column.streetEdge == null &&
             column.bankCut == null && y <= column.groundY && foundationInfill(data.material, position, route)
         val safe = !column.retainsClearance && available && (infill || naturalTerraform(block)) && ownerCanModify(block, after) &&
-            (after == null || edgeObstacle(block, after, inspectCutTop = false, route = route) == null) && try {
+            (after == null || edgeObstacle(block, after,
+                inspectCutTop = cover && CivsCurbPlants.upper(data.asString), route = route) == null) && try {
             checkTerrainOwnership(position); true
         } catch (_: CivsRejection) { false }
         return CivTerraformCell(position, data.asString, safe,
@@ -376,8 +378,12 @@ internal abstract class CivsWorldScan<T>(
             if (!after.isAir || face == BlockFace.DOWN) continue
             if (face == BlockFace.UP) {
                 if (inspectCutTop || type !in CivsTerrainPolicy.PLATFORM_EDGE_GROUND &&
-                    !CivsAutonomousTerraform.hallCover(data.asString)) return EdgeObstacle(face, type, "overhead")
+                    !CivsAutonomousTerraform.hallCover(data.asString) &&
+                    (!CivsCurbPlants.upper(data.asString) || CivsCurbPlants.tip(block.blockData.asString) != data.asString))
+                    return EdgeObstacle(face, type, "overhead")
             } else if (!type.isOccluding && data !is Chest && type !in PLATFORM_EDGE_GROUNDED_COVER) {
+                // Rooted flowers beside another plant cannot be attached to its side.
+                if (CivsCurbPlants.grounded(data.asString) && CivsCurbPlants.grounded(block.blockData.asString)) continue
                 // A dry tread on the retained grade does not attach to this cut. Never use it as
                 // support or replace it. The same block above the cut or off the route still vetoes it.
                 val road = type == Material.DIRT_PATH || civsRetainedRouteStep(data) && CivsRoadMaintenance.surface(data.asString)

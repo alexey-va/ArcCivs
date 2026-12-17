@@ -1354,7 +1354,7 @@ class CivsStore(
             val terrainCoordinates = hashSetOf<CivPosition>()
             var street: Map<Long, CivPosition>? = null
             var streetFarm = farmPlatform
-            terrain.blocks.forEach { cell ->
+            terrain.blocks.forEachIndexed { index, cell ->
                 requireSafePosition(cell.position)
                 require(terrain.bounds.contains(cell.position.x, cell.position.y, cell.position.z))
                 CivsRules.check(cell.position !in paidGateCells, "invalid-plan")
@@ -1364,9 +1364,11 @@ class CivsStore(
                     terrain.route.isEmpty() && cell.after == "minecraft:air" && cell.position !in coordinates
                 require((cell.position != building.control || hallMarkerCut) && terrainCoordinates.add(cell.position))
                 require(validBoundedText(cell.before, MAX_BLOCK_STATE_CHARS) && validBoundedText(cell.after, MAX_BLOCK_STATE_CHARS))
-                if (cell.position in platformEdges)
+                if (cell.position in platformEdges) {
                     require(CivsAutonomousTerraform.validPlatformEdgeCell(building, cell, terrain.route.isEmpty(), farmPlatform,
                         terrain.route))
+                    CivsCurbPlants.validate(terrain.blocks, index, platformEdges)
+                }
                 if (cell.after == CivsStreetStairs.PATH) {
                     if (street == null) {
                         require(!plan.adminPlacement && terrain.route.size in 2..CivsAutonomousTerraform.MAXIMUM_ROUTE_LENGTH)

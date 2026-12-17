@@ -1690,6 +1690,37 @@ class CivsWorldTest : FunSpec({
         }
     }
 
+    test("a stone directly over tall grass skips only that curb column before placement admission") {
+        worldScenario(collisionWorld = true) { s ->
+            val route = (-11..-1).map { CivPosition(it, 64, 0) }
+            val shop = worldBuilding(worldBox(0, 0)).copy(type = BuildingType.BUILDER_HUT, entrance = route.last())
+            val city = worldCity(s.world.uid, shop).copy(buildings = emptyList(), autonomy = CivAutonomy())
+            s.cities += city
+            val flower = CivPosition(-9, 63, 2)
+            val grass = CivPosition(-8, 63, 2)
+            val columns = listOf(flower, grass).map { p ->
+                s.world.getBlockAt(p.x, p.y, p.z).type = Material.GRASS_BLOCK
+                CivTerraformColumn(p.x, p.z, 63, 63, 63, supportY = 63,
+                    streetEdge = CivStreetEdge(p.copy(z = 1), CivsRoadCurb.STONE, true))
+            }
+            s.world.getBlockAt(-9, 64, 2).type = Material.OXEYE_DAISY
+            for ((y, half) in listOf(64 to "lower", 65 to "upper"))
+                s.world.getBlockAt(-8, y, 2).blockData = Bukkit.createBlockData("minecraft:tall_grass[half=$half]")
+            s.world.getBlockAt(-8, 66, 2).type = Material.STONE
+            val draft = CivTerraformDraft(shop, columns, route, 63)
+            val capture = s.subject.captureTerraform(city, draft, java.util.concurrent.Executor(Runnable::run))
+            repeat(10) { if (!capture.isDone) s.scheduler.tick() }
+            val terrain = completed(capture)
+            terrain.blocks.map { it.position } shouldBe listOf(flower.copy(y = 64), flower)
+            val accepted = s.subject.capture(city.id, city.owner, city.worldId, shop,
+                listOf(worldCell(0, 64, "minecraft:oak_planks")), null, terrain)
+            repeat(10) { if (!accepted.isDone) s.scheduler.tick() }
+            completed(accepted).terrain?.blocks shouldBe terrain.blocks
+            for (y in 64..65) s.world.getBlockAt(-8, y, 2).type shouldBe Material.TALL_GRASS
+            s.world.getBlockAt(-8, 66, 2).type shouldBe Material.STONE
+        }
+    }
+
     test("a signed crossing fill tolerates regrown cover, but still needs support and an untouched floor") {
         worldScenario(collisionWorld = true) { s ->
             s.world.loadChunk(-1, 0)

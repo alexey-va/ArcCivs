@@ -430,6 +430,27 @@ Finish that side first and preview the junction again. Earlier receipts
 omit `sharedEntries` and retain their page order. Recovery of a receipt
 with this flag requires 0.1.425 or later.
 
+Since 0.1.426 the builder clears rooted plants directly over a planned,
+level andesite sidewalk. The existing column scan has both plant halves.
+It checks the cover for removal, reserves room for the entire column and
+records the tip, base and stone in that order. The ordinary rules for a
+plot edge or a hillside cut are unchanged. Terrain audits report
+`vegetated_curb_gap` for visual review. A finding grants no write access.
+
+For existing grid streets, run
+`civs repair-platform-edge preview <city> type:TOWN_HALL CURB 0 31`
+from the console. The page covers up to 32 gaps between signed curb
+blocks. Each gap must have a rooted plant on level grass, stable soil
+underneath and a complete three-block footpath alongside. An inside corner
+needs both streets. At the board, the three newly opened lanes and their
+signed board capture remain witnesses. Original, active, paid and future
+routes, plots and park entrances cannot be filled. Only the exact preview
+can be applied with `apply` and its proof. The native transaction rechecks
+ownership, occupancy, witnesses and changes on replay. Keep 0.1.426 or
+later while these receipts or curb construction orders are pending.
+This is a one-off terrain correction. No per-tick scan, resource debit,
+drop, contract reward, player currency or change to paid repairs is involved.
+
 For a snow-covered street, use `STREET <first> <last> snow` in the console
 preview and the same arguments before the proof in apply. Limit this mode
 to 64 lanes so that all covers and floors fit the 128-block write budget.

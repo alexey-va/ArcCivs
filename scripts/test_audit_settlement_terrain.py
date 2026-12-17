@@ -22,6 +22,56 @@ def rim_layout():
 
 
 class TerrainAuditTest(unittest.TestCase):
+    def test_auto4_vegetated_curb_gaps_on_the_street_corner_and_board_mouth(self):
+        for dx, dz in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+            def at(x, z, name="dirt_path", y=67):
+                return block(x*dx-z*dz, y, x*dz+z*dx, name)
+            def gaps(rows, **kwargs):
+                return {(tuple(f["at"]), f["plant"], f["shape"]) for f in features(rows, **kwargs)
+                        if f["kind"] == "vegetated_curb_gap"}
+            # Relative to Auto4's oxeye daisy. The main street runs past a noticeboard.
+            road = [at(x, z) for x in range(-6, 5) for z in (1, 2, 3)]
+            road += [at(x, z) for x in (1, 2, 3) for z in (-5, -4, -3, -2, -1, 0, 4)]
+            edge = [at(x, 0, "andesite") for x in (-6, -4, -3, -2, -1)]
+            edge += [at(0, z, "andesite") for z in (-5, -4, -2, -1)]
+            edge += [at(x, 4, "andesite") for x in (-2, -1, 4)]
+            frame = [at(2, 5, "barrel", 68)]
+            for x in (1, 2, 3):
+                frame += [at(x, 5, "coarse_dirt"), at(x, 6, "stripped_spruce_log", 68),
+                          at(x, 6, "smooth_sandstone", 69)]
+            expected = set()
+            for x, z, plant, shape in ((-5, 0, "bush", "straight"), (0, -3, "poppy", "straight"),
+                                       (0, 0, "oxeye_daisy", "corner"), (0, 4, "bush", "board")):
+                edge += [at(x, z, "grass_block"), at(x, z, plant, 68)]
+                expected.add(((x*dx-z*dz, 67, x*dz+z*dx), plant, shape))
+            routes = {"village": {"main": {"route": [[i*dx-2*dz, 68, i*dz+2*dx] for i in range(-6, 5)]},
+                                  "cross": {"route": [[2*dx-i*dz, 68, 2*dz+i*dx] for i in range(-5, 5)]}}}
+            self.assertEqual(gaps(road + edge + frame), expected)
+            self.assertEqual(gaps(road + edge + frame, routes=routes), expected)
+            # Paving ending beside a plant is insufficient without the measured board.
+            self.assertEqual(gaps(road + edge + frame[:-1]), {f for f in expected if f[2] != "board"})
+
+    def test_curb_gap_needs_a_plant_on_turf_and_a_full_flat_road_in_one_scan(self):
+        def gaps(*scans, **kwargs):
+            return [f for f in audit(scans, **kwargs)["findings"] if f["kind"] == "vegetated_curb_gap"]
+        road = [block(x, 67, z) for x in (-1, 0, 1) for z in (1, 2, 3)]
+        stones = [block(x, 67, 0, "andesite") for x in (-1, 1)]
+        bush = [block(0, 67, 0, "grass_block"), block(0, 68, 0, "bush")]
+        park = [block(0, 67, 0, "andesite"), block(0, 67, -1, "grass_block"), block(0, 68, -1, "bush")]
+        full = dict(blocks=road + stones + bush)
+        main = {"village": {"main": {"route": [[0, 68, 2]]}}}
+        issue, = gaps(full, full)
+        self.assertEqual(issue["also_in"], [2])
+        for rows in (road + stones + park, road + stones + bush[:1], road + stones + bush[1:],
+                     road + stones[:1] + bush, road + stones + bush + [block(0, 67, -1)],
+                     road + stones + bush + [block(0, 68, -1, "oak_stairs")],
+                     road[:-1] + [block(1, 67, 3, "oak_stairs")] + stones + bush,
+                     road[:-1] + [block(1, 68, 3)] + stones + bush):
+            self.assertFalse(gaps(dict(blocks=rows)))
+            self.assertFalse(gaps(dict(blocks=rows), routes=main))
+        self.assertFalse(gaps(dict(blocks=road + stones), dict(blocks=road + bush)))
+        self.assertFalse(gaps(dict(full, origin={"y": 66}, yRadius=2)))
+
     def test_auto4_curb_at_the_noticeboard_needs_an_entrance_and_the_actual_frame(self):
         for dx, dz in ((1, 0), (0, 1), (-1, 0), (0, -1)):
             def at(i, lane, name, y=67):

@@ -209,6 +209,51 @@ class CivsTownGridTest : FunSpec({
         choices(48, fixed = true) shouldBe listOf(64)
     }
 
+    test("a flower cannot interrupt the curb and both halves of a tall plant precede the stone") {
+        val plan = founding()
+        val shop = plan.plots.single { it.building.type == BuildingType.BUILDER_HUT }.building
+        val initial = town.copy(autonomy = town.autonomy!!.copy(plan = plan, layoutHalfWidth = plan.halfWidth),
+            buildings = town.buildings + shop, constructionQueue = listOf(shop.id))
+        val road = plan.routes.getValue(shop.id.toString())
+        val surface = settlementPlanSurface(initial)
+        val draft = CivsAutonomousTerraform.draft(initial,
+            CivTerraformOption(shop.copy(phase = BuildingPhase.CONSTRUCTING), 0), surface, reservedRoute = road)
+        val cells = buildMap {
+            for (c in draft.columns) for (y in c.supportY..maxOf(c.surfaceY, c.groundY) + 2) {
+                val p = CivPosition(c.x, y, c.z)
+                put(p, CivTerraformCell(p, if (y <= 64) "minecraft:dirt" else "minecraft:air", true, y <= 64, y > 64))
+            }
+        }
+        val p = CivPosition(-2, 64, 6)
+        val lower = p.copy(y = 65)
+        val upper = p.copy(y = 66)
+        fun paved(v: String, above: String = "air", safe: Boolean = true): List<CivPlanBlock> {
+            val terrain = CivsAutonomousTerraform.materialize(draft, cells + mapOf(
+                lower to cells.getValue(lower).copy(data = "minecraft:$v", safe = safe),
+                upper to cells.getValue(upper).copy(data = "minecraft:$above")))
+            return terrain.blocks.filter { it.position.x == p.x && it.position.z == p.z }.onEach {
+                (it.position in terrain.platformEdgeCells.orEmpty()) shouldBe true
+                CivsStreetGrading.valid(draft.building, road, it) shouldBe true
+            }
+        }
+        val floor = CivPlanBlock(p, "minecraft:dirt", "minecraft:andesite")
+        for (flower in listOf("bush", "oxeye_daisy", "poppy", "dandelion", "short_grass", "fern", "snow[layers=1]"))
+            paved(flower) shouldBe listOf(CivPlanBlock(lower, "minecraft:$flower", "minecraft:air"), floor)
+        for (plant in listOf("large_fern", "tall_grass", "rose_bush")) {
+            val base = "$plant[half=lower]"
+            val tip = "$plant[half=upper]"
+            paved(base, tip) shouldBe listOf(CivPlanBlock(upper, "minecraft:$tip", "minecraft:air"),
+                CivPlanBlock(lower, "minecraft:$base", "minecraft:air"), floor)
+            paved(base) shouldBe emptyList()
+            paved(base, "peony[half=upper]") shouldBe emptyList()
+            paved(tip) shouldBe emptyList()
+        }
+        paved("bush", safe = false) shouldBe emptyList()
+        paved("poppy", "oak_leaves") shouldBe emptyList()
+        for (obstacle in listOf("oak_sapling", "oak_log", "torch", "potted_poppy", "snow[layers=2]", "water"))
+            paved(obstacle) shouldBe emptyList()
+    }
+
     test("the planned three-wide cross street interrupts both curbs, including the outside of a turn") {
         val plan = founding()
         val shop = plan.plots.single { it.building.type == BuildingType.BUILDER_HUT }.building
@@ -309,6 +354,36 @@ class CivsTownGridTest : FunSpec({
                 val future = plan.routes.values.flatMapTo(hashSetOf()) { CivsAutonomousTerraform.roadProfile(it).keys }
                 stones.filter { civsTerrainKey(it.x, it.z) in future } shouldBe emptyList()
                 for (x in listOf(-2, 2)) for (z in 1..6) (at(x, z) in stones) shouldBe true
+                if (type == BuildingType.FORESTER) {
+                    // A flower in the corner and one bush in a straight segment are not park entrances.
+                    val cover = mapOf(at(-7, 6) to "minecraft:bush", at(-2, 6) to "minecraft:oxeye_daisy",
+                        at(-2, 3) to "minecraft:poppy", at(-2, 10) to "minecraft:bush")
+                    val parked = (-1..1).map { at(-22 + it, 6) }
+                    val tree = at(-5, 6)
+                    val loaded = cells.toMutableMap()
+                    for ((floor, plant) in cover + parked.associateWith { "minecraft:bush" } + (tree to "minecraft:oak_sapling")) {
+                        val above = floor.copy(y = floor.y + 1)
+                        loaded[above] = CivTerraformCell(above, plant, true, false, true)
+                    }
+                    checkOldSidewalk(initial, draft, CivsAutonomousTerraform.materialize(draft, cells), cover, tree, parked)
+                    val actual = CivsAutonomousTerraform.materialize(draft, loaded)
+                    val changes = actual.blocks.associateBy { it.position }
+                    for ((floor, plant) in cover) {
+                        val above = floor.copy(y = floor.y + 1)
+                        (floor in stones) shouldBe true
+                        changes[above] shouldBe CivPlanBlock(above, plant, "minecraft:air")
+                        changes[floor]?.after shouldBe "minecraft:andesite"
+                        for (p in listOf(above, floor)) {
+                            (p in actual.platformEdgeCells.orEmpty()) shouldBe true
+                            CivsStreetGrading.valid(draft.building, road, changes.getValue(p)) shouldBe true
+                        }
+                        (actual.blocks.indexOf(changes.getValue(above)) < actual.blocks.indexOf(changes.getValue(floor))) shouldBe true
+                    }
+                    for (p in parked + tree) {
+                        (p in changes) shouldBe false
+                        (p.copy(y = p.y + 1) in changes) shouldBe false
+                    }
+                }
                 for (i in -1..1) {
                     (at(i, 10) in stones) shouldBe true
                     for (x in listOf(-2, 2)) (at(x, 8 + i) in stones) shouldBe false
@@ -370,9 +445,25 @@ class CivsTownGridTest : FunSpec({
             val row = (-1..1).map { at(it, 10) }
             row.map(old::get) shouldBe List(3) { "minecraft:andesite" }
             val reserved = planFor(board)
-            val compareLate = paving(reserved, olderStreet).edits()
+            val later = paving(reserved, olderStreet)
+            val compareLate = later.edits()
             // The late proposal preserves the existing signed stone. Only a paid curb job may remove it.
             row.map(compareLate::get) shouldBe List(3) { null }
+            // One of the two historical ends is now part of the signed three-wide entrance.
+            val gap = if (old[at(-3, 10)] == CivsRoadCurb.STONE) at(-2, 10) else at(2, 10)
+            val before = requireNotNull(olderStreet.terrain)
+            val incomplete = olderStreet.copy(terrain = before.copy(blocks = before.blocks.filter { it.position != gap },
+                platformEdgeCells = before.platformEdgeCells.orEmpty() - gap))
+            val current = city.copy(buildings = listOf(b, shop.copy(phase = BuildingPhase.ACTIVE),
+                board.copy(phase = BuildingPhase.ACTIVE)), autonomy = city.autonomy!!.copy(plan = reserved))
+            val root = olderStreet.copy(id = b.id, building = b.copy(phase = BuildingPhase.CONSTRUCTING), terrain = null)
+            fun gaps(sign: CivPlacementPlan) = CivsPlatformEdge.source(current, b,
+                CivPlatformEdgeWindow(CivPlatformEdgeFace.CURB, 0, 31), listOf(root, incomplete, sign))
+            val curb = gaps(later)
+            curb.lanes shouldBe listOf(gap)
+            val witness = curb.curbNeighbors.getValue(gap).associate { it.position to it.state }
+            row.map(witness::get) shouldBe List(3) { CivsStreetStairs.PATH }
+            (gaps(later.copy(capturedSha256 = "f".repeat(64))).proof != curb.proof) shouldBe true
             val street = paving(reserved)
             val open = street.edits()
             row.map(open::get) shouldBe List(3) { null }
@@ -602,3 +693,78 @@ class CivsTownGridTest : FunSpec({
         blocks.approaches(target).all { grade.street(it, target, 65, raised, setOf(key), emptyMap()) == null } shouldBe true
     }
 })
+
+// The first generation omitted the whole column when a flower was in the way.
+// Rebuild its missing entries from the two paid ends and the retained street.
+private fun checkOldSidewalk(initial: Settlement, draft: CivTerraformDraft, paid: CivTerraformPlan,
+    plants: Map<CivPosition, String>, tree: CivPosition, park: List<CivPosition>) {
+    val hall = initial.buildings.single { it.type == BuildingType.TOWN_HALL }
+    val shop = draft.building.copy(phase = BuildingPhase.ACTIVE)
+    val town = initial.copy(buildings = listOf(hall, shop), constructionQueue = emptyList())
+    val w = CivPlatformEdgeWindow(CivPlatformEdgeFace.CURB, 0, CivsCurbGaps.LIMIT - 1)
+    val missing = plants.keys + tree
+    val old = paid.copy(blocks = paid.blocks.filterNot { it.position in missing },
+        platformEdgeCells = paid.platformEdgeCells.orEmpty() - missing)
+    val source = CivPlacementPlan(hall.id, town.id, town.worldId, hall.copy(phase = BuildingPhase.CONSTRUCTING),
+        listOf(CivPlanBlock(hall.anchor, "minecraft:air", "minecraft:stone")), "a".repeat(64))
+    val order = source.copy(id = shop.id, building = draft.building, terrain = old, capturedSha256 = "b".repeat(64))
+    fun find(city: Settlement = town, issued: CivPlacementPlan = order) =
+        CivsPlatformEdge.source(city, hall, w, listOf(source, issued))
+    val found = find()
+    found.lanes.toSet() shouldBe missing
+    found.lanes.none { it in park } shouldBe true
+    val witnesses = found.curbNeighbors.values.flatten().associate { it.position to it.state }
+    val blocks = CivsCurbGaps.samples(found).associateWith { p ->
+        val below = p.copy(y = p.y - 1)
+        val state = when {
+            p in witnesses -> witnesses.getValue(p)
+            p in missing -> CivsEntrancePath.GRASS
+            below in plants -> plants.getValue(below)
+            below == tree -> "minecraft:oak_sapling"
+            p.y < tree.y -> "minecraft:dirt"
+            else -> "minecraft:air"
+        }
+        CivPlatformEdgeCell(state, p.y <= tree.y, p.y > tree.y, true)
+    }
+    val receipt = requireNotNull(CivsPlatformEdge.plan(town, hall, w, found, blocks))
+    receipt.validated(town)
+    receipt.verifyRims(hall, found)
+    receipt.profiles.flatten().toSet() shouldBe plants.keys
+    receipt.cells.size shouldBe 8
+    for ((a, b) in receipt.cells.chunked(2)) {
+        a shouldBe CivPlanBlock(b.position.copy(y = b.position.y + 1), plants.getValue(b.position), "minecraft:air")
+        b.after shouldBe CivsRoadCurb.STONE
+    }
+    val finished = blocks + receipt.cells.associate { it.position to blocks.getValue(it.position).copy(data = it.after) }
+    CivsPlatformEdge.plan(town, hall, w, found, finished) shouldBe null
+    val page = plants.keys.first()
+    val tip = page.copy(y = page.y + 2)
+    val base = page.copy(y = page.y + 1)
+    val high = blocks + mapOf(base to blocks.getValue(base).copy(data = "minecraft:tall_grass[half=lower]"),
+        tip to blocks.getValue(tip).copy(data = "minecraft:tall_grass[half=upper]"))
+    val tall = requireNotNull(CivsPlatformEdge.plan(town, hall, w, found, high))
+    tall.validated(town)
+    tall.verifyRims(hall, found)
+    tall.cells.size shouldBe 9
+    val clipped = high + (tip to blocks.getValue(tip))
+    (page in requireNotNull(CivsPlatformEdge.plan(town, hall, w, found, clipped)).profiles.flatten()) shouldBe false
+    val stale = found.curbNeighbors.values.flatten().associate { it.position to blocks.getValue(it.position).copy(data = "minecraft:dirt") }
+    CivsPlatformEdge.plan(town, hall, w, found, blocks + stale) shouldBe null
+    find(issued = order.copy(capturedSha256 = null)).lanes shouldBe emptyList()
+    find(issued = order.copy(adminPlacement = true)).lanes shouldBe emptyList()
+    val missingFlower = receipt.copy(cells = receipt.cells.drop(1))
+    runCatching { missingFlower.validated(town) }.isFailure shouldBe true
+    runCatching { receipt.copy(witnesses = receipt.witnesses.dropLast(1)).verifyRims(hall, found) }.isFailure shouldBe true
+    val portal = plants.keys.first()
+    val autonomy = requireNotNull(town.autonomy)
+    val plan = requireNotNull(autonomy.plan)
+    val reserved = plan.copy(routes = plan.routes + ("later" to listOf(portal.copy(y = portal.y + 1))))
+    (portal in find(town.copy(autonomy = autonomy.copy(plan = reserved))).lanes) shouldBe false
+    val footprint = listOf(portal.copy(y = portal.y + 1))
+    val far = listOf(portal.copy(x = portal.x + 10, y = portal.y + 1))
+    for (grade in listOf(CivRoadRouteOverride(footprint, far), CivRoadRouteOverride(far, footprint))) {
+        val staleOwner = town.copy(roadRouteOverrides = mapOf(UUID(12, 73).toString() to grade))
+        (portal in find(staleOwner).lanes) shouldBe false
+    }
+    find(issued = order.copy(building = order.building.copy(phase = BuildingPhase.SITE))).lanes shouldBe emptyList()
+}

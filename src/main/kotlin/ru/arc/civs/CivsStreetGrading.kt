@@ -161,7 +161,10 @@ internal object CivsStreetGrading {
                 "minecraft:grass_block[snowy=false]" -> (width > 2 || !level) && abs(relative) <= distance && (empty || cover || old in soil)
                 "minecraft:dirt" -> (empty || cover) && relative in -distance - max + 1 until distance
                 "minecraft:air" -> old in soil && relative in 1 - distance..distance + max ||
-                    cover && relative in 1 - distance..distance + max + 1
+                    cover && relative in 1 - distance..distance + max + 1 ||
+                    level && width == 2 && (relative == 1L &&
+                        (CivsCurbPlants.single(cell.before) || CivsCurbPlants.tip(cell.before) != null) ||
+                        relative == 2L && CivsCurbPlants.upper(cell.before))
                 else -> false
             }
         }
@@ -176,6 +179,11 @@ internal object CivsStreetGrading {
             transverse && matches(cross + abs(side).toInt(), abs(along - cross).toInt(),
                 start.x + cross * dx + side.toInt() * dz, start.z + cross * dz - side.toInt() * dx, arm = true)
     }
+
+    fun entry(grid: CivTownGrid, parks: List<CivsGridStreets.Door>, x: Int, z: Int) =
+        abs(z - CivsTownStreets.CROSS) == 2 && grid.x.any { abs(x - it) <= 1 } ||
+            grid.links.any { abs(x - it.x) <= 1 && abs(z - it.z) <= 1 } ||
+            parks.any { abs(x - it.x) <= 1 && abs(z - it.z) <= 1 }
 
     private fun straight(route: List<CivPosition>, i: Int): Boolean {
         val a = route[i - 1]
@@ -212,9 +220,7 @@ internal object CivsStreetGrading {
             if (grid != null) {
                 val x = (px - exit.x) * front.z - (pz - exit.z) * front.x
                 val z = (px - exit.x) * front.x + (pz - exit.z) * front.z
-                if (abs(z - cross) == 2 && grid.x.any { abs(x - it) <= 1 } ||
-                    grid.links.any { abs(x - it.x) <= 1 && abs(z - it.z) <= 1 } ||
-                    parks.any { abs(x - it.x) <= 1 && abs(z - it.z) <= 1 }) return true
+                if (entry(grid, parks, x, z)) return true
             }
             return reservedApproach(px, pz)
         }
@@ -335,20 +341,26 @@ internal object CivsStreetGrading {
         val low = column.supportY
         val top = maxOf(column.groundY, column.surfaceY)
         fun at(y: Int) = cells[CivPosition(column.x, y, column.z)]
-        val cover = at(column.surfaceY + 1)?.takeIf { CivsAutonomousTerraform.hallCover(it.data) }
+        val cover = at(column.surfaceY + 1)?.takeIf { CivsAutonomousTerraform.hallCover(it.data) ||
+            CivsCurbPlants.clearing(column, it.position.y, it.data) }
+        val tip = cover?.let { CivsCurbPlants.tip(it.data) }?.let { expected ->
+            at(column.surfaceY + 2)?.takeIf { it.data == expected } ?: return
+        }
         val removeCover = cover != null && column.surfaceY >= column.groundY
-        if (top - low + 1 + (if (removeCover) 1 else 0) > remaining) return
+        val removals = if (tip != null) 2 else if (removeCover) 1 else 0
+        if (top - low + 1 + removals > remaining) return
         for (y in low..top + 2) {
             val cell = at(y) ?: return
             if (!cell.safe) return
             if (y <= column.surfaceY) {
                 if (!cell.solid || cell.data.substringBefore('[') !in soil) return
-            } else if (cell !== cover && cell.data != "minecraft:air" && cell.data != "minecraft:cave_air") return
+            } else if (cell !== cover && cell !== tip && cell.data != "minecraft:air" && cell.data != "minecraft:cave_air") return
         }
         fun write(y: Int) {
             val after = column.shoulderChange(y) ?: return
             change(requireNotNull(at(y)), after)
         }
+        if (tip != null) change(tip, "minecraft:air")
         if (removeCover) change(requireNotNull(cover), "minecraft:air")
         if (column.groundY < column.surfaceY) for (y in top downTo low) write(y)
         else for (y in low..top) write(y)
