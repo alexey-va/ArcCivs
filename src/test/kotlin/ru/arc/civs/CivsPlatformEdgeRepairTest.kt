@@ -146,6 +146,25 @@ class CivsPlatformEdgeRepairTest : FunSpec({
         }
     }
 
+    test("street preview accounts for uncovered beds, snow and protected materials without touching the blocks") {
+        edgeScenario { f ->
+            val caps = f.installRoadCaps()
+            f.put(caps[0], CivsStreetStairs.PATH)
+            f.put(caps[1].copy(y = 69), "minecraft:snow[layers=1]")
+            f.put(caps[2].copy(y = 69), "minecraft:short_grass")
+            f.put(caps[3], CivsRoadCurb.STONE)
+            f.put(caps[4].copy(y = 67), "minecraft:air")
+            val state = f.pave()
+            state["already_finished"] shouldBe 1
+            state["skipped_by_reason"] shouldBe mapOf("other-floor" to 1, "snow" to 1,
+                "obstructed" to 1, "curb" to 1, "support" to 1)
+            state["skipped"] shouldBe 5
+            state["changed_cells"] shouldBe caps.size - 5
+            f.written shouldBe emptyList()
+            f.block(caps[1].copy(y = 69)) shouldBe "minecraft:snow[layers=1]"
+        }
+    }
+
     test("pave the three level lanes at the foot of an intact flight without paying for or replacing its treads") {
         edgeScenario { f ->
             f.installAvenue()
@@ -229,6 +248,43 @@ class CivsPlatformEdgeRepairTest : FunSpec({
             level.map(f::block) shouldBe List(3) { CivsStreetStairs.PATH }
             foot.map(f::block) shouldBe List(3) { CivsStreetStairs.BED }
             f.pave()["changed_cells"] shouldBe 3
+        }
+    }
+
+    test("a shared street remains available during another site without releasing any earthwork column") {
+        edgeScenario { f ->
+            val caps = f.installRoadCaps()
+            val held = caps[1]
+            f.reserveSharedRoad(held)
+            val exit = CivPosition(0, 68, 0)
+            f.put(exit.copy(y = 67), "minecraft:dirt")
+            f.put(exit, CivsEntrancePath.GRASS)
+            val original = CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95)
+            val landing = original.copy(landings = true)
+            val shared = landing.copy(sharedRoutes = true)
+            f.terrace(original)["changed_cells"] shouldBe 0
+            f.terrace(landing)["changed_cells"] shouldBe 0
+            Gson().toJson(landing).contains("sharedRoutes") shouldBe false
+            shouldThrow<CivsRejection> { f.terrace(original.copy(sharedRoutes = true)) }.reason shouldBe "platform-edge-window"
+            val before = f.city
+            val preview = f.terrace(shared)
+            preview["changed_cells"] shouldBe caps.size
+            f.terrace(shared, preview["proof"] as String)["state"] shouldBe "committed"
+            f.city.copy(revision = before.revision) shouldBe before
+            f.block(held) shouldBe CivsStreetStairs.BED
+            (caps - held + exit).all { f.block(it) == CivsStreetStairs.PATH } shouldBe true
+            f.terrace(shared)["changed_cells"] shouldBe 0
+        }
+    }
+
+    test("a shared route cannot authorize a different grade or an unsigned plan") {
+        for (differentGrade in listOf(true, false)) edgeScenario { f ->
+            val caps = f.installRoadCaps()
+            f.reserveSharedRoad(null, differentGrade, signed = differentGrade)
+            val w = CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95, landings = true, sharedRoutes = true)
+            f.terrace(w)["changed_cells"] shouldBe 0
+            caps.all { f.block(it) == CivsStreetStairs.BED } shouldBe true
+            f.written shouldBe emptyList()
         }
     }
 
@@ -958,6 +1014,27 @@ class CivsPlatformEdgeRepairTest : FunSpec({
         }
     }
 
+    test("a rejected street source identifies the missing claim without exporting its coordinates") {
+        edgeScenario(cut = true) { f ->
+            val w = f.installStreet()
+            f.changeOwners(true)
+            fun refusedCheck(): Map<String, String> {
+                val failure = shouldThrow<CompletionException> { f.terrace(w) }
+                val rejection = requireNotNull(CivsDiagnostics.rejection(failure))
+                rejection.reason shouldBe "platform-edge-street"
+                return rejection.values
+            }
+            f.alterPeer { plan ->
+                val t = requireNotNull(plan.terrain)
+                plan.copy(terrain = t.copy(route = t.route.dropWhile { it.x < 0 }))
+            }
+            refusedCheck() shouldBe mapOf("streetCheck" to "partial-span")
+            f.changeOwners(false)
+            refusedCheck() shouldBe mapOf("streetCheck" to "missing-route")
+            f.written shouldBe emptyList()
+        }
+    }
+
     test("a second route needs its own current receipt, full span and matching grade") {
         edgeScenario(cut = true) { f ->
             val w = f.installStreet()
@@ -1461,6 +1538,19 @@ private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
         val site = adjacentHouse().copy(id = UUID(78, 9), bounds = CivBox(CivPosition(1, 61, 3), CivPosition(3, 70, 5)),
             anchor = CivPosition(1, 62, 4), entrance = CivPosition(0, 63, 4))
         adjacent += CivPlacementPlan(site.id, city.id, city.worldId, site, emptyList())
+        replaceCity(city.copy(buildings = city.buildings + site))
+    }
+
+    fun reserveSharedRoad(held: CivPosition?, differentGrade: Boolean = false, signed: Boolean = true) {
+        val site = adjacentHouse().copy(id = UUID(78, 40), phase = BuildingPhase.SITE,
+            bounds = CivBox(CivPosition(11, 68, 7), CivPosition(13, 75, 9)),
+            anchor = CivPosition(11, 68, 8), entrance = CivPosition(10, 69, 8))
+        val road = (0..8).map { CivPosition(0, if (differentGrade && it >= 4) 70 else 69, it) } +
+            (1..10).map { CivPosition(it, if (differentGrade && it <= 3) 70 else 69, 8) }
+        val blocks = listOfNotNull(held?.let { CivPlanBlock(it.copy(y = 67), "minecraft:dirt", "minecraft:stone") })
+        adjacent += CivPlacementPlan(site.id, city.id, city.worldId, site.copy(phase = BuildingPhase.CONSTRUCTING),
+            listOf(CivPlanBlock(site.anchor, "minecraft:air", "minecraft:oak_planks")), "b".repeat(64).takeIf { signed },
+            CivTerraformPlan(CivBox(CivPosition(-1, 67, 0), CivPosition(13, 75, 10)), blocks, road, 68, 0, blocks.size))
         replaceCity(city.copy(buildings = city.buildings + site))
     }
 

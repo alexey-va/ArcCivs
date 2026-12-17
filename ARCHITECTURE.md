@@ -327,6 +327,10 @@ For existing artificial edges, the console can preview a single bounded repair
 with `civs repair-platform-edge preview <city> <building> <face> <first> <last> [1|2|3|contour|terrace|slope]`.
 Use two UUIDs or an exact pair such as `name:Auto2 type:BUILDER_HUT`.
 Each selector must match exactly one record, including at apply time.
+When a builder is finishing a placement, the console can wait up to 30 ticks
+after the usual city queue. It holds no reservation while waiting, rechecks
+the target at handoff and never retries a survey or a write. A rejected
+street source reports the failed ownership or geometry check in `streetCheck`.
 The proof includes the original identifiers. A dry cut may remove a single
 snow layer directly on the recorded soil if the layer is still present,
 unoccupied and writable. Thicker snow or a changed surface stops the repair.
@@ -371,7 +375,16 @@ actual block states. Keep all three as read-only witnesses even if the
 page contains just one landing cell. A receipt without
 the landing flag replays the original ordering and its original page, even
 if new work would now include more lanes. A permanent hole, curb or step
-needs its own repair. `skipped` counts excluded native cells on the selected page.
+needs its own repair. `skipped_by_reason` counts excluded native cells on this
+page from the same world snapshot. It does not cover the rest of the town.
+
+New pages in 0.1.422 may include an existing signed surface on a shared
+route when a queued or active first build only passes over it at the same
+grade. Exclude every work column, water foundation, approach, gate, transit
+point and builder standing area. Keep the original exclusion rule and page
+order when resuming older repairs. If a plot changes while paging, preview
+the affected pages again. A receipt created with shared routes requires
+0.1.422 or a later compatible build for recovery.
 
 Use `apron` instead of the face and coordinates to preview retirement of the six
 surplus cells of a raised side entrance. Apply repeats the preview with
@@ -397,7 +410,10 @@ For ongoing QA run `python3 -B scripts/audit_settlement_terrain.py --layout layo
 on a terrain layout and a player block scan from the same settlement and build.
 The offline report checks the street width, stairs, landings, edge profiles,
 seams and corners. A transverse andesite strip needs three through lanes
-at the same height on both sides. A high stair bank needs a complete flight
+at the same height on both sides. At a noticeboard terminus, check two full
+approach rows and require the barrel, its paved support, both wings and the
+timber and sandstone frame behind it. Without a layout, rule out high roof
+edges by checking the adjacent landing height. A high stair bank needs a complete flight
 starting at a visible three-lane landing and measured soil at least two blocks
 above a tread. The adjacent bank is evidence only, even when it lies outside
 the road footprint. Inspect flagged coordinates from both sides in a loaded
@@ -2272,7 +2288,12 @@ loaded holder per tick. Ordinary surface maintenance keeps its RAM checkpoint.
 On a new, reserved physical street the builder finishes level lanes as dirt
 paths in the existing cut/fill pass. The three lanes at a junction stay open
 across the whole entry, including side lanes reserved for later streets. Only
-the outside edge gets a curb. A complete new flight on dry ground can use
+the outside edge gets a curb. At a later straight noticeboard entrance the
+worker opens the three signed curb blocks together, leaving the barrel,
+its supports and both outer corners intact. Require the current board to
+face the hall on a level extension of the street. The cost is unchanged
+at one cobblestone for each missing lane, up to three in one visit.
+A complete new flight on dry ground can use
 the same temporary path beneath all three treads. The builder signs the
 exact set of planned stair positions before saving the initial order. The
 lower landing then meets a temporary step of one block. An existing order,

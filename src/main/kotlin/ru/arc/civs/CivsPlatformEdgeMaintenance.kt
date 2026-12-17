@@ -73,21 +73,21 @@ internal class CivsPlatformEdgeMaintenance(
                 runCatching {
                     checkCurrent()
                     world.capturePlatformEdge(city, building, window, acceptedSource).thenApplyAsync({
-                        val receipt = CivsPlatformEdge.plan(city, building, window, acceptedSource, it)
-                        val finished = acceptedSource.lanes.count { p -> it.getValue(p).data == CivsStreetStairs.PATH }
-                        receipt to finished
+                        val counts = if (window.finishStreet) CivsStreetFinish.Survey() else null
+                        CivsPlatformEdge.plan(city, building, window, acceptedSource, it, counts) to counts
                     }, executor)
                 }.getOrElse { finish(failure = it); return@sourceReady }.whenCompleteSync(tasks) planReady@ { survey, problem ->
                     if (problem != null) { finish(failure = problem); return@planReady }
                     runCatching {
                         checkCurrent()
-                        val (receipt, finished) = requireNotNull(survey)
+                        val (receipt, counts) = requireNotNull(survey)
                         val pending = receipt?.cells.orEmpty().size
-                        val skipped = acceptedSource.lanes.size - finished - pending
+                        val skipped = counts?.skipped?.values?.sum() ?: 0
                         val summary = mapOf("city" to city.id, "building" to building.id, "window" to window,
                             "revision" to city.revision, "changed_cells" to pending) +
-                            if (window.finishStreet) mapOf("eligible_lanes" to acceptedSource.totalLanes,
-                                "page_size" to acceptedSource.lanes.size, "already_finished" to finished, "skipped" to skipped)
+                            if (counts != null) mapOf("eligible_lanes" to acceptedSource.totalLanes,
+                                "page_size" to acceptedSource.lanes.size, "already_finished" to counts.finished,
+                                "skipped" to skipped, "skipped_by_reason" to counts.skipped)
                             else emptyMap()
                         if (receipt == null) {
                             edgeRequire(!(window.finishStreet || window.roadBank) || applyProof == null, "platform-edge-stale-preview")

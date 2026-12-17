@@ -22,6 +22,39 @@ def rim_layout():
 
 
 class TerrainAuditTest(unittest.TestCase):
+    def test_auto4_curb_at_the_noticeboard_needs_an_entrance_and_the_actual_frame(self):
+        for dx, dz in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+            def at(i, lane, name, y=67):
+                return block(dx*i-dz*lane, y, dz*i+dx*lane, name)
+            def find(rows, **options):
+                return [f for f in features(rows, **options) if f["kind"] == "curb_at_board"]
+            approach = [at(i, lane, "coarse_dirt") for i in (-2, -1, 1) for lane in (-1, 0, 1)]
+            frame = [at(1, 0, "barrel", 68)]
+            for lane in (-1, 0, 1):
+                frame += [at(2, lane, "stripped_spruce_log", 68), at(2, lane, "smooth_sandstone", 69)]
+            curb = [at(0, lane, "andesite") for lane in (-1, 0, 1)]
+            example = approach + frame + curb
+            issue, = find(example)
+            self.assertEqual(issue["at"], [0, 67, 0])
+            self.assertEqual(issue["length"], 3)
+            routes = {"village": {"board": {"route": [[dx*i, 68, dz*i] for i in (-2, -1, 0)]}}}
+            self.assertEqual(find(example, routes=routes), [issue])
+            self.assertFalse(find(example[:-1]))
+            self.assertFalse(find(example[1:]))
+            self.assertFalse(find(approach + curb + frame[:-1]))
+            self.assertFalse(find(approach + curb + frame[1:]))
+            self.assertFalse(find(approach + frame + [at(0, lane, "dirt_path") for lane in (-1, 0, 1)]))
+            self.assertFalse(find(approach + frame + [at(0, lane, "andesite", 68) for lane in (-1, 0, 1)]))
+
+    def test_auto2_eaves_three_blocks_above_a_path_are_not_offset_treads(self):
+        steps = [block(0, 65, 0, "oak_stairs", facing="south"),
+                 block(1, 65, 1, "cobblestone_stairs", facing="south")]
+        court = [block(0, 62, -1), block(1, 62, 0), block(0, 62, 1)]
+        self.assertFalse([f for f in features(steps + court) if f["kind"] == "offset_stairs"])
+        for b in court:
+            b["y"] = 64
+        self.assertTrue([f for f in features(steps + court) if f["kind"] == "offset_stairs"])
+
     def test_auto4_curb_only_crosses_the_three_open_lanes(self):
         for dx, dz in ((1, 0), (0, 1)):
             def at(i, lane, name):

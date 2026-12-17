@@ -82,6 +82,10 @@ def roads(scan, area):
         if name in COVER:
             continue
         if area and p not in area:
+            # A noticeboard backing is one row beyond its control. Keep these observed
+            # blocks as evidence only, even when the frame lies beyond the road mask.
+            if name in {"stripped_spruce_log", "smooth_sandstone", "barrel"}:
+                material[x, y, z] = name
             # Keep only immediate neighbours as evidence. They are never road candidates.
             if any((x+dx, z+dz) in area for dx, dz in FACING.values()) and (p not in border or border[p]["y"] < y):
                 border[p] = block
@@ -120,7 +124,7 @@ def roads(scan, area):
                 seams.append((block, side) if block["name"] == "coarse_dirt" else (side, block))
     findings.extend(runs(ledges, "road_ledge", "blocks"))
     findings.extend(runs(seams, "unfinished_seam", "construction_stage"))
-    findings.extend(crossing_curbs(top, paved))
+    findings.extend(crossing_curbs(top, paved, material))
     findings.extend(stair_checks(stairs, top, material, paved, area, border))
     unknown = sum((b.get("properties") or {}).get("facing") not in FACING for b in stairs.values())
     coverage = dict(observed_columns=len(top), clipped_columns=len(clipped), notch_checks=checked,
@@ -202,8 +206,8 @@ def stair_crests(straight, top, paved):
                        adjacent=xyz(top[x+dx, z+dz]), facing=facing)
 
 
-def crossing_curbs(top, paved):
-    """Report a transverse kerb only between two complete, same-grade road rows."""
+def crossing_curbs(top, paved, material):
+    """Distinguish a through road from a three-wide entrance terminating at a board."""
     for (x, z), centre in sorted(top.items()):
         if centre["name"] != "andesite":
             continue
@@ -216,6 +220,22 @@ def crossing_curbs(top, paved):
             if all(p in paved and paved[p]["y"] == y for p in sides):
                 yield dict(kind="curb_across_road", evidence="blocks", at=xyz(centre),
                            start=xyz(top[strip[0]]), end=xyz(top[strip[2]]), length=3)
+                continue
+            for direction in (-1, 1):
+                u, v = direction * dx, direction * dz
+                if material.get((x+u, y+1, z+v)) != "barrel":
+                    continue
+                # The barrel obscures the middle lane. Require its measured support, both
+                # wings, two approach rows and the actual timber/sandstone backing.
+                approach = ((a-i*u, b-i*v) for a, b in strip for i in (1, 2))
+                if (all(p in paved and paved[p]["y"] == y for p in approach)
+                        and all(material.get((a+u, y, b+v)) in PAVEMENT
+                                and material.get((a+2*u, y+1, b+2*v)) == "stripped_spruce_log"
+                                and material.get((a+2*u, y+2, b+2*v)) == "smooth_sandstone"
+                                for a, b in strip)):
+                    yield dict(kind="curb_at_board", evidence="blocks", at=xyz(centre),
+                               start=xyz(top[strip[0]]), end=xyz(top[strip[2]]), length=3)
+                    break
 
 
 def high_stair_banks(straight, top, paved, border):
@@ -276,7 +296,9 @@ def stair_checks(stairs, top, material, paved, area, border):
                 and material.get((x - dx, foot["y"] - 1, z - dz)) in SOIL
                 and (x - 2*dx, z - 2*dz) in paved):
             yield dict(kind="plank_landing", evidence="review", at=xyz(foot), stair=xyz(stair))
-        if not area and not any((x + u, z + v) in paved for u, v in FACING.values()):
+        # A roof edge may overhang a path in plan view. A landing must actually meet it.
+        if not area and not any(p in paved and paved[p]["y"] in (height - 1, height)
+                                for p in ((x + u, z + v) for u, v in FACING.values())):
             continue
         # Compare adjacent lanes once. Both corners of the square must be observed:
         # a partial scan cannot exclude an aligned step in the same row.

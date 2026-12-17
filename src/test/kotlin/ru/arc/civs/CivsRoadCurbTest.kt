@@ -22,6 +22,16 @@ class CivsRoadCurbTest : FunSpec({
         withCurb { finishCrossing() }
     }
 
+    test("a signed straight noticeboard exit opens as one paid row and never touches the barrel base") {
+        withCurb(board = true) { requireBoardEntrance(); finishCrossing() }
+        withCurb(board = true) { setLane(1, Material.DIRT_PATH); finishCrossing() }
+        withCurb(board = true) { rejectUnprovedCrossing() }
+    }
+
+    test("the straight board job preserves all legacy STREET pages even when the repair is elsewhere") {
+        withCurb(board = true, prepared = true) { checkStreetPages() }
+    }
+
     test("a finished middle lane is checked and never charged twice") {
         withCurb {
             setLane(1, Material.DIRT_PATH)
@@ -82,22 +92,22 @@ class CivsRoadCurbTest : FunSpec({
     }
 })
 
-private fun withCurb(graded: Boolean = false, prepared: Boolean = false, check: RoadCurb.() -> Unit) {
+private fun withCurb(graded: Boolean = false, prepared: Boolean = false, board: Boolean = false, check: RoadCurb.() -> Unit) {
     failOnUnsupportedMockBukkitOperation {
         MockBukkitTestRuntime.open().use { paper ->
-            RoadCurb(paper, graded, prepared).use { it.check() }
+            RoadCurb(paper, graded, prepared, board).use { it.check() }
         }
     }
 }
 
-private class RoadCurb(private val paper: MockBukkitTestRuntime, graded: Boolean, prepared: Boolean) : AutoCloseable {
+private class RoadCurb(private val paper: MockBukkitTestRuntime, graded: Boolean, prepared: Boolean, private val board: Boolean) : AutoCloseable {
     private val plugin = paper.createSimplePlugin("RoadCurb")
     private val tasks = LifecycleTaskScope(BukkitTaskScheduler(plugin))
     private val world = CivsWorksiteWorldFixture("curb", ground = Material.DIRT, collisionForData = { data ->
         if (CivsRoadMaintenance.surface(data.asString) || data.material == Material.GRASS_BLOCK)
             roadUpkeepBoxes(data).map { it.at(CivPosition(0, 0, 0)) } else null
     }).also(paper.server::addWorld)
-    private val floors = (7..9).map { CivPosition(2, 64, it) }
+    private val floors = if (board) (-1..1).map { CivPosition(it, 64, 10) } else (7..9).map { CivPosition(2, 64, it) }
     private val city: Settlement
     private val plans: List<CivPlacementPlan>
     private val native: CivsWorld
@@ -111,6 +121,15 @@ private class RoadCurb(private val paper: MockBukkitTestRuntime, graded: Boolean
         // The first street turned left and paved the outside of its bend.
         // The second turned right, across three of those four sidewalk blocks.
         fun street(source: CivBuilding, side: Int): CivPlacementPlan {
+            if (board && side == 1) {
+                val route = (0..10).map { CivPosition(0, 65, it) }
+                val sign = source.copy(type = BuildingType.PLAN_BOARD, level = 1, anchor = CivPosition(0, 64, 10), rotation = 180,
+                    bounds = CivBox(CivPosition(-5, 64, 11), CivPosition(5, 71, 13)), entrance = route.last(),
+                    control = CivPosition(0, 65, 11), schematicId = CivsPlanBoardBlueprint.SCHEMATIC_ID)
+                val bed = if (prepared) floors.map { CivPlanBlock(it, "minecraft:dirt", CivsStreetStairs.BED) } else emptyList()
+                return plan.copy(id = sign.id, building = sign,
+                    terrain = CivTerraformPlan(CivBox(CivPosition(-5, 62, -1), sign.bounds.max), bed, route, 64, 0, 0))
+            }
             val flat = (0..8).map { CivPosition(0, 65, it) } + (1..15).map { CivPosition(it * side, 65, 8) }
             val route = if (graded && side == 1) flat.map { if (it.x in 3..6) it.copy(y = 66) else it } else flat
             val x = side * 19
@@ -119,7 +138,8 @@ private class RoadCurb(private val paper: MockBukkitTestRuntime, graded: Boolean
             val caps = CivsAutonomousTerraform.roadProfile(route).values.filter { floor ->
                 if (floor in floors) side == 1 && prepared else side == -1 || floor.x > 2
             }.map { CivPlanBlock(it, "minecraft:dirt", "minecraft:coarse_dirt") }
-            val sidewalk = if (side == -1) (6..9).map {
+            val sidewalk = if (board) floors.map { CivPlanBlock(it, "minecraft:dirt", "minecraft:andesite") }
+            else if (side == -1) (6..9).map {
                 CivPlanBlock(CivPosition(2, 64, it), "minecraft:dirt", "minecraft:andesite")
             } else emptyList()
             val terrain = CivTerraformPlan(CivBox(CivPosition(-16, 60, -2), CivPosition(16, 70, 11)),
@@ -141,6 +161,12 @@ private class RoadCurb(private val paper: MockBukkitTestRuntime, graded: Boolean
             for (p in CivsAutonomousTerraform.roadProfile(route).values) block(p).type = Material.DIRT_PATH
         }
         for (z in 6..9) world.getBlockAt(2, 64, z).type = Material.ANDESITE
+        if (board) {
+            for (floor in floors) block(floor).type = Material.ANDESITE
+            for (x in listOf(-2, 2)) world.getBlockAt(x, 64, 10).type = Material.ANDESITE
+            world.getBlockAt(0, 64, 11).type = Material.COARSE_DIRT
+            world.getBlockAt(0, 65, 11).type = Material.BARREL
+        }
         val access = CivAutonomousAccess.from(city, plans)
         check(floors.all { civsTerrainKey(it.x, it.z) in access.pavedWalks })
         native = CivsWorld(plugin, tasks, { 0L }) { listOf(city) }
@@ -161,6 +187,45 @@ private class RoadCurb(private val paper: MockBukkitTestRuntime, graded: Boolean
         val receipt = CivRoadUpkeepReceipt(town.workers.first(), town.stock, work, 3_000)
         return CivInventoryTransaction(UUID(415, id), town.id, town.revision, after, emptyList(),
             worldChanges = work.changes, upkeep = receipt).validated()
+    }
+
+    fun checkStreetPages() {
+        val hall = city.buildings.first()
+        val retained = plans.first().copy(id = hall.id, building = hall, terrain = null)
+        val donor = plans.first()
+        val beforeGrouping = donor.copy(terrain = requireNotNull(donor.terrain).copy(platformEdgeCells = null))
+        val prior = listOf(retained, beforeGrouping, plans.last())
+        val current = plans + retained
+        val window = CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95)
+        for (w in listOf(window, window.copy(landings = true), window.copy(landings = true, sharedRoutes = true))) {
+            val original = CivsPlatformEdge.source(city, hall, w, prior)
+            original.lanes.containsAll(floors) shouldBe true
+            val regrouped = CivsPlatformEdge.source(city, hall, w, current)
+            regrouped.lanes shouldBe original.lanes
+            regrouped.proof shouldBe original.proof
+        }
+        network.jobs.count { it.stairRow?.curb != null && it.floor in floors } shouldBe 1
+        finishCrossing()
+    }
+
+    fun requireBoardEntrance() {
+        val offer = requireNotNull(network.stairRows?.at(floors[1]))
+        val sign = offer.source
+        val route = requireNotNull(offer.route)
+        CivsRoadCurb.crossing(offer) shouldBe true
+        for (turn in listOf(0, 90, 270))
+            CivsRoadCurb.crossing(offer.copy(source = sign.copy(rotation = turn))) shouldBe false
+        for (p in listOf(CivPosition(1, 65, 9), CivPosition(0, 66, 10), CivPosition(0, 64, 10))) {
+            CivsRoadCurb.crossing(offer.copy(source = sign.copy(entrance = p), route = route.dropLast(1) + p)) shouldBe false
+        }
+        val access = CivAutonomousAccess.from(city, plans)
+        val witness = access.sharedRoadCaptures.getValue(sign.id)
+        val targets = requireNotNull(offer.stairRow).lanes(offer)
+        CivsRoadCurb.jobs(city, access, targets).size shouldBe 1
+        for (bad in listOf(witness.copy(sameLevel = false), witness.copy(route = route.dropLast(1)))) {
+            val altered = access.copy(sharedRoadCaptures = access.sharedRoadCaptures + (sign.id to bad))
+            CivsRoadCurb.jobs(city, altered, targets) shouldBe emptyList()
+        }
     }
 
     fun finishCrossing() {
@@ -202,6 +267,12 @@ private class RoadCurb(private val paper: MockBukkitTestRuntime, graded: Boolean
         native.roadUpkeepPending(city, work) shouldBe false
         capture(reopened) shouldBe emptyList()
         block(outside.position).type shouldBe Material.ANDESITE
+        if (board) {
+            for (x in listOf(-2, 2)) world.getBlockAt(x, 64, 10).type shouldBe Material.ANDESITE
+            world.getBlockAt(0, 64, 11).type shouldBe Material.COARSE_DIRT
+            world.getBlockAt(0, 65, 11).type shouldBe Material.BARREL
+            return
+        }
         for (z in 7..9) {
             val lane = (1..3).map { CivPosition(it, 65, z) }
             (roadHalfStepWalk(world, lane) != null && roadHalfStepWalk(world, lane.reversed()) != null) shouldBe true

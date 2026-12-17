@@ -51,9 +51,10 @@ internal object CivsStreetBank {
         for ((id, route) in profiles.toSortedMap()) {
             val profile = CivsAutonomousTerraform.roadProfile(route)
             if (profile.keys.none { it in columns }) continue
-            val owner = access.sharedRoadCaptures[id] ?: throw CivsRejection("platform-edge-street")
-            edgeRequire(owner.sameLevel && owner.source == city.building(id) && owner.source.phase == BuildingPhase.ACTIVE &&
-                !owner.source.type.isInfrastructure, "platform-edge-street")
+            val owner = access.sharedRoadCaptures[id] ?: CivsStreetCut.rejectSource("missing-capture")
+            if (owner.source != city.building(id) || owner.source.phase != BuildingPhase.ACTIVE ||
+                owner.source.type.isInfrastructure) CivsStreetCut.rejectSource("ineligible-owner")
+            if (!owner.sameLevel) CivsStreetCut.rejectSource("owner-upgraded")
             proof.add(listOf(owner.source, owner.capture, owner.route, route))
             val levels = profile.mapValues { it.value.y }
             for ((key, p) in profile) if (key in columns) {
@@ -77,10 +78,10 @@ internal object CivsStreetBank {
                     CivPlatformEdgeWitness(floor, CivsSettlementLayout.pathPavement(floor, levels, city.style))
                 }
             }
-            edgeRequire(street == null || street == lanes, "platform-edge-street")
+            if (street != null && street != lanes) CivsStreetCut.rejectSource("conflicting-grades")
             street = lanes
         }
-        val treads = street ?: throw CivsRejection("platform-edge-street")
+        val treads = street ?: CivsStreetCut.rejectSource("partial-span")
         for ((p, state) in treads) edgeRequire(stairs[p.key()]?.let { it == state } != false, "platform-edge-street", p)
         val edge = treads.chunked(3).map { it.first().position }
         val candidates = edge.flatMap { p -> (1 until CivsRoadSlope.REACH).map { p.shift(d, it) } }

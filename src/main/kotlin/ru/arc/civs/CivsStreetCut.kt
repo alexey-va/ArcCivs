@@ -10,6 +10,11 @@ internal object CivsStreetCut {
 
     data class Street(val proof: String, val tread: List<CivPlatformEdgeWitness>)
 
+    // The operator can distinguish a rejected source from a changed block without a world dump.
+    // Keep the domain reason stable for existing maintenance and replay callers.
+    internal fun rejectSource(check: String): Nothing =
+        throw CivsRejection("platform-edge-street", mapOf("streetCheck" to check))
+
     fun street(city: Settlement, building: CivBuilding, window: CivPlatformEdgeWindow, access: CivAutonomousAccess): Street {
         val span = window.first..window.last
         val strip = span.flatMap { axis -> lanes.map { window.point(building, axis, it) } }
@@ -22,25 +27,27 @@ internal object CivsStreetCut {
         val streets = owners.toSortedMap().map { (id, route) ->
             witnessedStreet(city, building, window, access, id, route)
         }
-        val first = streets.firstOrNull() ?: throw CivsRejection("platform-edge-street")
+        val first = streets.firstOrNull() ?: rejectSource("missing-route")
         if (streets.size == 1) return first
-        edgeRequire(streets.all { it.tread == first.tread }, "platform-edge-street")
+        if (streets.any { it.tread != first.tread }) rejectSource("conflicting-grades")
         return Street(CivsPlatformEdge.digest(streets.map { it.proof }), first.tread)
     }
 
     private fun witnessedStreet(city: Settlement, building: CivBuilding, window: CivPlatformEdgeWindow,
         access: CivAutonomousAccess, id: java.util.UUID, route: List<CivPosition>): Street {
         val span = window.first..window.last
-        val owner = access.sharedRoadCaptures[id] ?: throw CivsRejection("platform-edge-street")
-        edgeRequire(id != building.id && owner.sameLevel && owner.source == city.building(id) &&
-            !owner.source.type.isInfrastructure && route == access.routes[id], "platform-edge-street")
+        val owner = access.sharedRoadCaptures[id] ?: rejectSource("missing-capture")
+        if (id == building.id || owner.source != city.building(id) || owner.source.type.isInfrastructure)
+            rejectSource("ineligible-owner")
+        if (!owner.sameLevel) rejectSource("owner-upgraded")
+        if (route != access.routes[id]) rejectSource("projected-route")
         val indices = span.map { axis ->
             val p = window.point(building, axis, 5)
             route.indexOfFirst { it.x == p.x && it.z == p.z }
         }
         val stride = indices[1] - indices[0]
-        edgeRequire(abs(stride) == 1 && indices.all { it in route.indices } &&
-            indices.zipWithNext().all { (a, b) -> b - a == stride }, "platform-edge-street")
+        if (abs(stride) != 1 || indices.any { it !in route.indices } ||
+            indices.zipWithNext().any { (a, b) -> b - a != stride }) rejectSource("partial-span")
         val grades = CivsAutonomousTerraform.roadProfile(route).mapValues { it.value.y }
         fun row(distance: Int) = indices.mapIndexed { i, index ->
             val p = window.point(building, window.first + i, distance, route[index].y - 1)

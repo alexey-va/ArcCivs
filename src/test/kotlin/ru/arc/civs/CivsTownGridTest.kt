@@ -325,6 +325,73 @@ class CivsTownGridTest : FunSpec({
         }
     }
 
+    test("a reserved board paves its own three lanes while a later order preserves the signed sidewalk") {
+        val template = CivsSettlementPlans.at(planBoardFixtureBuilding(), CivPosition(-3, 0, -3), 0)
+            .copy(phase = BuildingPhase.SITE)
+        for (turn in 0..3) {
+            val b = CivsSettlementPlans.at(hall, CivPosition(0, 64, 0), turn * 90)
+            val city = town.copy(buildings = listOf(b))
+            val front = CivsAutonomousGeometry.frontage(b)
+            fun at(x: Int, z: Int, y: Int = 64) = CivPosition(b.entrance.x + x * front.z + z * front.x, y,
+                b.entrance.z - x * front.x + z * front.z)
+            val plan = founding(city)
+            val shop = plan.plots.single { it.building.type == BuildingType.BUILDER_HUT }.building
+            val route = (0..10).map { at(0, it, 65) }
+            val board = CivsSettlementPlans.at(template, at(0, 10), (turn + 2) % 4 * 90)
+            val surface = settlementPlanSurface(city)
+            fun planFor(sign: CivBuilding?, path: List<CivPosition> = route) = if (sign == null) plan else plan.copy(
+                plots = plan.plots + CivSettlementPlot(sign, sign.bounds), routes = plan.routes + (sign.id.toString() to path))
+            fun paving(intent: CivSettlementPlan, previous: CivPlacementPlan? = null): CivPlacementPlan {
+                val owner = if (previous != null) board else shop
+                val before = previous?.terrain?.blocks.orEmpty().associate { it.position to it.after }
+                val existing = if (previous == null) city.buildings else city.buildings + shop.copy(phase = BuildingPhase.ACTIVE)
+                val initial = city.copy(autonomy = city.autonomy!!.copy(plan = intent, layoutHalfWidth = intent.halfWidth),
+                    buildings = existing + owner, constructionQueue = listOf(owner.id))
+                val surveyed = surface.copy(columns = surface.columns + before.filterValues { it == CivsStreetStairs.PATH }.keys
+                    .associate { civsTerrainKey(it.x, it.z) to CivTerrainSurfaceColumn(it.y, false, dirtPath = true) })
+                val access = CivAutonomousAccess.from(initial, listOfNotNull(previous))
+                val draft = CivsAutonomousTerraform.draft(initial,
+                    CivTerraformOption(owner.copy(phase = BuildingPhase.CONSTRUCTING), 0), surveyed, access,
+                    reservedRoute = intent.routes.getValue(owner.id.toString()))
+                val cells = buildMap {
+                    for (c in draft.columns) for (y in c.supportY..maxOf(c.surfaceY, c.groundY) + 2) {
+                        val p = CivPosition(c.x, y, c.z)
+                        val data = before[p] ?: if (y <= 64) "minecraft:dirt" else "minecraft:air"
+                        put(p, CivTerraformCell(p, data, true, y <= 64, y > 64))
+                    }
+                }
+                val journal = CivsAutonomousTerraform.materialize(draft, cells)
+                return CivPlacementPlan(owner.id, city.id, city.worldId, draft.building,
+                    listOf(CivPlanBlock(owner.bounds.min, "minecraft:air", "minecraft:stone")), "a".repeat(64), journal)
+            }
+            fun CivPlacementPlan.edits() = requireNotNull(terrain).blocks.associate { it.position to it.after }
+            val olderStreet = paving(plan)
+            val old = olderStreet.edits()
+            val row = (-1..1).map { at(it, 10) }
+            row.map(old::get) shouldBe List(3) { "minecraft:andesite" }
+            val reserved = planFor(board)
+            val compareLate = paving(reserved, olderStreet).edits()
+            // The late proposal preserves the existing signed stone. Only a paid curb job may remove it.
+            row.map(compareLate::get) shouldBe List(3) { null }
+            val street = paving(reserved)
+            val open = street.edits()
+            row.map(open::get) shouldBe List(3) { null }
+            val installed = paving(reserved, street).edits()
+            row.map(installed::get) shouldBe List(3) { CivsStreetStairs.PATH }
+            (open - row) shouldBe (old - row)
+            for (p in listOf(at(-2, 10), at(2, 10))) open[p] shouldBe "minecraft:andesite"
+            for (i in -1..1) open[at(i, 11)] shouldBe null
+            val turned = board.copy(rotation = (board.rotation + 90) % 360)
+            val high = board.copy(entrance = at(0, 10, 66))
+            val offAxis = board.copy(entrance = at(1, 9, 65))
+            for (bad in listOf(planFor(turned), planFor(high, route.dropLast(1) + high.entrance),
+                planFor(offAxis, route.dropLast(1) + offAxis.entrance))) {
+                val edits = paving(bad).edits()
+                row.none { edits[it] == CivsStreetStairs.PATH } shouldBe true
+            }
+        }
+    }
+
     test("a low back corner does not hold a rising avenue below both verges until the second doorway") {
         // Local east arm of a hillside settlement. Facing houses share one landing across x=29..36.
         val homes = listOf(CivTownLot(BuildingType.HOUSE, 5, 28, -14, 37, 5, 0),

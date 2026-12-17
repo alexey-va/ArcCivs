@@ -28,17 +28,22 @@ internal object CivsStreetFinish {
                 if (current[key] == p && donors.putIfAbsent(p, capture.capture) != null) blocked += key
             }
         }
+        val exit = hall.entrance.copy(y = hall.entrance.y - 1)
         for (plan in plans) {
             val owner = city.building(plan.building.id)
             if (owner?.phase == BuildingPhase.ACTIVE && plan.id == CivsWarehouseRefit.retainedPlanId(owner)) continue
             plan.terrain?.let { terrain ->
-                blocked += CivsAutonomousTerraform.roadProfile(terrain.route).keys
+                val pending = if (window.sharedRoutes == true) sharedSite(city, hall, owner, plan, terrain) else null
+                for ((key, p) in CivsAutonomousTerraform.roadProfile(terrain.route)) {
+                    // Passing along a completed street does not own it. Keep every changed or
+                    // reserved column, a different grade, and the site's own doorstep protected.
+                    if (pending == null || p != exit && p !in donors || !pending.outside(p)) blocked += key
+                }
                 for (cell in terrain.blocks) blocked += civsTerrainKey(cell.position.x, cell.position.z)
             }
         }
-        val exit = hall.entrance.copy(y = hall.entrance.y - 1)
         val lanes = linkedMapOf<Long, Lane>()
-        for (job in network.jobs) {
+        for (job in CivsRoadCurb.streetJobs(network.jobs)) {
             if (job.after != CivsStreetStairs.PATH || job.route == null || job.stairRow != null || job.routeOverride != null ||
                 job.hall != null || job.junction != null || job.wallCleanup != null || job.forkPartner != null ||
                 job.requirePreparedCap || job.verge != null || job.source.type.isInfrastructure ||
@@ -70,6 +75,21 @@ internal object CivsStreetFinish {
             landings = page.mapNotNull { lane -> lane.treads?.let { lane.floor to it } }.toMap())
     }
 
+    private fun sharedSite(city: Settlement, hall: CivBuilding, owner: CivBuilding?, plan: CivPlacementPlan,
+        terrain: CivTerraformPlan): CivConstructionSite? {
+        val b = plan.building
+        if (owner == null || owner.phase == BuildingPhase.ACTIVE || b.type.isInfrastructure || b.level != 1 ||
+            b.type == BuildingType.TOWN_HALL || plan.adminPlacement || plan.cityId != city.id || plan.worldId != city.worldId ||
+            plan.capturedSha256?.let { CivPerimeterCapture(plan.id, it).valid() } != true ||
+            terrain.route.firstOrNull() != hall.entrance || terrain.route.lastOrNull() != b.entrance) return null
+        val order = city.constructionOrder(owner.id)
+        if (order != null) {
+            if (order.id != plan.id || order.plannedBuilding != b) return null
+        } else if (owner.phase != BuildingPhase.SITE || plan.id != owner.id || owner.copy(phase = b.phase) != b) return null
+        // Reuse construction's full exclusions, omitting only the transit profile tested above.
+        return civsConstructionSite(plan.copy(terrain = terrain.copy(route = emptyList())))
+    }
+
     /** A higher neighbour is the tread, not the flat lane leading up to it.
      * Only accept a direct approach to a complete straight row on this same signed route.
      * Projected changes of grade and partially claimed rows still belong to ordinary upkeep. */
@@ -97,20 +117,47 @@ internal object CivsStreetFinish {
     fun treads(source: CivPlatformEdgeSource, cells: List<CivPlanBlock>) =
         cells.flatMap { source.landings[it.position].orEmpty() }.distinct()
 
+    /** Console-only counts from this exact page. Never re-read the world to explain a skipped lane. */
+    class Survey {
+        var finished = 0
+            private set
+        val skipped = linkedMapOf<String, Int>()
+
+        fun observed(reason: String) {
+            if (reason == "finished") finished++ else skipped[reason] = skipped.getOrDefault(reason, 0) + 1
+        }
+    }
+
+    private fun skip(hall: CivBuilding, p: CivPosition, source: CivPlatformEdgeSource,
+        native: Map<CivPosition, CivPlatformEdgeCell>): String? {
+        val before = native.getValue(p)
+        if (before.data == CivsStreetStairs.PATH) return "finished"
+        if (!allowed(hall, p, before.data)) return if (before.data == CivsRoadCurb.STONE) "curb" else "other-floor"
+        // One missing wing keeps every landing lane full height. A path against a full
+        // uphill block would leave a rise of 17/16 even if the plan showed stairs.
+        if (source.landings[p]?.any { native.getValue(it.position).data != it.state } == true) return "incomplete-stairs"
+        val base = native.getValue(p.copy(y = p.y - 1))
+        if (!before.dry || !base.dry) return "wet"
+        if (!before.support || !base.support || !soil(base.type)) return "support"
+        for (dy in 1..2) {
+            val cover = native.getValue(p.copy(y = p.y + dy))
+            if (cover.data != AIR) return if (cover.type == "minecraft:snow") "snow" else "obstructed"
+        }
+        return null
+    }
+
     fun plan(hall: CivBuilding, window: CivPlatformEdgeWindow, source: CivPlatformEdgeSource,
-        native: Map<CivPosition, CivPlatformEdgeCell>): CivPlatformEdgeReceipt? {
+        native: Map<CivPosition, CivPlatformEdgeCell>, survey: Survey? = null): CivPlatformEdgeReceipt? {
         val cells = mutableListOf<CivPlanBlock>()
         val proof = mutableListOf<CivPlatformEdgeWitness>()
         for (p in source.lanes) {
-            val before = native.getValue(p)
-            if (!allowed(hall, p, before.data)) continue
-            // One missing wing keeps every landing lane full height. A path against a full
-            // uphill block would leave a rise of 17/16 even if the plan showed stairs.
-            if (source.landings[p]?.any { native.getValue(it.position).data != it.state } == true) continue
+            val reason = skip(hall, p, source, native)
+            if (reason != null) {
+                survey?.observed(reason)
+                continue
+            }
             val base = p.copy(y = p.y - 1)
-            if (!before.support || !before.dry || !native.getValue(base).support || !native.getValue(base).dry ||
-                !soil(native.getValue(base).type) || (1..2).any { native.getValue(p.copy(y = p.y + it)).data != AIR }) continue
-            cells += CivPlanBlock(p, before.data, CivsStreetStairs.PATH)
+            cells += CivPlanBlock(p, native.getValue(p).data, CivsStreetStairs.PATH)
             proof += CivPlatformEdgeWitness(base, native.getValue(base).data)
         }
         if (cells.isEmpty()) return null
