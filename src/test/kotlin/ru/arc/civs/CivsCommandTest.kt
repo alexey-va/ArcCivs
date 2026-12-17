@@ -14,6 +14,135 @@ import org.bukkit.entity.Player
 import java.util.UUID
 
 class CivsCommandTest : FunSpec({
+    test("a count-only curb review binds one console, town, window, floors and cleared plants to one native proof") {
+        val town = roadAdmissionCity().let { base ->
+            base.copy(name = "Auto4", buildings = listOf(base.buildings.first().copy(type = BuildingType.TOWN_HALL)))
+        }
+        val scheduler = ru.arc.core.TestTaskScheduler()
+        val scope = ru.arc.core.LifecycleTaskScope(scheduler)
+        var towns = listOf(town)
+        val host = mockk<CivsUiHost> {
+            every { ready() } returns true
+            every { settlements() } answers { towns }
+        }
+        val messages = mutableListOf<String>()
+        val console = mockk<ConsoleCommandSender>(relaxed = true) {
+            every { hasPermission(any<String>()) } returns true
+            every { sendMessage(capture(messages)) } returns Unit
+        }
+        val player = mockk<Player>(relaxed = true) { every { hasPermission(any<String>()) } returns true }
+        val cmd = mockk<Command>()
+        val calls = mutableListOf<String?>()
+        val proof = "f1".repeat(32)
+        val router = CivsCommand(host, mockk(), mockk(relaxed = true), scope, repairPlatformEdge = { city, building, window, signature ->
+            calls += signature
+            java.util.concurrent.CompletableFuture.completedFuture(mapOf(
+                "city" to city, "building" to building, "window" to window,
+                "state" to if (signature == null) "preview" else "committed",
+                "changed_cells" to 9, "eligible_lanes" to 7, "page_size" to 7, "already_finished" to 2,
+                "skipped" to 1, "skipped_by_reason" to mapOf("reserved" to 1), "join_step" to 0,
+                "source" to UUID.randomUUID(), "profiles" to listOf(listOf(CivPosition(100, 65, 200))),
+                "transaction" to UUID.randomUUID(), "proof" to proof,
+                "after_materials" to mapOf("minecraft:andesite" to 4, "minecraft:air" to 5)))
+        })
+        val number = System.currentTimeMillis()
+        val review = arrayOf("repair-platform-edge", "review", "name:Auto4", "type:TOWN_HALL", "curb", "0", "31", number.toString())
+        val confirm = (review + arrayOf("4", "5")).also { it[1] = "confirm" }
+        fun run(args: Array<String>): Map<String, Int> {
+            messages.clear()
+            router.onCommand(console, cmd, "civs", args) shouldBe true
+            scheduler.executeImmediate()
+            val receipt = JsonParser.parseString(messages.single().removePrefix("ARCCIVS_STREET_COUNTS ")).asJsonObject
+            if (args.contentEquals(review) || args.contentEquals(confirm)) receipt["request"].asLong shouldBe number
+            return receipt.entrySet().filter { it.key != "request" }.associate { it.key to it.value.asInt }
+        }
+        router.onCommand(player, cmd, "civs", review)
+        every { console.hasPermission("arccivs.admin") } returns false
+        run(review)["rejected"] shouldBe 1
+        every { console.hasPermission("arccivs.admin") } returns true
+        run(review.copyOf().also { it[4] = "NORTH" })["rejected"] shouldBe 1
+        run(review + "bad")["rejected"] shouldBe 1
+        run(confirm)["rejected"] shouldBe 1
+        calls shouldBe emptyList()
+        val summary = mapOf("total" to 7, "size" to 7, "done" to 2, "skipped" to 1,
+            "reserved" to 1, "floors" to 4, "covers" to 5)
+        run(review) shouldBe summary + ("ready" to 1)
+        run(review)["rejected"] shouldBe 1
+        every { console.hasPermission("arccivs.use") } returns false
+        router.onCommand(console, cmd, "civs", confirm) shouldBe true
+        calls shouldBe listOf<String?>(null)
+        every { console.hasPermission("arccivs.use") } returns true
+        router.onCommand(player, cmd, "civs", confirm)
+        towns = listOf(town.copy(id = UUID.randomUUID()))
+        run(confirm)["rejected"] shouldBe 1
+        towns = listOf(town.copy(buildings = listOf(town.buildings.first().copy(id = UUID.randomUUID()))))
+        run(confirm)["rejected"] shouldBe 1
+        towns = listOf(town)
+        for ((i, other) in mapOf(4 to "street", 5 to "1", 6 to "30", 7 to "722002", 8 to "3", 9 to "4"))
+            run(confirm.copyOf().also { it[i] = other })["rejected"] shouldBe 1
+        calls shouldBe listOf<String?>(null)
+        run(confirm) shouldBe summary + ("committed" to 1)
+        run(confirm)["rejected"] shouldBe 1
+        calls shouldBe listOf(null, proof)
+        CivsCommand.completions(true, true, arrayOf("repair-platform-edge", "c"), true) shouldBe listOf("confirm")
+        CivsCommand.completions(true, true, arrayOf("repair-platform-edge", "c"), false) shouldBe emptyList()
+    }
+
+    test("a late or expired street review cannot arm a second confirmation or disclose unrelated data") {
+        var now = 1L
+        val reviews = CivsStreetReview { now }
+        val console = mockk<ConsoleCommandSender>(relaxed = true)
+        val other = mockk<ConsoleCommandSender>(relaxed = true)
+        val town = UUID.randomUUID()
+        val hall = UUID.randomUUID()
+        val window = CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 63, snow = true)
+        val page = CivsStreetReview.Page(town, hall, window)
+        val proof = "b".repeat(64)
+        val answer = mapOf("state" to "preview", "city" to town, "building" to hall, "window" to window,
+            "changed_cells" to 5, "eligible_lanes" to 3, "page_size" to 3, "already_finished" to 0,
+            "skipped" to 0, "skipped_by_reason" to emptyMap<String, Int>(), "proof" to proof,
+            "after_materials" to mapOf("minecraft:dirt_path" to 3, "minecraft:air" to 2), "join_step" to 0)
+        fun refused(f: () -> Any) = runCatching { f() }.isFailure shouldBe true
+        refused { reviews.begin(console, 2, page, null) }
+        val late = reviews.begin(console, 1, page, null)
+        now = 2L
+        val recent = reviews.begin(console, 2, page, null)
+        val counters = reviews.finish(recent, answer)
+        counters["floors"] shouldBe 3
+        counters["covers"] shouldBe 2
+        refused { reviews.finish(late, answer) }
+        refused { reviews.begin(other, 2, page, 3 to 2) }
+        refused { reviews.begin(console, 1, page, 3 to 2) }
+        refused { reviews.begin(console, 2, page.copy(window = window.copy(snow = null)), 3 to 2) }
+        now += 180_000
+        refused { reviews.begin(console, 2, page, 3 to 2) }
+        refused { reviews.begin(console, 2, page, null) }
+        val next = reviews.begin(console, now, page, null)
+        refused { reviews.finish(next, answer + ("after_materials" to mapOf("minecraft:andesite" to 5))) }
+        refused { reviews.begin(console, now, page, 3 to 2) }
+        val fresh = reviews.begin(console, ++now, page, null)
+        reviews.finish(fresh, answer)
+        val restarted = CivsStreetReview { now + 1 }
+        refused { restarted.begin(console, now, page, null) }
+        refused { restarted.begin(console, now, page, 3 to 2) }
+        val commit = reviews.begin(console, now, page, 3 to 2)
+        commit.proof shouldBe proof
+        refused { reviews.begin(console, now, page, 3 to 2) }
+        refused { reviews.finish(commit, answer + mapOf("state" to "committed", "transaction" to UUID.randomUUID(),
+            "proof" to "c".repeat(64))) }
+        val checked = reviews.begin(console, ++now, page, null)
+        val done = reviews.finish(checked, answer + mapOf("state" to "current", "changed_cells" to 0, "already_finished" to 3))
+        done["current"] shouldBe 1
+        refused { reviews.begin(console, now, page, 0 to 0) }
+        val blocked = reviews.finish(reviews.begin(console, ++now, page, null), answer + mapOf(
+            "state" to "skipped", "changed_cells" to 0, "already_finished" to 2, "skipped" to 1,
+            "skipped_by_reason" to mapOf("obstructed" to 1)))
+        blocked["blocked"] shouldBe 1
+        blocked["current"] shouldBe null
+        blocked["obstructed"] shouldBe 1
+        refused { reviews.begin(console, now, page, 0 to 0) }
+    }
+
     test("only the console may resolve an exact unique platform edge pair before preview and again on apply") {
         val base = roadAdmissionCity()
         val plot = base.buildings.last().copy(type = BuildingType.BUILDER_HUT)

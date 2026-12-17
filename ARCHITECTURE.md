@@ -451,6 +451,28 @@ later while these receipts or curb construction orders are pending.
 This is a one-off terrain correction. No per-tick scan, resource debit,
 drop, contract reward, player currency or change to paid repairs is involved.
 
+Since 0.1.427 the curb allowlist also includes the 48 variants of leaf litter,
+pink petals and wildflowers, plain moss carpet and pale moss with a base
+and no sides. Keep 0.1.427 or later while orders or receipts with these
+covers are pending. Moss climbing a wall and attached growth stay in place.
+
+For a console that should see only counts, use
+`civs repair-platform-edge review name:Auto4 type:TOWN_HALL CURB 0 31 <request-ms>`.
+Supply the UTC Unix time in milliseconds at issue, after activation and
+no later than the server clock. A new review replaces the single pending
+offer. On `ready`, check the page, exclusions, floor and cover counts.
+Only then run
+`civs repair-platform-edge confirm name:Auto4 type:TOWN_HALL CURB 0 31 <request-ms> <floors> <covers>`
+from the same console within 180 seconds, repeating the original time and
+both counts. For street paving replace `CURB 0 31` with e.g. `STREET 0 63 snow`
+in both commands. The server keeps the proof in memory, consumes the offer
+before dispatch and uses the same checks as preview/apply. The reply
+`ARCCIVS_STREET_COUNTS` carries numbers only. A successful write reports
+`committed`. Verify with a new review. A page with no changes is `current`
+if complete or `blocked` if cells were skipped. After `retry` or a missing
+reply review again with a fresh time. Investigate `rejected` locally.
+No proof, transaction ID, position or failure text needs to leave the node.
+
 For a snow-covered street, use `STREET <first> <last> snow` in the console
 preview and the same arguments before the proof in apply. Limit this mode
 to 64 lanes so that all covers and floors fit the 128-block write budget.

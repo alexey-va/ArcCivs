@@ -60,6 +60,8 @@ class CivsCommand(
     private val armNavigationCapture: (UUID, UUID, Long, CivPosition) -> Pair<Map<String, Any?>, CompletableFuture<Map<String, Any?>>> = { _, _, _, _ ->
         throw CivsRejection("navigation-file-unavailable") },
 ) : CommandExecutor, TabCompleter {
+    private val streetReview = CivsStreetReview()
+
     override fun onCommand(sender: CommandSender, command: Command, label: String, args: Array<out String>): Boolean {
         if (args.firstOrNull() == "lab-growth") {
             val cityId = args.getOrNull(1)?.let { runCatching { UUID.fromString(it) }.getOrNull() }
@@ -348,18 +350,26 @@ class CivsCommand(
         }
         if (args.firstOrNull() == "repair-platform-edge") {
             val mode = args.getOrNull(1)
+            val local = mode == "review" || mode == "confirm"
             val face = CivPlatformEdgeFace.entries.firstOrNull { it.name.equals(args.getOrNull(4), ignoreCase = true) }
             val apron = face == CivPlatformEdgeFace.APRON
             val first = if (apron) -1 else args.getOrNull(5)?.toIntOrNull()
             val last = if (apron) 1 else args.getOrNull(6)?.toIntOrNull()
             val proof = if (mode == "apply") args.lastOrNull() else null
-            val windowSize = args.size - if (mode == "apply") 1 else 0
+            val windowSize = args.size - when (mode) {
+                "apply", "review" -> 1
+                "confirm" -> 3
+                else -> 0
+            }
+            val number = if (local) args.getOrNull(windowSize)?.toLongOrNull() else null
             val contour = windowSize == 8 && args[7] == "contour"
             val terrace = windowSize == 8 && args[7] == "terrace"
             val slope = windowSize == 8 && args[7] == "slope"
             val snow = windowSize == 8 && args[7] == "snow" && face == CivPlatformEdgeFace.STREET
             val maxJoinStep = if (terrace) 2 else if (windowSize == 8 && !contour && !slope && !snow) args[7].toIntOrNull() else 1
-            val validMode = mode in setOf("preview", "apply") && (if (apron) windowSize == 5 else windowSize in 7..8)
+            val validMode = if (local) (face == CivPlatformEdgeFace.CURB || face == CivPlatformEdgeFace.STREET) &&
+                (windowSize == 7 || snow) && number != null && number > 0
+            else mode in setOf("preview", "apply") && (if (apron) windowSize == 5 else windowSize in 7..8)
             val error = when {
                 sender !is ConsoleCommandSender || !sender.hasPermission("arccivs.use") || !sender.hasPermission("arccivs.admin") -> "not-authorized"
                 !validMode || face == null || first == null || last == null ||
@@ -368,7 +378,19 @@ class CivsCommand(
                 hotloadStatus()["state"] != "active" || !host.ready() -> "not-ready"
                 else -> null
             }
-            fun reply(value: Map<String, Any?>) = sender.sendMessage("ARCCIVS_PLATFORM_EDGE " + Gson().toJson(value))
+            var attempt: CivsStreetReview.Attempt? = null
+            fun reply(value: Map<String, Any?>) {
+                if (!local) return sender.sendMessage("ARCCIVS_PLATFORM_EDGE " + Gson().toJson(value))
+                val counts = when {
+                    value["state"] != "failed" -> runCatching { streetReview.finish(requireNotNull(attempt), value) }
+                        .getOrElse { mapOf("rejected" to 1) }
+                    value["reason"] in setOf("city-busy", "storage-busy", "stale-city", "platform-edge-occupied",
+                        "platform-edge-busy", "platform-edge-source-changed", "platform-edge-stale-preview") ->
+                        mapOf("retry" to 1)
+                    else -> mapOf("rejected" to 1)
+                }
+                sender.sendMessage("ARCCIVS_STREET_COUNTS " + Gson().toJson(counts + ("request" to (number ?: 0L))))
+            }
             if (error != null) {
                 reply(mapOf("state" to "failed", "reason" to error))
                 return true
@@ -384,7 +406,12 @@ class CivsCommand(
                     sharedRoutes = true.takeIf { face == CivPlatformEdgeFace.STREET }, snow = true.takeIf { snow },
                     retainedOwners = true.takeIf { face == CivPlatformEdgeFace.STREET },
                     sharedEntries = true.takeIf { face == CivPlatformEdgeFace.STREET })
-                repairPlatformEdge(city, building, window, proof)
+                if (local) {
+                    val counts = if (mode == "confirm") args[windowSize + 1].toInt() to args[windowSize + 2].toInt() else null
+                    attempt = streetReview.begin(sender as ConsoleCommandSender, requireNotNull(number),
+                        CivsStreetReview.Page(city, building, window), counts)
+                }
+                repairPlatformEdge(city, building, window, attempt?.proof ?: proof)
             }.getOrElse { CompletableFuture.failedFuture(it) }.whenCompleteSync(tasks) { value, failure ->
                 if (failure == null && value != null) reply(value)
                 else {
@@ -553,7 +580,9 @@ class CivsCommand(
             if (!use) return emptyList()
             if (console && admin && args.size == 2 && args[0] == "hotload")
                 return listOf("prepare", "status").filter { it.startsWith(args[1], true) }
-            if (console && admin && args.size == 2 && args[0] in setOf("refit-gate", "refit-warehouse", "infill-wall", "repair-platform-edge"))
+            if (console && admin && args.size == 2 && args[0] == "repair-platform-edge")
+                return listOf("preview", "apply", "review", "confirm").filter { it.startsWith(args[1], true) }
+            if (console && admin && args.size == 2 && args[0] in setOf("refit-gate", "refit-warehouse", "infill-wall"))
                 return listOf("preview", "apply").filter { it.startsWith(args[1], true) }
             if (console && admin && args.size == 5 && args[0] == "repair-platform-edge")
                 return CivPlatformEdgeFace.entries.map { it.name.lowercase() }.filter { it.startsWith(args[4], true) }

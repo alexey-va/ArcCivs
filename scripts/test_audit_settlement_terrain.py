@@ -72,6 +72,24 @@ class TerrainAuditTest(unittest.TestCase):
         self.assertFalse(gaps(dict(blocks=road + stones), dict(blocks=road + bush)))
         self.assertFalse(gaps(dict(full, origin={"y": 66}, yRadius=2)))
 
+    def test_only_independent_plant_cover_can_interrupt_a_measured_curb(self):
+        lane = [block(x, 67, z) for x in (-1, 0, 1) for z in (1, 2, 3)]
+        edge = [block(x, 67, 0, "andesite" if x else "grass_block") for x in (-1, 0, 1)]
+        moss = dict(bottom=True, east="none", north="none", south="none", west="none")
+
+        def gaps(plant, **props):
+            return [r["plant"] for r in features(lane + edge + [block(0, 68, 0, plant, **props)])
+                    if r["kind"] == "vegetated_curb_gap"]
+
+        for plant in ("wildflowers", "leaf_litter", "pink_petals", "moss_carpet", "lily_of_the_valley",
+                      "tall_dry_grass", "sunflower", "large_fern", "firefly_bush"):
+            self.assertEqual(gaps(plant), [plant])
+        self.assertEqual(gaps("pale_moss_carpet", **moss), ["pale_moss_carpet"])
+        for props in ({}, dict(moss, bottom=False), dict(moss, south="low"), dict(moss, west="tall")):
+            self.assertFalse(gaps("pale_moss_carpet", **props))
+        for name in ("potted_poppy", "wheat", "oak_sapling", "torch", "pale_hanging_moss"):
+            self.assertFalse(gaps(name))
+
     def test_auto4_curb_at_the_noticeboard_needs_an_entrance_and_the_actual_frame(self):
         for dx, dz in ((1, 0), (0, 1), (-1, 0), (0, -1)):
             def at(i, lane, name, y=67):

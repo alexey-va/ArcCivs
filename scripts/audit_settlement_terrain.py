@@ -17,9 +17,13 @@ SOIL = {"grass_block", "coarse_dirt", "dirt", "stone", "gravel", "podzol", "root
 FACING = {"north": (0, -1), "east": (1, 0), "south": (0, 1), "west": (-1, 0)}
 # Four rises and one possible shelf. Match CivsSlopeContour.REACH.
 SHOULDER = 5
-PLANTS = {"short_grass", "tall_grass", "fern", "wildflowers", "pink_petals", "dandelion", "poppy",
-          "bush", "oxeye_daisy"}
-COVER = PLANTS | {"air", "cave_air", "void_air", "leaf_litter", "torch"}
+PLANTS = {"short_grass", "tall_grass", "short_dry_grass", "tall_dry_grass", "fern", "large_fern",
+          "wildflowers", "pink_petals", "leaf_litter", "moss_carpet", "dandelion", "poppy", "bush",
+          "firefly_bush", "dead_bush", "oxeye_daisy", "open_eyeblossom", "closed_eyeblossom",
+          "blue_orchid", "allium", "azure_bluet", "red_tulip", "orange_tulip", "white_tulip",
+          "pink_tulip", "cornflower", "lily_of_the_valley", "rose_bush", "peony", "sunflower", "lilac"}
+COVER = PLANTS | {"air", "cave_air", "void_air", "torch"}
+FLAT_MOSS = {"bottom": True, **dict.fromkeys(FACING, "none")}
 
 
 def corridor(layout, routes, city):
@@ -80,8 +84,9 @@ def roads(scan, area):
         x, y, z = xyz(block)
         p = x, z
         name = block["name"]
-        if name in COVER:
-            if name in PLANTS and (ceiling is None or y < ceiling):
+        flat_moss = name == "pale_moss_carpet" and block.get("properties") == FLAT_MOSS
+        if name in COVER or flat_moss:
+            if (name in PLANTS or flat_moss) and (ceiling is None or y < ceiling):
                 plants[x, y-1, z] = name
             continue
         if area and p not in area:

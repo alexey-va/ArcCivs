@@ -239,6 +239,23 @@ class CivsTownGridTest : FunSpec({
         val floor = CivPlanBlock(p, "minecraft:dirt", "minecraft:andesite")
         for (flower in listOf("bush", "oxeye_daisy", "poppy", "dandelion", "short_grass", "fern", "snow[layers=1]"))
             paved(flower) shouldBe listOf(CivPlanBlock(lower, "minecraft:$flower", "minecraft:air"), floor)
+        val moss = "pale_moss_carpet[bottom=true,east=none,north=none,south=none,west=none]"
+        val covers = buildList {
+            add("moss_carpet")
+            add(moss)
+            for (direction in listOf("north", "east", "south", "west")) for (amount in 1..4) {
+                add("leaf_litter[facing=$direction,segment_amount=$amount]")
+                add("pink_petals[facing=$direction,flower_amount=$amount]")
+                add("wildflowers[facing=$direction,flower_amount=$amount]")
+            }
+        }
+        for (cover in covers)
+            paved(cover) shouldBe listOf(CivPlanBlock(lower, "minecraft:$cover", "minecraft:air"), floor)
+        for (bad in listOf(moss.replace("bottom=true", "bottom=false"), moss.replace("north=none", "north=low"),
+            moss.replace("west=none", "west=tall"), "leaf_litter[facing=up,segment_amount=2]",
+            "pink_petals[facing=south,flower_amount=0]", "wildflowers[facing=east,flower_amount=5]",
+            "wildflowers[facing=east,flower_amount=1,waterlogged=true]", "pale_hanging_moss[tip=true]"))
+            paved(bad) shouldBe emptyList()
         for (plant in listOf("large_fern", "tall_grass", "rose_bush")) {
             val base = "$plant[half=lower]"
             val tip = "$plant[half=upper]"

@@ -6,7 +6,15 @@ internal object CivsCurbPlants {
     private val singles = setOf("bush", "firefly_bush", "dead_bush", "short_grass", "short_dry_grass",
         "tall_dry_grass", "fern", "closed_eyeblossom", "open_eyeblossom", "dandelion", "poppy",
         "blue_orchid", "allium", "azure_bluet", "red_tulip", "orange_tulip", "white_tulip", "pink_tulip",
-        "oxeye_daisy", "cornflower", "lily_of_the_valley").mapTo(hashSetOf()) { "minecraft:$it" }
+        "oxeye_daisy", "cornflower", "lily_of_the_valley", "moss_carpet").mapTo(hashSetOf()) { "minecraft:$it" }.apply {
+        // Only a flat base is independent of the neighbouring wall and a possible upper block.
+        add("minecraft:pale_moss_carpet[bottom=true,east=none,north=none,south=none,west=none]")
+        for (face in listOf("north", "east", "south", "west")) for (n in 1..4) {
+            add("minecraft:leaf_litter[facing=$face,segment_amount=$n]")
+            add("minecraft:pink_petals[facing=$face,flower_amount=$n]")
+            add("minecraft:wildflowers[facing=$face,flower_amount=$n]")
+        }
+    }
     private val pairs = listOf("tall_grass", "large_fern", "rose_bush", "peony", "sunflower", "lilac")
         .associate { "minecraft:$it[half=lower]" to "minecraft:$it[half=upper]" }
     private val tips = pairs.values.toHashSet()
