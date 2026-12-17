@@ -114,16 +114,17 @@ class CivsPlatformEdgesTest : FunSpec({
         } + (13016 downTo 13014).map { z -> garden.entrance.copy(z = z) }
         val plots = listOf(scene.hall, scene.site, garden).map { CivSettlementPlot(it, it.bounds) }
         val gate = CivBox(CivPosition(12748, 65, 13041), CivPosition(12750, 70, 13043))
-        fun journal(arm: List<CivPosition>, other: List<CivPosition> = emptyList()): Map<Long, List<CivPlanBlock>> {
+        fun journal(arm: List<CivPosition>, other: List<CivPosition> = emptyList(),
+            surface: CivTerrainSurface = scene.terrain): Map<Long, List<CivPlanBlock>> {
             val routes = mapOf(scene.site.id.toString() to scene.route, garden.id.toString() to arm) +
                 if (other.isEmpty()) emptyMap() else mapOf(UUID(417, 3).toString() to other)
             val plan = CivSettlementPlan(1, 1, 32, plots, routes, emptyList(), listOf(gate), listOf(0))
             val city = scene.city.copy(inventory = CivInventory(CivStorageMode.PHYSICAL),
                 autonomy = CivAutonomy(plan = plan, layoutHalfWidth = plan.halfWidth))
             CivsSettlementPlans.current(city) shouldBe plan
-            val draft = CivsAutonomousTerraform.draft(city, CivTerraformOption(scene.site, 0), scene.terrain,
+            val draft = CivsAutonomousTerraform.draft(city, CivTerraformOption(scene.site, 0), surface,
                 reservedRoute = scene.route)
-            val cells = scene.slope.cells(draft, scene.terrain, snowy = true)
+            val cells = scene.slope.cells(draft, surface, snowy = true)
             val terrain = CivsAutonomousTerraform.materialize(draft, cells)
             return terrain.blocks.groupBy { civsTerrainKey(it.position.x, it.position.z) }
         }
@@ -143,6 +144,21 @@ class CivsPlatformEdgesTest : FunSpec({
         journal(turned)[civsTerrainKey(12730, 13014)] shouldBe null
         val shared = original.single { it.x == 12728 }
         journal(original, listOf(shared))[civsTerrainKey(shared.x, shared.z)] shouldBe null
+
+        // Shave a single lip above the future path, never undercut it or borrow a shared reservation.
+        val key = civsTerrainKey(shared.x, shared.z)
+        val lip = scene.terrain.copy(columns = scene.terrain.columns + (key to CivTerrainSurfaceColumn(66, true)))
+        for (depth in 1..2) {
+            val arm = original.map { p ->
+                val rise = kotlin.math.abs(p.x - shared.x)
+                if (p.z == shared.z && rise < depth) p.copy(y = 66 - depth + rise) else p
+            }
+            val edits = journal(arm, surface = lip).getValue(key)
+            edits.associate { it.position.y to it.after } shouldBe mapOf(
+                67 to "minecraft:air", 66 to "minecraft:air", 65 to CivsEntrancePath.GRASS)
+            journal(arm, listOf(arm.single { it.x == shared.x }), lip)[key] shouldBe null
+            journal(arm)[key] shouldBe null // Deeper cut than one block.
+        }
     }
 
     test("Auto2 steps through one observed dry pocket below bare or snowy turf without claiming the pocket") {

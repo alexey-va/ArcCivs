@@ -88,7 +88,7 @@ class CivsCommandTest : FunSpec({
         run(street)
         run(pave)
         windows.size shouldBe 7
-        windows.takeLast(2) shouldBe List(2) { CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95, landings = true, sharedRoutes = true, retainedOwners = true) }
+        windows.takeLast(2) shouldBe List(2) { CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95, landings = true, sharedRoutes = true, retainedOwners = true, sharedEntries = true) }
         val slope = arrayOf("repair-platform-edge", "preview", "name:Auto2", "type:TOWN_HALL", "south", "32", "47", "slope")
         val cut = (slope + proof).also { it[1] = "apply" }
         router.onCommand(player, cmd, "civs", cut)
@@ -104,7 +104,7 @@ class CivsCommandTest : FunSpec({
         run((snow + proof).also { it[1] = "apply" })
         windows.size shouldBe 11
         windows.takeLast(2) shouldBe List(2) {
-            CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 63, landings = true, sharedRoutes = true, snow = true, retainedOwners = true)
+            CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 63, landings = true, sharedRoutes = true, snow = true, retainedOwners = true, sharedEntries = true)
         }
         calls.takeLast(2) shouldBe listOf(Triple(town.id, plot.id, null), Triple(town.id, plot.id, proof))
     }
@@ -752,7 +752,7 @@ class CivsCommandTest : FunSpec({
         payload.getAsJsonObject("state")["ready"].asBoolean shouldBe true
     }
 
-    test("stalls is visible only to console and admin players including through aliases") {
+    test("stalls and counts are visible only to console and admin players including through aliases") {
         for ((sender, admin) in listOf<Pair<CommandSender, Boolean>>(mockk<Player>(relaxed = true) to true,
             mockk<ConsoleCommandSender>(relaxed = true) to true, mockk<CommandSender>(relaxed = true) to true,
             mockk<Player>(relaxed = true) to false)) {
@@ -765,7 +765,7 @@ class CivsCommandTest : FunSpec({
             val router = CivsCommand(mockk(), mockk(), CivsText.fromYaml(civsLocaleSource()), mockk(),
                 debugState = { section, city, worker ->
                     requests++
-                    Triple(section, city, worker) shouldBe Triple("stalls", null, null)
+                    Triple(section, city, worker) shouldBe Triple(if (requests == 1) "stalls" else "counts", null, null)
                     mapOf("total" to 0)
                 })
             router.onTabComplete(sender, mockk(), "city", arrayOf("d")).contains("debug") shouldBe allowed
@@ -773,6 +773,10 @@ class CivsCommandTest : FunSpec({
                 if (allowed) listOf("stalls") else emptyList()
             router.onCommand(sender, mockk(), "city", arrayOf("debug", "stalls")) shouldBe true
             requests shouldBe if (allowed) 1 else 0
+            router.onTabComplete(sender, mockk(), "city", arrayOf("debug", "cou")) shouldBe
+                if (allowed) listOf("counts") else emptyList()
+            router.onCommand(sender, mockk(), "city", arrayOf("debug", "counts")) shouldBe true
+            requests shouldBe if (allowed) 2 else 0
             reports.count { it.startsWith("ARCCIVS_DEBUG ") } shouldBe requests
         }
     }
@@ -878,7 +882,7 @@ class CivsCommandTest : FunSpec({
         CivsCommand.completions(true, true, arrayOf("debug", "layout", UUID.randomUUID().toString(), "t")) shouldBe listOf("terrain")
         CivsCommand.completions(true, false, arrayOf("debug", "layout", UUID.randomUUID().toString(), "t")) shouldBe emptyList()
         val systems = listOf("all", "overview", "autonomy", "citizens", "worksites", "supply", "storage", "chunks",
-            "construction", "resources", "residents", "research", "industry", "route-cache", "stalls", "terrain", "roads", "layout")
+            "construction", "resources", "residents", "research", "industry", "route-cache", "stalls", "terrain", "roads", "counts", "layout")
         val router = CivsCommand(mockk(), mockk(), mockk(), mockk())
         for ((use, admin) in listOf(false to true, true to false, true to true)) {
             val sender = mockk<Player> {

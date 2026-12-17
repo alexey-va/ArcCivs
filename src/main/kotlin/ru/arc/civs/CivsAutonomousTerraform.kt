@@ -1061,7 +1061,11 @@ internal object CivsAutonomousTerraform {
                     key in standing || key in protectedRoads || key in preferredRoads || key in existingRoads ||
                         key in profile || key in crossingRoadbed || key in plannedFloors ||
                         proposedPerimeter?.contains(key) == true || key in reservedShoulders || key in naturalJoins ||
-                        reserved(key) && !(adopted && grade < native && gardenFloors[key] == grade)
+                        reserved(key) && !(adopted && grade < native && gardenFloors[key]?.let { floor ->
+                            // One last block of natural turf can form a wall until the next road is built.
+                            // Trim only that lip above the future bed. Never lower the reserved floor.
+                            floor == grade || native == grade + 1 && grade - floor in 1..2
+                        } == true)
                 }
             }
         }

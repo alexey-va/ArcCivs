@@ -382,7 +382,8 @@ class CivsCommand(
                     requireNotNull(maxJoinStep), contour = true.takeIf { contour }, streetCut = true.takeIf { terrace },
                     slope = true.takeIf { slope }, landings = true.takeIf { face == CivPlatformEdgeFace.STREET },
                     sharedRoutes = true.takeIf { face == CivPlatformEdgeFace.STREET }, snow = true.takeIf { snow },
-                    retainedOwners = true.takeIf { face == CivPlatformEdgeFace.STREET })
+                    retainedOwners = true.takeIf { face == CivPlatformEdgeFace.STREET },
+                    sharedEntries = true.takeIf { face == CivPlatformEdgeFace.STREET })
                 repairPlatformEdge(city, building, window, proof)
             }.getOrElse { CompletableFuture.failedFuture(it) }.whenCompleteSync(tasks) { value, failure ->
                 if (failure == null && value != null) reply(value)

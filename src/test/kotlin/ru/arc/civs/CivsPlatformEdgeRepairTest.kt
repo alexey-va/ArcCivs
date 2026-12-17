@@ -322,6 +322,114 @@ class CivsPlatformEdgeRepairTest : FunSpec({
         }
     }
 
+    test("a signed flat through street can finish the single remaining shoulder under a refitted house turn") {
+        edgeScenario { f ->
+            val old = f.installSharedEntry()
+            val window = old.copy(sharedEntries = true)
+            Gson().toJson(old).contains("sharedEntries") shouldBe false
+            val row = (5..7).map { CivPosition(it, 68, 7) }
+            val mouth = row[1]
+            val approach = row.map { it.copy(z = 6) }
+            val tx = f.transaction(old)
+            val changes = requireNotNull(tx.worldChanges).map { it.position }
+            changes.containsAll(approach + row.first() + row.last()) shouldBe true
+            (mouth in changes) shouldBe false
+            f.recovered = listOf(Gson().fromJson(Gson().toJson(tx), CivInventoryTransaction::class.java).validated())
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.retired shouldBe listOf(tx.id)
+            f.block(mouth) shouldBe CivsStreetStairs.BED
+            val before = f.city
+            val signed = f.transaction(window)
+            requireNotNull(signed.worldChanges).map { it.position } shouldBe listOf(mouth)
+            requireNotNull(signed.platformEdge).witnesses.filter { it.state == CivsStreetStairs.PATH }
+                .map { it.position }.toSet() shouldBe setOf(row.first(), row.last())
+            val preview = f.terrace(window)
+            f.terrace(window, preview["proof"] as String)["state"] shouldBe "committed"
+            f.city.copy(revision = before.revision) shouldBe before
+            (row + approach).map(f::block) shouldBe List(6) { CivsStreetStairs.PATH }
+            f.terrace(window)["changed_cells"] shouldBe 0
+        }
+    }
+
+    test("shared turn with two paid wings in the same page replays from a saved prefix") {
+        edgeScenario { f ->
+            val window = f.installSharedEntry().copy(sharedEntries = true)
+            val row = (5..7).map { CivPosition(it, 68, 7) }
+            val tx = Gson().fromJson(Gson().toJson(f.transaction(window)), CivInventoryTransaction::class.java).validated()
+            requireNotNull(tx.worldChanges).map { it.position }.containsAll(row) shouldBe true
+            requireNotNull(tx.platformEdge).witnesses.none { it.position in row } shouldBe true
+            val before = f.city
+            f.put(row.first(), CivsStreetStairs.PATH)
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.retired shouldBe listOf(tx.id)
+            f.nativePersists shouldBe listOf(tx.id)
+            f.city.copy(revision = before.revision) shouldBe before
+            row.map(f::block) shouldBe List(3) { CivsStreetStairs.PATH }
+        }
+    }
+
+    test("a third retained crossing with a stale anchor cannot disappear on preview or cold replay") {
+        edgeScenario { f ->
+            val w = f.installSharedEntry().copy(sharedEntries = true)
+            val mouth = CivPosition(6, 68, 7)
+            val other = f.city.buildings[1].copy(id = UUID(78, 55), anchor = CivPosition(11, 68, 16), rotation = 180,
+                entrance = CivPosition(11, 69, 15), bounds = CivBox(CivPosition(10, 68, 16), CivPosition(12, 74, 18)))
+            f.replaceCity(CivsRules.validate(f.city.copy(buildings = f.city.buildings + other)))
+            val tx = Gson().fromJson(Gson().toJson(f.transaction(w)), CivInventoryTransaction::class.java).validated()
+            requireNotNull(tx.worldChanges).any { it.position == mouth } shouldBe true
+            val proof = f.terrace(w)["proof"] as String
+            val route = (0..8).map { CivPosition(0, 69, it) } + (1..11).map { CivPosition(it, 69, 8) } +
+                (9..15).map { CivPosition(11, 69, it) }
+            val stale = other.copy(phase = BuildingPhase.CONSTRUCTING, anchor = other.anchor.copy(x = 12))
+            f.addRetainedPlan(CivPlacementPlan(other.id, f.city.id, f.city.worldId, stale,
+                listOf(CivPlanBlock(stale.anchor, "minecraft:air", "minecraft:oak_planks")), "5".repeat(64),
+                CivTerraformPlan(CivBox(CivPosition(-1, 68, 0), CivPosition(12, 69, 16)), emptyList(), route, 68, 0, 0)))
+            requireNotNull(f.transaction(w).worldChanges).none { it.position == mouth } shouldBe true
+            f.reason { f.terrace(w, proof) } shouldBe "platform-edge-stale-preview"
+            f.put(mouth.copy(x = 5), CivsStreetStairs.PATH)
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.journal.blockedCount shouldBe 1
+            f.nativePersists.size shouldBe 0
+            f.block(mouth) shouldBe CivsStreetStairs.BED
+        }
+    }
+
+    test("a reserved wing or a changed road beside the turn blocks both commit and replay") {
+        edgeScenario { f ->
+            val window = f.installSharedEntry().copy(sharedEntries = true)
+            val row = (5..7).map { CivPosition(it, 68, 7) }
+            val mouth = row[1]
+            f.put(row.last(), CivsStreetStairs.PATH)
+            val before = f.city
+            val inventory = requireNotNull(before.inventory)
+            f.replaceCity(before.copy(inventory = inventory.copy(containers = listOf(row.last().copy(y = 61)))))
+            requireNotNull(f.transaction(window).worldChanges).none { it.position == mouth } shouldBe true
+            f.replaceCity(before)
+            val tx = Gson().fromJson(Gson().toJson(f.transaction(window)), CivInventoryTransaction::class.java).validated()
+            requireNotNull(tx.worldChanges).any { it.position == mouth } shouldBe true
+            val preview = f.terrace(window)
+            f.put(row.last(), "minecraft:andesite")
+            requireNotNull(f.transaction(window).worldChanges).none { it.position == mouth } shouldBe true
+            f.reason { f.terrace(window, preview["proof"] as String) } shouldBe "platform-edge-stale-preview"
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.journal.blockedCount shouldBe 1
+            f.nativePersists.size shouldBe 0
+            f.block(mouth) shouldBe CivsStreetStairs.BED
+            f.block(row.last()) shouldBe "minecraft:andesite"
+        }
+    }
+
     test("only new STREET pages finish the original beds of the refitted owner and preserve the stair row") {
         edgeScenario { f ->
             f.refittedAvenue()
@@ -1699,6 +1807,31 @@ private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
     var avenueOwner: CivPlacementPlan
         get() = adjacent.single()
         set(value) { adjacent[0] = value }
+
+    fun addRetainedPlan(plan: CivPlacementPlan) { adjacent += plan }
+
+    fun installSharedEntry(): CivPlatformEdgeWindow {
+        installAvenue()
+        val through = adjacent.single()
+        val old = adjacentHouse().copy(id = UUID(78, 39), anchor = CivPosition(6, 68, 3), rotation = 0,
+            schematicId = "fixture/entry/level1", bounds = CivBox(CivPosition(5, 68, 1), CivPosition(7, 74, 3)),
+            entrance = CivPosition(6, 69, 4), phase = BuildingPhase.CONSTRUCTING, control = CivPosition(6, 69, 3))
+        val route = requireNotNull(through.terrain).route.take(15) + (7 downTo 4).map { CivPosition(6, 69, it) }
+        val caps = (5..7).map { CivPosition(it, 68, 6) }
+        adjacent += CivPlacementPlan(old.id, city.id, city.worldId, old,
+            listOf(CivPlanBlock(old.anchor, "minecraft:air", "minecraft:oak_planks")), "c".repeat(64),
+            CivTerraformPlan(CivBox(CivPosition(-1, 68, 0), CivPosition(7, 69, 9)),
+                caps.map { CivPlanBlock(it, CivsEntrancePath.GRASS, CivsStreetStairs.BED) }, route, 68, 0, 3))
+        val current = old.copy(level = 2, schematicId = "fixture/entry/level2", phase = BuildingPhase.ACTIVE)
+        replaceCity(CivsRules.validate(city.copy(buildings = city.buildings + current)))
+        for (x in 5..7) for (z in 6..7) {
+            put(CivPosition(x, 67, z), "minecraft:dirt")
+            put(CivPosition(x, 68, z), CivsStreetStairs.BED)
+            for (y in 69..70) put(CivPosition(x, y, z), "minecraft:air")
+        }
+        return CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95,
+            landings = true, sharedRoutes = true, retainedOwners = true)
+    }
 
     fun refittedAvenue() {
         installAvenue()

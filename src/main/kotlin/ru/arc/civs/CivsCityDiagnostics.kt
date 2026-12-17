@@ -67,11 +67,13 @@ internal class CivsCityDiagnostics(
     /** Cached snapshots by default; explicit terrain alone captures a bounded loaded native neighbourhood. */
     fun debugState(system: String, cityId: UUID?, workerId: UUID?): Map<String, Any?> {
         check(Bukkit.isPrimaryThread())
+        if (system == "counts" && (cityId != null || workerId != null)) return mapOf("error" to "counts-accepts-no-filters")
         val selected = if (cityId == null) records.cities.values.take(8) else listOfNotNull(records.cities[cityId])
         if (cityId != null && selected.isEmpty()) return mapOf("error" to "city-not-found")
         if (workerId != null && selected.none { city -> city.workers.any { it.id == workerId } })
             return mapOf("error" to "worker-not-found")
         val total = if (cityId == null) records.cities.size else selected.size
+        if (system == "counts") return progressCounts(selected, total)
         if (system == "stalls") {
             if (workerId != null) return mapOf("error" to "stalls-accepts-city-only")
             val at = authority.now()
@@ -277,6 +279,34 @@ internal class CivsCityDiagnostics(
 
     fun nextAutonomyGoal(cityId: UUID): CivAutonomyGoal? =
         records.cities[cityId]?.let { CivsAutonomy.nextGoalAfterCurrent(it, blueprints::maximumLevel) }
+
+    /** Aggregate only. Never copy free text, identities, locations or rows out of a diagnostic snapshot. */
+    private fun progressCounts(sample: List<Settlement>, total: Int): Map<String, Int> {
+        val counts = linkedMapOf("total" to total, "sampled" to sample.size)
+        fun add(key: String, n: Int = 1) { counts[key] = (counts[key] ?: 0) + n }
+        for (city in sample) {
+            val view = autonomyStatus(city.id)
+            val stage = when (val value = view?.stage) {
+                null -> "manual"
+                "paused", "blocked", "building", "complete", "queued", "resources", "planning", "searching" -> value
+                else -> "other"
+            }
+            add("stage_$stage")
+            view?.target?.let { add("goal_" + it.name.lowercase()) }
+            city.construction?.let { order ->
+                add("order_" + order.phase.name.lowercase())
+                if (!order.payment?.awaiting.isNullOrEmpty() || !construction.supplyNeed(city).isNullOrEmpty())
+                    add("needs_supply")
+            }
+            if (city.id in records.unhealthy) add("unhealthy")
+            if (city.id in records.busy) add("busy")
+            if (!city.pendingControls.isNullOrEmpty()) add("pending_controls")
+            if (!city.constructionQueue.isNullOrEmpty()) add("with_queue")
+            add("residents", city.workers.size)
+            add("assigned", city.workers.count { it.assignment != null })
+        }
+        return counts
+    }
 
     fun autonomyStatus(cityId: UUID): CivsAutonomyView? {
         val city = records.cities[cityId]?.takeIf { it.autonomy != null } ?: return null

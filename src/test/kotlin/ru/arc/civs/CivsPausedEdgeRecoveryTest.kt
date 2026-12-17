@@ -80,6 +80,13 @@ class CivsPausedEdgeRecoveryTest : FunSpec({
                 val entry = (snapshot["entries"] as List<*>).single() as Map<*, *>
                 (entry["construction"] as Map<*, *>)["edge_obstacle"] shouldBe "up-overhead-snow"
                 snapshot.toString().contains("private-") shouldBe false
+                val counts = h.service.debugState("counts", null, null)
+                counts["total"] shouldBe 1
+                counts["sampled"] shouldBe 1
+                counts["order_paused"] shouldBe 1
+                counts.values.all { it is Int && it >= 0 } shouldBe true
+                counts.keys.any { it.contains("snow") || it.contains("private") || it.contains("obstacle") } shouldBe false
+                h.service.debugState("counts", null, null) shouldBe counts
             }
             h.service.settlements().single().construction shouldBe site.paused
             verify(exactly = 1) { h.worldAdapter.checkPausedEarthwork(site.plan, h.owner, site.cells, 1) }

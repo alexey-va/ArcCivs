@@ -19,6 +19,7 @@ class CivsDebugTest : FunSpec({
             listOf("") to "unknown-system",
             listOf("roads") to "roads-requires-city",
             listOf("stalls", city, worker) to "stalls-accepts-city-only",
+            listOf("counts", city) to "counts-accepts-no-filters",
             listOf("terrain") to "terrain-requires-city-and-worker",
         )
         var requests = 0

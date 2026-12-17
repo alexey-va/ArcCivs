@@ -7,7 +7,7 @@ import java.util.UUID
 internal object CivsDebug {
     val systems = listOf("overview", "autonomy", "citizens", "worksites", "supply", "storage", "chunks",
         "construction", "resources", "residents", "research", "industry", "route-cache")
-    val explicitSystems = listOf("stalls", "terrain", "roads")
+    val explicitSystems = listOf("stalls", "terrain", "roads", "counts")
     private const val USAGE = "civs debug [all|system] [city UUID] [worker UUID]"
     private val gson = GsonBuilder().serializeNulls().create()
 
@@ -17,6 +17,7 @@ internal object CivsDebug {
             "schema" to 1, "error" to reason, "usage" to USAGE, "systems" to systems, "explicit_systems" to explicitSystems)))
         if (args.size > 3) return error("too-many-arguments")
         if (system != "all" && system !in systems && system !in explicitSystems) return error("unknown-system")
+        if (system == "counts" && args.size != 1) return error("counts-accepts-no-filters")
         fun id(index: Int) = args.getOrNull(index)?.let { runCatching { UUID.fromString(it) }.getOrNull() }
         val city = id(1)
         val worker = id(2)

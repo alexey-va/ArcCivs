@@ -59,8 +59,8 @@ internal object CivsStreetGrading {
         return i
     }
 
-    /** A plot bank may cut down to the exact floor of a future garden. A second
-     * claim, even at the same height, leaves that column for its own order. */
+    /** A plot bank may meet a future garden walk or trim a single lip above it.
+     * A second claim, even at the same height, leaves the column for its own order. */
     fun unsharedGardenFloors(city: Settlement): Map<Long, Int> {
         val plan = city.autonomy?.plan ?: return emptyMap()
         val gardens = plan.plots.filter { it.isGarden() && city.building(it.building.id) == null }

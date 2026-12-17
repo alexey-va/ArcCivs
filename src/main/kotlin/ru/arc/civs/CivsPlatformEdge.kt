@@ -15,7 +15,9 @@ data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, 
     // Opt in to lifting one layer of snow over each eligible bed in the same receipt.
     val snow: Boolean? = null,
     // Preserve the original order of every STREET page saved before refitted plots were eligible.
-    val retainedOwners: Boolean? = null) {
+    val retainedOwners: Boolean? = null,
+    // Preserve the exact lane order and digest of already signed refit-only pages.
+    val sharedEntries: Boolean? = null) {
     internal val roadBank: Boolean get() = slope == true
     internal val terrace: Boolean get() = streetCut == true
     internal val apron: Boolean get() = face == CivPlatformEdgeFace.APRON
@@ -81,6 +83,7 @@ data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, 
     internal fun check(building: CivBuilding) {
         edgeRequire(landings == null || landings && finishStreet, "platform-edge-window")
         edgeRequire(sharedRoutes == null || sharedRoutes && landings == true && finishStreet, "platform-edge-window")
+        edgeRequire(sharedEntries == null || sharedEntries && retainedOwners == true, "platform-edge-window")
         edgeRequire(retainedOwners == null || retainedOwners && sharedRoutes == true, "platform-edge-window")
         edgeRequire(snow == null || snow && sharedRoutes == true &&
             last.toLong() - first + 1 in 1..CivsPlatformEdge.WRITES / 2, "platform-edge-window")
@@ -335,7 +338,7 @@ data class CivPlatformEdgeReceipt(
             val floors = CivsStreetFinish.floors(this)
             val edited = floors.mapTo(hashSetOf()) { it.position }
             edgeRequire(source.lanes.filter { it in edited } == floors.map { it.position } &&
-                witnesses.drop(floors.size) == CivsStreetFinish.treads(source, floors), "platform-edge-source")
+                witnesses.drop(floors.size) == CivsStreetFinish.routeWitnesses(source, floors), "platform-edge-source")
             return
         }
         if (window.apron) return
@@ -370,6 +373,7 @@ internal data class CivPlatformEdgeSource(
     val lanes: List<CivPosition> = emptyList(),
     val totalLanes: Int = 0,
     val landings: Map<CivPosition, List<CivPlatformEdgeWitness>> = emptyMap(),
+    val entryWings: Map<CivPosition, List<CivPosition>> = emptyMap(),
 )
 
 internal object CivsPlatformEdge {

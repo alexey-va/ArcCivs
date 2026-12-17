@@ -274,6 +274,15 @@ An accepted optional slope is recorded in
 allowing ordinary dirt to grow grass, grass to lose its cover and the snowy flag
 to change. For a routed plot, each surveyed bank can cut up to five blocks
 above its step within the same horizontal limits and total write budget.
+An adopted plot can trim a one-block lip one or two
+blocks above the unbuilt garden walk. The contour still needs a single
+unpaid garden reservation, a clear natural column and a completed parent.
+A deeper cut above the future grade, a shared route and a paid crossing
+stay untouched. The same terrain limits and native inspections apply.
+The Auto2 replay adds five such columns to the builder's yard, two free
+terrain batches. The same 21 paid stair blocks consume 21 cobblestone
+across the yard and forester orders. No extra item, coin or reward is issued.
+
 A single layer of snow, short grass or a fern can cover the first fill or
 the top of a cut. Record that cover with its own position in the journal.
 Only paid replay can find light cover in place of already excavated soil.
@@ -411,6 +420,16 @@ the same town now skips only the affected lane (`reserved` in the summary).
 The native check repeats the same protection before any write. Region,
 occupancy, overlap, mine and forestry checks still apply to the transaction.
 
+Since 0.1.425 a new STREET page can also cover the middle of a flat T
+where an upgraded house turns off an older through road. Require both
+signed routes, the three matching floor heights, a straight paid crossing
+and no third claim. Both side lanes must either be in the same repair or
+already be paths. Keep those finished paths as read-only witnesses, even
+across a page boundary. An unfinished side reports `incomplete-entry`.
+Finish that side first and preview the junction again. Earlier receipts
+omit `sharedEntries` and retain their page order. Recovery of a receipt
+with this flag requires 0.1.425 or later.
+
 For a snow-covered street, use `STREET <first> <last> snow` in the console
 preview and the same arguments before the proof in apply. Limit this mode
 to 64 lanes so that all covers and floors fit the 128-block write budget.
@@ -546,6 +565,13 @@ most one block per tick. It preserves changed blocks and rechecks protection
 and active construction or inventory claims before each write. A blocked cell
 delays its repair while another construction project may proceed. The repair
 grants no items or builder credit. `autonomous_access_repaired` reports its counts.
+
+`civs debug counts` accepts no filters. Its state contains only integer
+totals for the first eight settlements, including autonomy stages, target
+types, construction phases, pending supply, residents and assignments.
+Compare `sampled` with `total` before using it as a whole-server count.
+Absent counters are zero. Assignment does not prove a worker is moving.
+The query has no history, identity fields or free-text diagnostic values.
 
 `civs debug stalls [city UUID]` gives the console and admin players a bounded
 snapshot of progress, queue and road ownership. Without a filter it includes
