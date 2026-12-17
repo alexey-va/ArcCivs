@@ -379,7 +379,7 @@ class CivsCommand(
             runCatching {
                 val window = CivPlatformEdgeWindow(requireNotNull(face), requireNotNull(first), requireNotNull(last),
                     requireNotNull(maxJoinStep), contour = true.takeIf { contour }, streetCut = true.takeIf { terrace },
-                    slope = true.takeIf { slope })
+                    slope = true.takeIf { slope }, landings = true.takeIf { face == CivPlatformEdgeFace.STREET })
                 repairPlatformEdge(city, building, window, proof)
             }.getOrElse { CompletableFuture.failedFuture(it) }.whenCompleteSync(tasks) { value, failure ->
                 if (failure == null && value != null) reply(value)

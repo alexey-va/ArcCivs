@@ -146,6 +146,92 @@ class CivsPlatformEdgeRepairTest : FunSpec({
         }
     }
 
+    test("pave the three level lanes at the foot of an intact flight without paying for or replacing its treads") {
+        edgeScenario { f ->
+            f.installAvenue()
+            val lower = (7..9).map { z -> CivPosition(9, 68, z) }
+            val high = (10..12).flatMap { x -> (7..9).map { z -> CivPosition(x, x + 59, z) } }
+            for (p in lower + high) f.put(p.copy(y = p.y - 1), "minecraft:dirt")
+            for (p in lower) f.put(p, CivsStreetStairs.BED)
+            val actual = high.map(f::block)
+            actual.all { "_stairs[" in it } shouldBe true
+            val preview = f.pave()
+            preview["state"] shouldBe "preview"
+            f.pave(preview["proof"] as String)["state"] shouldBe "committed"
+            lower.map(f::block) shouldBe List(3) { CivsStreetStairs.PATH }
+            high.map(f::block) shouldBe actual
+            f.written.single().worldChanges!!.none { it.position in high } shouldBe true
+            f.pave()["changed_cells"] shouldBe 0
+        }
+    }
+
+    test("one changed tread prevents lowering all three landing lanes even after a valid preview or restart") {
+        edgeScenario { f ->
+            f.installAvenue()
+            val lower = (7..9).map { CivPosition(9, 68, it) }
+            val row = (7..9).map { CivPosition(10, 69, it) }
+            for (p in lower) {
+                f.put(p.copy(y = p.y - 1), "minecraft:dirt")
+                f.put(p, CivsStreetStairs.BED)
+            }
+            val window = CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95, landings = true)
+            val draft = f.transaction(window)
+            val tx = Gson().fromJson(Gson().toJson(draft), CivInventoryTransaction::class.java).validated()
+            val receipt = requireNotNull(tx.platformEdge)
+            receipt.witnesses.filter { it.position in row }.map { it.position } shouldBe row
+            shouldThrow<CivsRejection> { receipt.copy(witnesses = receipt.witnesses.dropLast(1)).validated(tx.after) }
+            val old = f.terrace(window)["proof"] as String
+            val wing = row.first()
+            val stair = f.block(wing)
+            for (data in listOf(CivsStreetStairs.BED, "minecraft:air", stair.replace("east", "west"))) {
+                f.put(wing, data)
+                f.terrace(window)["changed_cells"] shouldBe receipt.cells.size - lower.size
+                f.reason { f.terrace(window, old) } shouldBe "platform-edge-stale-preview"
+                f.written shouldBe emptyList()
+            }
+            f.put(lower.first(), CivsStreetStairs.PATH)
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.journal.blockedCount shouldBe 1
+            f.retired shouldBe emptyList()
+            lower.drop(1).map(f::block) shouldBe List(2) { CivsStreetStairs.BED }
+            f.block(wing) shouldBe stair.replace("east", "west")
+        }
+    }
+
+    test("replay an older street page before admitting the three new landing positions") {
+        edgeScenario { f ->
+            val bank = f.installAvenue()
+            val old = CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95)
+            val foot = (7..9).map { CivPosition(9, 68, it) }
+            val level = (7..9).map { CivPosition(8, 68, it) }
+            for (p in foot + level) {
+                f.put(p.copy(y = p.y - 1), "minecraft:dirt")
+                f.put(p, CivsStreetStairs.BED)
+            }
+            val proof = f.terrace(old)["proof"] as String
+            f.reason { f.pave(proof) } shouldBe "platform-edge-stale-preview"
+            shouldThrow<CivsRejection> { f.terrace(bank.copy(landings = true)) }.reason shouldBe "platform-edge-window"
+            val json = Gson().toJson(f.transaction(old))
+            json.contains("landings") shouldBe false
+            val tx = Gson().fromJson(json, CivInventoryTransaction::class.java).validated()
+            val targets = tx.worldChanges!!.map { it.position }.toSet()
+            targets.containsAll(level) shouldBe true
+            targets.intersect(foot.toSet()) shouldBe emptySet()
+            f.put(level.first(), CivsStreetStairs.PATH)
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.retired shouldBe listOf(tx.id)
+            level.map(f::block) shouldBe List(3) { CivsStreetStairs.PATH }
+            foot.map(f::block) shouldBe List(3) { CivsStreetStairs.BED }
+            f.pave()["changed_cells"] shouldBe 3
+        }
+    }
+
     test("the public Hall threshold replays a partially paved street with all native neighbour chunks") {
         edgeScenario { f ->
             val caps = f.installRoadCaps()
@@ -457,6 +543,57 @@ class CivsPlatformEdgeRepairTest : FunSpec({
             tx.worldChanges!!.all { it.position.z > 4 } shouldBe true
             f.request(preview["proof"] as String)["state"] shouldBe "current"
             f.written.size shouldBe 1
+        }
+    }
+
+    test("a live builder hands off once before the survey without a maintenance lock") {
+        edgeScenario { f ->
+            val proof = f.request()["proof"] as String
+            f.placing = true
+            val pending = f.begin(proof)
+            f.paper.performTicks(6)
+            f.reserved shouldBe false
+            pending.isDone shouldBe false
+            f.written shouldBe emptyList()
+            f.placing = false
+            f.await(pending)["state"] shouldBe "committed"
+            f.paper.performTicks(35)
+            f.written.size shouldBe 1
+            f.retired.size shouldBe 1
+            f.reserved shouldBe false
+        }
+    }
+
+    test("the placement handoff rechecks the signed image and never retries a stale order") {
+        edgeScenario { f ->
+            val proof = f.request()["proof"] as String
+            f.placing = true
+            val pending = f.begin(proof)
+            f.paper.performTicks(2)
+            f.put(CivPosition(0, 65, 5), "minecraft:short_grass")
+            f.placing = false
+            f.reason { f.await(pending) } shouldBe "platform-edge-stale-preview"
+            f.paper.performTicks(35)
+            f.written shouldBe emptyList()
+            f.reserved shouldBe false
+        }
+    }
+
+    test("a busy or cancelled maintenance request expires without touching the city") {
+        edgeScenario { f ->
+            val proof = f.request()["proof"] as String
+            f.placing = true
+            val pending = f.begin(proof)
+            f.paper.performTicks(30)
+            pending.isDone shouldBe true
+            f.reason { f.await(pending) } shouldBe "city-busy"
+            val cancelled = f.begin(proof)
+            cancelled.cancel(false) shouldBe true
+            f.placing = false
+            f.paper.performTicks(40)
+            f.written shouldBe emptyList()
+            f.reserved shouldBe false
+            f.crossSection() shouldBe listOf(68, 64, 64, 65)
         }
     }
 
@@ -999,6 +1136,8 @@ private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
     val retired = mutableListOf<UUID>()
     var recovered = emptyList<CivInventoryTransaction>()
     var occupied = false
+    var placing = false
+    val reserved get() = city.id in busy
 
     init {
         try {
@@ -1058,7 +1197,7 @@ private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
             every { authority.releaseCity(any()) } answers { busy -= firstArg<UUID>(); Unit }
             val records = CivsCityRecords({ cities }, busy, unhealthy, { false }, { false }, { null }, { 0 }, { 0 })
             repair = CivsPlatformEdgeMaintenance(authority, records, tasks, Executor(Runnable::run), store,
-                access, storage, journal, { false }, { _, _ -> occupied })
+                access, storage, journal, { placing }, { _, _ -> occupied })
             storage.validatePlatformEdgeNative = repair::validateNative
             storage.platformEdgePersistenceSupported = { nativePlatformEdgeCompatible }
             storage.persistPlatformEdgeNative = { tx -> nativePersists += tx.id; nativeFence }
@@ -1122,7 +1261,7 @@ private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
     }
 
     fun pave(proof: String? = null) =
-        await(repair.request(city.id, hall.id, CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95), proof))
+        await(repair.request(city.id, hall.id, CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95, landings = true), proof))
 
     fun denyLands() = paper.server.pluginManager.disablePlugin(paper.createSimplePlugin("Lands"))
 

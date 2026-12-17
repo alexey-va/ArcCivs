@@ -26,12 +26,39 @@ internal class CivsPlatformEdgeMaintenance(
     fun request(cityId: UUID, buildingId: UUID, window: CivPlatformEdgeWindow, applyProof: String?): CompletableFuture<Map<String, Any?>> {
         authority.checkMain()
         edgeRequire(authority.ready() && !records.closed, "not-ready")
-        edgeRequire(cityId !in records.busy && cityId !in records.unhealthy && !journal.pending(cityId) && !placing(cityId), "city-busy")
+        edgeRequire(cityId !in records.busy && cityId !in records.unhealthy && !journal.pending(cityId), "city-busy")
         edgeRequire(applyProof == null || applyProof.matches(CivsPlatformEdge.PROOF), "platform-edge-invalid-proof")
         val city = records.cities[cityId] ?: throw CivsRejection("no-city")
         val building = CivsPlatformEdge.building(city, buildingId)
         window.check(building)
         val result = authority.tracked<Map<String, Any?>>()
+        if (!placing(cityId)) return admit(city, building, window, applyProof, result)
+
+        // A builder can still own its short placement batch after the general city queue drains.
+        // Wait without a reservation. Never retry a survey, a write or an inventory transaction.
+        fun poll(ticksLeft: Int) {
+            if (result.isDone) return
+            runCatching {
+                edgeRequire(authority.ready() && !records.closed, "not-ready")
+                edgeRequire(cityId !in records.unhealthy && !journal.pending(cityId), "city-busy")
+                if (placing(cityId) || cityId in records.busy) {
+                    edgeRequire(ticksLeft > 0, "city-busy")
+                    edgeRequire(tasks.runLater(1) { poll(ticksLeft - 1) } != null, "not-ready")
+                    return
+                }
+                val current = records.cities[cityId] ?: throw CivsRejection("no-city")
+                val target = CivsPlatformEdge.building(current, buildingId)
+                window.check(target)
+                admit(current, target, window, applyProof, result)
+            }.onFailure(result::completeExceptionally)
+        }
+        poll(30)
+        return result
+    }
+
+    private fun admit(city: Settlement, building: CivBuilding, window: CivPlatformEdgeWindow, applyProof: String?,
+                      result: CompletableFuture<Map<String, Any?>>): CompletableFuture<Map<String, Any?>> {
+        val cityId = city.id
         authority.reserveCity(cityId)
         fun finish(value: Map<String, Any?>? = null, failure: Throwable? = null) {
             authority.releaseCity(cityId)
@@ -88,7 +115,7 @@ internal class CivsPlatformEdgeMaintenance(
                         journal.submit(tx).whenCompleteSync(tasks) { after, journalFailure ->
                             if (journalFailure != null) result.completeExceptionally(journalFailure)
                             else {
-                                CivsDiagnostics.event("platform_edge_repaired", "city" to cityId, "building" to buildingId,
+                                CivsDiagnostics.event("platform_edge_repaired", "city" to cityId, "building" to building.id,
                                     "proof" to proof, "transaction" to id, "cells" to receipt.cells.size)
                                 result.complete(preview + mapOf("state" to "committed", "transaction" to id,
                                     "revision" to requireNotNull(after).revision))

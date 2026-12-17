@@ -96,7 +96,7 @@ internal sealed class CivsPlacementScan<T>(
         private var terraform = terrain?.copy(blocks = terrain.blocks.toList(), route = terrain.route.toList(),
             waterFoundations = terrain.waterFoundations?.toList(), requiredGrass = terrain.requiredGrass?.toList(),
             paidGateFloors = terrain.paidGateFloors?.toList(), paidWaterFloors = terrain.paidWaterFloors?.toList(),
-            platformEdgeCells = terrain.platformEdgeCells?.toSet())
+            platformEdgeCells = terrain.platformEdgeCells?.toSet(), stairPaths = terrain.stairPaths?.toSet())
         private val paidGateFloors = terraform?.paidGateFloors.orEmpty().toSet()
         private val paidGateCells = civsPaidGateFloorCells(building, terraform?.paidGateFloors.orEmpty())
         private val terrainOverlay = terraform?.blocks.orEmpty().associateByTo(HashMap()) { it.position }

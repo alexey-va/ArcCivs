@@ -17,7 +17,7 @@ SOIL = {"grass_block", "coarse_dirt", "dirt", "stone", "gravel", "podzol", "root
 FACING = {"north": (0, -1), "east": (1, 0), "south": (0, 1), "west": (-1, 0)}
 # Four rises and one possible shelf. Match CivsSlopeContour.REACH.
 SHOULDER = 5
-COVER = {"air", "cave_air", "void_air", "short_grass", "fern", "leaf_litter", "wildflowers",
+COVER = {"air", "cave_air", "void_air", "short_grass", "tall_grass", "fern", "leaf_litter", "wildflowers",
          "pink_petals", "dandelion", "poppy", "torch"}
 
 
@@ -71,17 +71,20 @@ def roads(scan, area):
     scan = scan.get("terrain", scan)
     if scan.get("error"):
         raise ValueError("unsuccessful block-scan")
-    top, material = {}, {}
+    top, material, border = {}, {}, {}
     ceiling = None
     if "yRadius" in scan:
         ceiling = floor(scan["origin"]["y"]) + scan["yRadius"]
     for block in scan["blocks"]:
         x, y, z = xyz(block)
         p = x, z
-        if area and p not in area:
-            continue
         name = block["name"]
         if name in COVER:
+            continue
+        if area and p not in area:
+            # Keep only immediate neighbours as evidence. They are never road candidates.
+            if any((x+dx, z+dz) in area for dx, dz in FACING.values()) and (p not in border or border[p]["y"] < y):
+                border[p] = block
             continue
         material[x, y, z] = name
         if p not in top or top[p]["y"] < y:
@@ -90,6 +93,8 @@ def roads(scan, area):
     clipped = {p for p, b in top.items() if ceiling is not None and b["y"] >= ceiling}
     for p in clipped:
         del top[p]
+    if ceiling is not None:
+        border = {p: b for p, b in border.items() if b["y"] < ceiling}
     paved = {p: b for p, b in top.items() if b["name"] in PAVEMENT}
     stairs = {p: b for p, b in top.items() if b["name"].endswith("_stairs")}
     findings, ledges, seams = [], [], []
@@ -115,7 +120,8 @@ def roads(scan, area):
                 seams.append((block, side) if block["name"] == "coarse_dirt" else (side, block))
     findings.extend(runs(ledges, "road_ledge", "blocks"))
     findings.extend(runs(seams, "unfinished_seam", "construction_stage"))
-    findings.extend(stair_checks(stairs, top, material, paved, area))
+    findings.extend(crossing_curbs(top, paved))
+    findings.extend(stair_checks(stairs, top, material, paved, area, border))
     unknown = sum((b.get("properties") or {}).get("facing") not in FACING for b in stairs.values())
     coverage = dict(observed_columns=len(top), clipped_columns=len(clipped), notch_checks=checked,
                     road_tops=dict(Counter(b["name"] for b in paved.values())),
@@ -196,7 +202,44 @@ def stair_crests(straight, top, paved):
                        adjacent=xyz(top[x+dx, z+dz]), facing=facing)
 
 
-def stair_checks(stairs, top, material, paved, area):
+def crossing_curbs(top, paved):
+    """Report a transverse kerb only between two complete, same-grade road rows."""
+    for (x, z), centre in sorted(top.items()):
+        if centre["name"] != "andesite":
+            continue
+        y = centre["y"]
+        for dx, dz in ((1, 0), (0, 1)):
+            strip = [(x-lane*dz, z+lane*dx) for lane in (-1, 0, 1)]
+            if not all(p in top and top[p]["name"] == "andesite" and top[p]["y"] == y for p in strip):
+                continue
+            sides = [(a+direction*dx, b+direction*dz) for a, b in strip for direction in (-1, 1)]
+            if all(p in paved and paved[p]["y"] == y for p in sides):
+                yield dict(kind="curb_across_road", evidence="blocks", at=xyz(centre),
+                           start=xyz(top[strip[0]]), end=xyz(top[strip[2]]), length=3)
+
+
+def high_stair_banks(straight, top, paved, border):
+    """Trace complete rows uphill from a measured landing, never from a stair-shaped roof."""
+    checked, banks = set(), []
+    for (x, z), (y, facing) in sorted(straight.items()):
+        dx, dz = FACING[facing]
+        row = [(x+side*dz, z-side*dx) for side in (-1, 0, 1)]
+        if not all((a-dx, b-dz) in paved and paved[a-dx, b-dz]["y"] == y-1 for a, b in row):
+            continue
+        while (x, z) not in checked and all(straight.get(p) == (y, facing) and
+                                            top[p]["name"] == top[x, z]["name"] for p in row):
+            checked.add((x, z))
+            for sign in (-1, 1):
+                p = (x+2*sign*dz, z-2*sign*dx)
+                side = top.get(p) or border.get(p)
+                if side and side["name"] in SOIL - PAVEMENT and side["y"] > y+1:
+                    banks.append((top[row[1+sign]], side))
+            x, y, z = x+dx, y+1, z+dz
+            row = [(a+dx, b+dz) for a, b in row]
+    yield from runs(banks, "high_stair_bank", "blocks")
+
+
+def stair_checks(stairs, top, material, paved, area, border):
     straight = {}
     for p, stair in stairs.items():
         props = stair.get("properties") or {}
@@ -205,6 +248,7 @@ def stair_checks(stairs, top, material, paved, area):
             straight[p] = stair["y"], props["facing"]
     yield from incomplete_stair_rows(straight, top, paved)
     yield from stair_crests(straight, top, paved)
+    yield from high_stair_banks(straight, top, paved, border)
     for (x, z), step in sorted(straight.items()):
         stair = stairs[x, z]
         height, facing = step

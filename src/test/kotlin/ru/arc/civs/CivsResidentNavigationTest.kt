@@ -1632,6 +1632,33 @@ class CivsResidentNavigationTest : FunSpec({
         }
     }
 
+    test("a three-wide unpaid flight is passable where the first coarse cap rises 17/16 from a dirt path") {
+        MockBukkitTestRuntime.open().use {
+            val terrain = ResidentRouteTerrain()
+            for (lane in -1..1) for (x in 0..6) {
+                val y = 63 + (x - 1).coerceIn(0, 3)
+                for (h in 63 until y) terrain.blocks[CivPosition(x, h, lane)] = Material.DIRT
+                terrain.blocks[CivPosition(x, y, lane)] =
+                    if (x in 2..4) Material.COARSE_DIRT else Material.DIRT_PATH
+            }
+            for (lane in -1..1) for (reverse in listOf(false, true)) for (speed in listOf(.55, 1.3)) {
+                val start = Location(terrain.world, .5, 63.9375, lane + .5, -90f, 0f)
+                val end = Location(terrain.world, 6.5, 66.9375, lane + .5, 90f, 0f)
+                var at = (if (reverse) end else start).clone()
+                val target = if (reverse) start else end
+                val route = CitizenPacketRoute(terrain.world, at, target,
+                    { p -> p.x in 0..6 && p.z == lane && p.y in 63..67 }, { _, _ -> true }, { 1.0 })
+                route.prepare()
+                route.failure shouldBe null
+                repeat(160) { if (!route.finished) at = requireNotNull(route.move(at, speed) { true }) }
+                route.finished shouldBe true
+                route.failure shouldBe null
+                at.distanceSquared(target) shouldBe 0.0
+                citizenPacketSupported(terrain.world, CitizenPoint(at.x, at.y, at.z)) shouldBe true
+            }
+        }
+    }
+
     test("rounded observed path feet settle onto native support before crossing the taller edge in either direction") {
         MockBukkitTestRuntime.open().use {
             for (returning in listOf(false, true)) {

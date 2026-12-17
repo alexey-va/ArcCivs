@@ -22,6 +22,47 @@ def rim_layout():
 
 
 class TerrainAuditTest(unittest.TestCase):
+    def test_auto4_curb_only_crosses_the_three_open_lanes(self):
+        for dx, dz in ((1, 0), (0, 1)):
+            def at(i, lane, name):
+                return block(dx*i-dz*lane, 67, dz*i+dx*lane, name)
+            def curbs(rows):
+                return [f for f in features(rows) if f["kind"] == "curb_across_road"]
+            # The outside pavement has a kerb, but no road on its other side.
+            outer = [at(i, lane, "andesite") for i in range(-1, 2) for lane in (-2, 2)]
+            entry = [at(i, lane, "coarse_dirt" if i < 0 else "dirt_path")
+                     for i in (-1, 1) for lane in range(-1, 2)]
+            bar = [at(0, lane, "andesite") for lane in (-1, 0, 1)]
+            issue, = curbs(outer + entry + bar)
+            self.assertEqual(issue["at"], [0, 67, 0])
+            self.assertEqual(curbs(outer + entry + bar[1:]), [])
+            self.assertEqual(curbs(outer + entry[:-1] + bar), [])
+            self.assertEqual(curbs(outer + entry + [at(0, lane, "dirt_path") for lane in (-1, 0, 1)]), [])
+
+    def test_auto4_high_banks_beside_complete_stairs_require_measured_soil_and_a_street_landing(self):
+        for facing, (dx, dz) in {"north": (0, -1), "east": (1, 0), "south": (0, 1), "west": (-1, 0)}.items():
+            def at(i, side, y, name, **props):
+                return block(i*dx+side*dz, y, i*dz-side*dx, name, **props)
+            def banks(rows, **kwargs):
+                return [f for f in features(rows, **kwargs) if f["kind"] == "high_stair_bank"]
+            flight = [at(i, side, 67+i, "oak_stairs", facing=facing)
+                      for i in range(3) for side in (-1, 0, 1)]
+            entry = [at(-1, side, 66, "dirt_path") for side in (-1, 0, 1)]
+            shoulder = [at(i, -2, 70, "grass_block") for i in range(3)]
+            wall = [at(i, 2, 71, "oak_planks") for i in range(3)]
+            routes = {"village": {"lot": {"route": [[i*dx, 68+i, i*dz] for i in range(-1, 4)]}}}
+            views = flight + entry + shoulder + wall
+            issue, = banks(views, routes=routes)
+            self.assertEqual((issue["max_step"], issue["length"]), (3, 2))
+            self.assertEqual(banks(flight + shoulder), [])
+            self.assertEqual(banks(flight + entry + wall), [])
+            self.assertEqual(banks(flight + entry + [at(i, -2, 68+i, "grass_block") for i in range(3)]), [])
+            clipped = {"origin": {"y": 66}, "yRadius": 4, "blocks": views}
+            self.assertFalse(any(f["kind"] == "high_stair_bank" for f in audit([clipped])["findings"]))
+            # Two different scans do not jointly prove a landing or a bank.
+            scans = [dict(blocks=flight+entry), dict(blocks=flight+shoulder)]
+            self.assertFalse(any(f["kind"] == "high_stair_bank" for f in audit(scans)["findings"]))
+
     def test_auto4_a_complete_flight_can_still_end_at_a_reverse_lip_and_a_trap(self):
         for facing, (dx, dz, reverse) in {"north": (0, -1, "south"), "east": (1, 0, "west"),
                                         "south": (0, 1, "north"), "west": (-1, 0, "east")}.items():

@@ -365,8 +365,13 @@ the recorded state of each changed cell are checked again during replay.
 For a completed hall, `street <first> <last>` previews a zero-based page
 of up to 96 legacy level lanes, ordered outwards from the intersection.
 It finishes only the confirmed bed at the same grade or the exact public
-threshold of a signed walk. A permanent hole, curb or step needs its own
-repair. `skipped` counts excluded native cells on the selected page.
+threshold of a signed walk. The level row below a straight flight also
+qualifies when all three treads belong to the same route and match their
+actual block states. Keep all three as read-only witnesses even if the
+page contains just one landing cell. A receipt without
+the landing flag replays the original ordering and its original page, even
+if new work would now include more lanes. A permanent hole, curb or step
+needs its own repair. `skipped` counts excluded native cells on the selected page.
 
 Use `apron` instead of the face and coordinates to preview retirement of the six
 surplus cells of a raised side entrance. Apply repeats the preview with
@@ -391,7 +396,11 @@ columns. Independent repairs and building access remain available.
 For ongoing QA run `python3 -B scripts/audit_settlement_terrain.py --layout layout.json --output findings.json scan.json`
 on a terrain layout and a player block scan from the same settlement and build.
 The offline report checks the street width, stairs, landings, edge profiles,
-seams and corners. Inspect flagged coordinates from both sides in a loaded
+seams and corners. A transverse andesite strip needs three through lanes
+at the same height on both sides. A high stair bank needs a complete flight
+starting at a visible three-lane landing and measured soil at least two blocks
+above a tread. The adjacent bank is evidence only, even when it lies outside
+the road footprint. Inspect flagged coordinates from both sides in a loaded
 scene. Compare the same native cells and actual travel before and after repair.
 Identical findings from independent scans list the other scan numbers under
 `also_in`. Partial views are never stitched together to infer a defect.
@@ -2263,10 +2272,13 @@ loaded holder per tick. Ordinary surface maintenance keeps its RAM checkpoint.
 On a new, reserved physical street the builder finishes level lanes as dirt
 paths in the existing cut/fill pass. The three lanes at a junction stay open
 across the whole entry, including side lanes reserved for later streets. Only
-the outside edge gets a curb. A rising row keeps its continuous coarse dirt
-bed until all three stairs can be built. Where the accepted survey covers
-all three new caps, a straight stair row is a construction stage before the first schematic
-block. Three COBBLESTONE now pay for that row in one stage instead of three
+the outside edge gets a curb. A complete new flight on dry ground can use
+the same temporary path beneath all three treads. The builder signs the
+exact set of planned stair positions before saving the initial order. The
+lower landing then meets a temporary step of one block. An existing order,
+a deferred agreement, a protected site or a partial row keeps its original
+bed. Where the accepted survey covers all three new caps, a straight stair
+row is a construction stage before the first schematic block. Three COBBLESTONE now pay for that row in one stage instead of three
 later one-column repairs. Money, premium currency and rewards are unchanged.
 Check the entire row before requesting payment and again after the worker
 arrives. The worker debit and reservation share one durable city save before
@@ -2276,6 +2288,9 @@ three blocks in their one or two chunks. A transient failure retries the same
 paid row after five seconds. On runtimes without that persistence adapter,
 new orders leave stair installation to grouped maintenance. An unmarked older
 order keeps its original batch indices and material bill.
+ArcCivs 0.1.421 reads older captures. Once a plan contains `stairPaths`,
+resume it with a compatible build. Version 0.1.420 cannot validate those
+positions as temporary path blocks. Downgrading the JAR alone is unsafe.
 For N new flat caps this replaces up to N one-stone finishing repairs with
 zero, leaving that much cobblestone available for other settlement orders.
 The change creates no items and pays players 0 Vault coins and 0 tokens both

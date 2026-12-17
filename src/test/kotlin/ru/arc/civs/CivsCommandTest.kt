@@ -88,7 +88,7 @@ class CivsCommandTest : FunSpec({
         run(street)
         run(pave)
         windows.size shouldBe 7
-        windows.takeLast(2) shouldBe List(2) { CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95) }
+        windows.takeLast(2) shouldBe List(2) { CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95, landings = true) }
         val slope = arrayOf("repair-platform-edge", "preview", "name:Auto2", "type:TOWN_HALL", "south", "32", "47", "slope")
         val cut = (slope + proof).also { it[1] = "apply" }
         router.onCommand(player, cmd, "civs", cut)

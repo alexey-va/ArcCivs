@@ -7,7 +7,9 @@ import kotlin.math.abs
 enum class CivPlatformEdgeFace { NORTH, EAST, SOUTH, WEST, APRON, HALL_VERGE, STREET }
 
 data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, val last: Int, val maxJoinStep: Int = 1,
-    val contour: Boolean? = null, val streetCut: Boolean? = null, val slope: Boolean? = null) {
+    val contour: Boolean? = null, val streetCut: Boolean? = null, val slope: Boolean? = null,
+    // Omitted on the original STREET receipts. Their ordered pages must replay without any new positions.
+    val landings: Boolean? = null) {
     internal val roadBank: Boolean get() = slope == true
     internal val terrace: Boolean get() = streetCut == true
     internal val apron: Boolean get() = face == CivPlatformEdgeFace.APRON
@@ -71,6 +73,7 @@ data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, 
     }
 
     internal fun check(building: CivBuilding) {
+        edgeRequire(landings == null || landings && finishStreet, "platform-edge-window")
         if (slope != null) {
             edgeRequire(roadBank && contour == null && streetCut == null && maxJoinStep == 1 &&
                 building.type == BuildingType.TOWN_HALL && last.toLong() - first + 1 in 6..26, "platform-edge-window")
@@ -184,7 +187,7 @@ data class CivPlatformEdgeReceipt(
             return
         }
         if (window.finishStreet) {
-            CivsStreetFinish.validate(building, this)
+            CivsStreetFinish.validate(city.style, building, this)
             return
         }
         if (window.hallVerge) {
@@ -320,7 +323,8 @@ data class CivPlatformEdgeReceipt(
         }
         if (window.finishStreet) {
             val edited = cells.mapTo(hashSetOf()) { it.position }
-            edgeRequire(source.lanes.filter { it in edited } == cells.map { it.position }, "platform-edge-source")
+            edgeRequire(source.lanes.filter { it in edited } == cells.map { it.position } &&
+                witnesses.drop(cells.size) == CivsStreetFinish.treads(source, cells), "platform-edge-source")
             return
         }
         if (window.apron) return
@@ -354,6 +358,7 @@ internal data class CivPlatformEdgeSource(
     val street: CivsStreetCut.Street? = null,
     val lanes: List<CivPosition> = emptyList(),
     val totalLanes: Int = 0,
+    val landings: Map<CivPosition, List<CivPlatformEdgeWitness>> = emptyMap(),
 )
 
 internal object CivsPlatformEdge {
@@ -560,6 +565,7 @@ internal object CivsPlatformEdge {
             return receipt.also { it.validated(city); it.verifyRims(building, source) }
         }
         if (window.finishStreet) return CivsStreetFinish.plan(building, window, source, native)
+            ?.also { it.validated(city); it.verifyRims(building, source) }
         val grade = building.anchor.y
         val changes = linkedMapOf<CivPosition, CivPlanBlock>()
         val witnessed = linkedSetOf<CivPosition>()

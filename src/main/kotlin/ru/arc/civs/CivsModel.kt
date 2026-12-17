@@ -297,6 +297,8 @@ data class CivTerraformPlan(
     val paidWaterFloors: List<CivPosition>? = null,
     /** Optional grading around a new plot or avenue requires exact native state, including on replay. */
     val platformEdgeCells: Set<CivPosition>? = null,
+    /** Complete billed street rows whose temporary surface matches the approach until payment. */
+    val stairPaths: Set<CivPosition>? = null,
 ) {
     internal fun waterFloors(): List<CivPosition> = paidWaterFloors ?: waterFoundations.orEmpty().map(CivWaterFoundation::floorPosition)
 }

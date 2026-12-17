@@ -653,7 +653,7 @@ internal class CivsBuildingRequests(
             val batches = CivConstructionBatches(terrainBatches.size + street.size +
                 civsMaterialBatches(plan, atomicPairs = true).size, 16, atomicPairs = true,
                 stairStyle = city.style.takeIf { street.isNotEmpty() })
-            CivConstruction(plan.id, building.id, building.level, batches.total, 0,
+            val order = CivConstruction(plan.id, building.id, building.level, batches.total, 0,
                 if (automaticPreparation != null) ConstructionPhase.READY_TO_PLACE else ConstructionPhase.CONSTRUCTING,
                 if (CivsAutonomy.legacyStock(city) && !CivsPlanBoardBlueprint.refit(city.building(building.id), building))
                     CivsAutonomy.cost(building.type, building.level, materials) else Stock(),
@@ -662,13 +662,17 @@ internal class CivsBuildingRequests(
                 blocksRequired = plan.blocks.count { it.before != it.after } + terrain?.blocks.orEmpty().count { it.before != it.after } +
                     3 * street.size,
                 blocksPlaced = 0, preparationWorkplace = terrainBatches.firstOrNull()?.workplace ?: plan.terrain?.route?.lastOrNull(),
-                automaticPreparationBatches = automaticPreparation) to plan.blocks.filter(::civsStorageChangingCell)
+                automaticPreparationBatches = automaticPreparation)
+            // A deferred blueprint was compared against the original bed. Preserve that agreement.
+            val frozen = if (deferred.isEmpty()) CivsStreetStairs.preparePaths(plan, street) else plan
+            Triple(order, plan.blocks.filter(::civsStorageChangingCell), frozen)
         }, executor).thenCompose { prepared ->
-            store.saveSchematic(plan.id, bytes).thenCompose { store.savePlan(plan) }.thenCompose {
+            val frozen = prepared.third
+            store.saveSchematic(plan.id, bytes).thenCompose { store.savePlan(frozen) }.thenCompose {
                 // Order captures are deleted on completion; keep the admitted access road with its building.
                 if (!retarget && city.autonomy != null && (plan.terrain != null || CivsInfrastructureRebuild.stage(building) > 0)) {
                     val retained = CivsGateRefit.retainedPlanId(building)
-                    store.saveSchematic(retained, bytes).thenCompose { store.savePlan(plan.copy(id = retained)) }
+                    store.saveSchematic(retained, bytes).thenCompose { store.savePlan(frozen.copy(id = retained)) }
                 }
                 else CompletableFuture.completedFuture(plan)
             }.thenApply { prepared }

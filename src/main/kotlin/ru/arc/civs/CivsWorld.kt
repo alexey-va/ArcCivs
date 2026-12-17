@@ -237,7 +237,7 @@ class CivsWorld(
         window.check(building)
         val points = when {
             window.roadBank -> CivsStreetBank.samples(window, requireNotNull(source).verge)
-            window.finishStreet -> CivsStreetFinish.samples(requireNotNull(source).lanes)
+            window.finishStreet -> CivsStreetFinish.samples(requireNotNull(source))
             else -> window.samples(building)
         }
         PlatformEdgeCapture(city, building, points)
@@ -788,7 +788,7 @@ class CivsWorld(
                     if (cover.type.isAir) continue
                     // A single weather layer can arrive after the approach was paid.
                     // A saved stair, stacked snow, a carpet and the verge are never cleared.
-                    if (dy != 1 || data != CivsStreetStairs.BED || cover.type != Material.SNOW ||
+                    if (dy != 1 || data != cell.before || cover.type != Material.SNOW ||
                         cover.blockData.asString != "minecraft:snow[layers=1]") rejectAt("world-changed", cover)
                     checkTerrainOwnership(position)
                     if (!ownerCanModify(cover)) rejectAt("lands-denied", cover)
@@ -808,7 +808,8 @@ class CivsWorld(
                     val air = parse("minecraft:air")
                     for (block in blocks) writeObservedBlock(block, air)
                 }
-                for ((i, bed) in beds.withIndex()) if (bed.type == Material.COARSE_DIRT) {
+                val pending = if (row.cells[1].before == CivsStreetStairs.BED) Material.COARSE_DIRT else Material.DIRT_PATH
+                for ((i, bed) in beds.withIndex()) if (bed.type == pending) {
                     writeObservedBlock(bed, after)
                     changed += row.cells[i]
                 }

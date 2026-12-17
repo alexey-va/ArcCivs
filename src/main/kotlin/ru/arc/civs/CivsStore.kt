@@ -522,7 +522,8 @@ class CivsStore(
         val snapshot = plan.copy(building = snapshotBuilding(plan.building), blocks = plan.blocks.toList(), terrain = plan.terrain?.let {
             it.copy(blocks = it.blocks.toList(), route = it.route.toList(), waterFoundations = it.waterFoundations?.toList(),
                 requiredGrass = it.requiredGrass?.toList(), paidGateFloors = it.paidGateFloors?.toList(),
-                paidWaterFloors = it.paidWaterFloors?.toList(), platformEdgeCells = it.platformEdgeCells?.toSet())
+                paidWaterFloors = it.paidWaterFloors?.toList(), platformEdgeCells = it.platformEdgeCells?.toSet(),
+                stairPaths = it.stairPaths?.toSet())
         })
         return submitPlanChange(snapshot.id) {
             // A failed atomic write can have reached rename; never retain its previous cached value.
@@ -1259,7 +1260,8 @@ class CivsStore(
             requiredGrass = it.requiredGrass?.let { java.util.List.copyOf(it) },
             paidGateFloors = it.paidGateFloors?.let { java.util.List.copyOf(it) },
             paidWaterFloors = it.paidWaterFloors?.let { java.util.List.copyOf(it) },
-            platformEdgeCells = it.platformEdgeCells?.let { java.util.Collections.unmodifiableSet(LinkedHashSet(it)) }) },
+            platformEdgeCells = it.platformEdgeCells?.let { java.util.Collections.unmodifiableSet(LinkedHashSet(it)) },
+            stairPaths = it.stairPaths?.let { java.util.Collections.unmodifiableSet(LinkedHashSet(it)) }) },
     ).also { planCache[it.id] = it }
 
     private fun snapshotBuilding(building: CivBuilding) = building.copy(transit = building.transit?.toList())
@@ -1372,7 +1374,7 @@ class CivsStore(
                         if (streetFarm == null) streetFarm = CivsAutonomousTerraform.farmPlatform(building)
                     }
                     require(CivsStreetStairs.validPath(building, cell, terrain.route, requireNotNull(street), streetFarm,
-                        cell.position in platformEdges))
+                        cell.position in platformEdges, cell.position in terrain.stairPaths.orEmpty()))
                 }
                 if (terrain.route.isEmpty() && cell.position !in platformEdges) {
                     val p = cell.position
@@ -1384,6 +1386,7 @@ class CivsStore(
                 }
             }
             require(terrainCoordinates.containsAll(platformEdges))
+            terrain.stairPaths?.let { require(CivsStreetStairs.validPaths(plan, it)) }
             if (terrain.route.isEmpty() && platformEdges.isNotEmpty())
                 require(CivsAutonomousTerraform.linkedHallEdges(building, platformEdges, terrain.blocks.associateBy { it.position }))
             terrain.route.forEach(::requireSafePosition)

@@ -80,16 +80,70 @@ class CivsRoadStairRowsTest : FunSpec({
         }
     }
 
-    test("native stair delivery requires the paid row and recovers a partial write in one visit") {
+    test("only the three new authorized caps of a complete paid row can use temporary paths") {
+        val (city, original) = stairApproach()
+        val site = original.building.copy(phase = BuildingPhase.CONSTRUCTING)
+        val land = requireNotNull(original.terrain)
+        val base = original.copy(building = site, blocks = listOf(CivPlanBlock(site.anchor, "minecraft:stone", "minecraft:air")),
+            terrain = land.copy(blocks = land.blocks.map { if (it.position.z == 3) it.copy(after = CivsStreetStairs.PATH) else it }))
+        val batches = CivsStreetStairs.batches(base, city.style, civsTerraformBatches(base).size)
+        val first = requireNotNull(batches.single().stair)
+        CivsStreetStairs.preparePaths(base, emptyList()) shouldBe base
+        for (prior in listOf(CivsStreetStairs.PATH, "minecraft:water", "minecraft:ice")) {
+            val cells = land.blocks.toMutableList()
+            val ix = first.indices.first()
+            cells[ix] = cells[ix].copy(before = prior)
+            val outside = base.copy(terrain = land.copy(blocks = cells))
+            CivsStreetStairs.preparePaths(outside, batches) shouldBe outside
+        }
+        val fresh = CivsStreetStairs.preparePaths(base, batches)
+        val terrain = requireNotNull(fresh.terrain)
+        val marked = requireNotNull(terrain.stairPaths)
+        marked shouldBe first.cells.map { it.position }.toSet()
+        val cells = terrain.blocks.associateBy { it.position }
+        for (x in -1..1) {
+            cells.getValue(CivPosition(x, 63, 3)).after shouldBe CivsStreetStairs.PATH
+            cells.getValue(CivPosition(x, 64, 4)).after shouldBe CivsStreetStairs.PATH
+        }
+        val root = java.nio.file.Files.createTempDirectory("civs-path-flight")
+        val direct = java.util.concurrent.Executor { it.run() }
+        CivsStore(root, direct).use { it.savePlan(fresh).join() }
+        val cold = CivsStore(root, direct).use { requireNotNull(it.loadPlan(fresh.id).join()) }
+        cold shouldBe fresh
+        CivsStreetStairs.batches(cold, city.style, first.batch).single().stair!!.matches(cold, city.style) shouldBe true
+        for (bad in listOf(null, marked.drop(1).toSet(), marked + CivPosition(0, 63, 3),
+            marked.drop(1).toSet() + CivPosition(0, 63, 3))) {
+            CivsStore(root, direct).use { store ->
+                shouldThrow<java.util.concurrent.CompletionException> {
+                    store.savePlan(fresh.copy(terrain = terrain.copy(stairPaths = bad))).join()
+                }
+            }
+        }
+        CivsStore(root, direct).use { it.loadPlan(fresh.id).join() } shouldBe fresh
+    }
+
+    for (temporaryPath in listOf(false, true))
+        test("native stair delivery requires the paid row and recovers a partial write, temporary path=$temporaryPath") {
         failOnUnsupportedMockBukkitOperation {
             MockBukkitTestRuntime.open().use { paper ->
                 val world = CivsWorksiteWorldFixture("early-steps").also(paper.server::addWorld)
                 for (x in -1..1) for (z in -1..1) world.loadChunk(x, z)
                 val (base, original) = stairApproach()
                 val site = original.building.copy(phase = BuildingPhase.CONSTRUCTING)
-                val plan = original.copy(worldId = world.uid, building = site,
+                val prepared = original.copy(worldId = world.uid, building = site,
                     blocks = listOf(CivPlanBlock(site.anchor, "minecraft:stone", "minecraft:air")))
-                val n = civsTerraformBatches(plan).size
+                val n = civsTerraformBatches(prepared).size
+                val initial = CivsStreetStairs.batches(prepared, base.style, n)
+                val bed = if (temporaryPath) Material.DIRT_PATH else Material.COARSE_DIRT
+                val frozen = if (!temporaryPath) prepared else CivsStreetStairs.preparePaths(prepared, initial)
+                val plan = Gson().fromJson(Gson().toJson(frozen), CivPlacementPlan::class.java)
+                civsTerraformBatches(plan) shouldBe civsTerraformBatches(prepared)
+                if (temporaryPath) {
+                    val signed = requireNotNull(plan.terrain?.stairPaths)
+                    CivsStreetStairs.validPaths(plan, signed) shouldBe true
+                    CivsStreetStairs.validPaths(plan, signed.drop(1).toSet()) shouldBe false
+                    initial.single().stair!!.matches(plan, base.style) shouldBe false
+                }
                 val row = requireNotNull(CivsStreetStairs.batches(plan, base.style, n).single().stair)
                 val order = CivConstruction(plan.id, site.id, 1, n + 2, n, ConstructionPhase.READY_TO_PLACE, Stock(),
                     plannedBuilding = site, materials = mapOf("COBBLESTONE" to 3L, "STONE" to 1L),
@@ -105,11 +159,14 @@ class CivsRoadStairRowsTest : FunSpec({
                 for (x in -1..1) for (z in 0..10) {
                     val y = if (z < 4) 63 else 64
                     world.getBlockAt(x, y - 1, z).type = Material.DIRT
-                    world.getBlockAt(x, y, z).type = Material.COARSE_DIRT
+                    world.getBlockAt(x, y, z).type = if (z == 4) bed else Material.DIRT_PATH
                 }
                 val scheduler = TestTaskScheduler()
                 val tasks = LifecycleTaskScope(scheduler, true)
                 val subject = CivsWorld(paper.createSimplePlugin("StreetWorks"), tasks, { 0L }) { listOf(city) }
+                row.indices.size shouldBe 3
+                row.cells.all { it.before == bed.createBlockData().asString } shouldBe true
+                civsConstructionBatches(plan, order)[n].stair shouldBe row
                 val placed = mutableListOf<CivPlanBlock>()
                 fun run(placing: Boolean, job: CivsStreetStairs.Row = row): Boolean {
                     val result = if (placing) subject.streetStep(plan, city.owner, job, { true }, placed::add)
@@ -120,6 +177,29 @@ class CivsRoadStairRowsTest : FunSpec({
                     return !result.isCompletedExceptionally
                 }
                 try {
+                    // Repeat the paid terrain stage from its frozen indices, including a cold retry.
+                    val before = city
+                    val earth = civsTerraformBatches(plan)
+                    val staged = mutableListOf<CivPlanBlock>()
+                    for ((bi, batch) in earth.withIndex()) {
+                        val start = requireNotNull(batch.terrainStart)
+                        if (row.indices.none { it in start until start + batch.terrainCount }) continue
+                        city = before.copy(construction = order.copy(workDone = bi, phase = ConstructionPhase.PLACING,
+                            payment = CivConstructionPayment(reservedBatch = bi)))
+                        val cells = civsBatchBlocks(plan, batch)
+                        for (cell in cells) at(cell.position).setBlockData(Bukkit.createBlockData(cell.before), false)
+                        repeat(2) {
+                            staged.clear()
+                            val applied = subject.applyTerraform(plan, city.owner, cells, start, { true }, staged::add)
+                            repeat(200) { if (!applied.isDone) scheduler.tick() }
+                            applied.isDone shouldBe true
+                            applied.join()
+                            staged shouldBe cells
+                            cells.all { at(it.position).blockData.asString == it.after } shouldBe true
+                        }
+                    }
+                    city = before
+                    row.cells.all { at(it.position).type == bed } shouldBe true
                     run(true) shouldBe false
                     // This is the fourth column, beyond the three block changes.
                     // Thin ground cover on the bank must survive both checks.
@@ -166,7 +246,7 @@ class CivsRoadStairRowsTest : FunSpec({
                     val last = at(row.cells.last().position)
                     last.type = Material.BARREL
                     run(false) shouldBe false
-                    last.type = Material.COARSE_DIRT
+                    last.type = bed
                     // Recorded bend at the ravine. Two original stone columns
                     // have air below them, but the row meets a solid far bank.
                     val supports = row.cells.map { at(it.position.copy(y = it.position.y - 1)) }
@@ -185,7 +265,7 @@ class CivsRoadStairRowsTest : FunSpec({
                     run(false) shouldBe false
                     supports[1].type = Material.AIR
                     run(false) shouldBe true
-                    row.cells.all { at(it.position).type == Material.COARSE_DIRT } shouldBe true
+                    row.cells.all { at(it.position).type == bed } shouldBe true
                     city = CivsRules.payBatch(city, city.owner, order.id, n, CivsStreetStairs.bill)
                     CivsEquipment.usableCount(city.workers.single(), "COBBLESTONE") shouldBe 61
                     run(true, row.copy(batch = n - 1)) shouldBe false
@@ -193,7 +273,7 @@ class CivsRoadStairRowsTest : FunSpec({
                     run(true) shouldBe false
                     cover.all { it.type == Material.SNOW } shouldBe true
                     placed.isEmpty() shouldBe true
-                    row.cells.dropLast(1).all { at(it.position).type == Material.COARSE_DIRT } shouldBe true
+                    row.cells.dropLast(1).all { at(it.position).type == bed } shouldBe true
                     last.setBlockData(Bukkit.createBlockData(row.cells.last().after), false)
                     city = Gson().fromJson(Gson().toJson(city), Settlement::class.java)
                     run(true) shouldBe true

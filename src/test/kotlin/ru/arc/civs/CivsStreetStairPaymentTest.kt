@@ -8,14 +8,16 @@ import java.util.concurrent.CompletableFuture
 import org.bukkit.Bukkit
 import ru.arc.paper.api.ArcSchematicSnapshot
 
-private class StairSite(h: ServiceScenario, stone: Int) {
+private class StairSite(h: ServiceScenario, stone: Int, temporaryPath: Boolean = false) {
     init { h.world.loadChunk(0, -1) }
     private val old = h.incrementalPlacement().city
     val order = requireNotNull(old.construction)
-    private val route = (0..12).map { CivPosition(it, if (it < 7) 63 else 64, 0) }
+    private val route = (0..12).map { CivPosition(it, if (it < 7) 63 else 64, 0) } +
+        (1..3).map { CivPosition(12, 64, it) } + (13..15).map { CivPosition(it, 64, 3) }
     private val caps = (-1..1).map { CivPlanBlock(CivPosition(7, 63, it), "minecraft:dirt", CivsStreetStairs.BED) }
     private val land = CivTerraformPlan(CivBox(caps.first().position, caps.last().position), caps, route, 63, 0, 3)
-    val plan = requireNotNull(h.store.loadPlan(order.id).join()).copy(terrain = land)
+    private val raw = requireNotNull(h.store.loadPlan(order.id).join()).copy(terrain = land)
+    val plan = if (!temporaryPath) raw else CivsStreetStairs.preparePaths(raw, CivsStreetStairs.batches(raw, old.style, 1))
     val current = order.copy(batches = CivConstructionBatches(4, 16, true, old.style), workRequired = 4,
         workDone = 1, workCredit = 3, blocksRequired = 8, blocksPlaced = 3, preparationWorkplace = route[5],
         materials = order.materials.orEmpty() + CivsStreetStairs.bill)
@@ -158,11 +160,12 @@ class CivsStreetStairPaymentTest : FunSpec({
         }
     }
 
-    for ((stone, retry) in listOf(2 to false, 3 to false, 3 to true))
-        test("street row waits for both payment and chunk acknowledgement with $stone stone and retry=$retry") {
+    for (temporaryPath in listOf(false, true)) for ((stone, retry) in listOf(2 to false, 3 to false, 3 to true))
+        test("street row waits for both payment and chunk acknowledgement with $stone stone, retry=$retry, path=$temporaryPath") {
         lateinit var storage: CivsStorage
         serviceScenario(nativeGeometry = true, storageFactory = { CivsStorage(it) { emptyArray() }.also { storage = it } }) { h ->
-            val fixture = StairSite(h, stone)
+            val fixture = StairSite(h, stone, temporaryPath)
+            fixture.row.cells.all { it.before == if (temporaryPath) CivsStreetStairs.PATH else CivsStreetStairs.BED } shouldBe true
             val city = fixture.city
             val order = fixture.order
             val row = fixture.row

@@ -429,8 +429,14 @@ internal abstract class CivsWorldScan<T>(
         val after = parse(cell.after)
         if (after.material == Material.DIRT_PATH) {
             if (building.type == BuildingType.FARM && farmPlatform == null) farmPlatform = CivsAutonomousTerraform.farmPlatform(building)
-            requireCivs(CivsStreetStairs.validPath(building, cell, terrain.route, roadFloors(terrain.route), farmPlatform, edge),
-                "invalid-plan")
+            val scheduled = cell.position in terrain.stairPaths.orEmpty()
+            if (scheduled) {
+                val city = currentCity()
+                requireCivs(city != null && city.construction?.batches?.stairStyle == city.style &&
+                    city.construction?.plannedBuilding == building, "invalid-plan")
+            }
+            requireCivs(CivsStreetStairs.validPath(building, cell, terrain.route, roadFloors(terrain.route), farmPlatform,
+                edge, scheduled), "invalid-plan")
         } else requireCivs(after.material.isAir || after.material in TERRAFORM_GROUND, "invalid-plan")
         requireCivs(parse(cell.before).asString == cell.before && after.asString == cell.after, "invalid-plan")
     }
