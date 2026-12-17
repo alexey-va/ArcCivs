@@ -294,6 +294,10 @@ On an autonomous founding hall the shoulder can only extend from a two-layer
 cut or fill on the footprint. Both final capture and plan loading check the
 unbroken chain to that rim, including changes to the captured before images.
 An unavailable optional shoulder leaves the mandatory foundation intact.
+On a routed cut a single pocket of dry air directly under natural turf may
+separate the top from the soil below. The pocket has no write or charge.
+Capture and each remaining cut in that column recheck the gap, including the
+last turf edit after a restart. A changed gap blocks the batch.
 
 On long straight walks the final height follows sustained relief across the
 street, preserving the chosen horizontal route, doors, landings and shared
@@ -320,7 +324,7 @@ into dirt. Accept this support only under an exact installed tread. An empty
 stair position still requires the original street surface.
 
 For existing artificial edges, the console can preview a single bounded repair
-with `civs repair-platform-edge preview <city> <building> <face> <first> <last> [join|contour]`.
+with `civs repair-platform-edge preview <city> <building> <face> <first> <last> [1|2|3|contour|terrace]`.
 Use two UUIDs or an exact pair such as `name:Auto2 type:BUILDER_HUT`.
 Each selector must match exactly one record, including at apply time.
 The proof includes the original identifiers. A dry cut may remove a single
@@ -333,6 +337,18 @@ An interval ending at a corner includes up to five extra rays on that end.
 All rays together must fit the 24-ray limit. An existing bank on the other
 face must support the new join. A one-layer fill record can justify only one
 block in its own first row. Separate cuts from fills before previewing.
+On other plots `contour` can finish a single cut corner between two
+already graded flanks. Both flanks, the corner base and the lateral joins
+must still have support and headroom. It cannot extend a high edge into an
+unverified neighbouring plot.
+
+Use `terrace` only for a high bank beside a retained straight road. The
+surveyor checks all three lanes and the untouched grassy lip at distance
+three. Only the two natural strips closest to the yard can be cut. Divide
+the four to six blocks of rise into three steps, rounding down toward the
+yard. A rise of five becomes 1, 2, 2. This is a landscaped slope. Residents
+still use the stairs on the street. A queued alignment, an old route, a
+reserved port or a change in the confirmed owner can veto the repair.
 Use `apron` instead of the face and coordinates to preview retirement of the six
 surplus cells of a raised side entrance. Apply repeats the preview with
 `apply` and the returned proof as the final argument. It requires the retained
@@ -2269,7 +2285,11 @@ support and surrounding blocks remain safe. An old andesite strip can be
 opened as one paid job only when one retained plan attests to all three
 sidewalk cells and the other road passes straight through at that height.
 Recheck all lanes, including finished cells. Bill only the changed blocks.
-A missing or changed witness prevents the repair.
+A missing or changed witness prevents the repair. Give a verified crossing
+one turn in the bounded grade pass after broken rows and staircases, before
+new construction can suspend ordinary paving. A neighbouring payment cannot
+restart that crossing scan. A confirmed shortage releases the builder and
+also prevents a background request for a substitute.
 
 The initial grade removes opposing flights up to ten rows apart within
 the original survey limits. A flattened inner landing can reveal a second

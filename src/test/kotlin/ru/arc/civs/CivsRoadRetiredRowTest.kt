@@ -47,6 +47,14 @@ class CivsRoadRetiredRowTest : FunSpec({
         withRoadCrest(split = true) { sharedShoulder() }
     }
 
+    test("a branch sharing the paid crest keeps the row in both queues and pays only for unfinished columns") {
+        withRoadCrest { sharedBranch() }
+    }
+
+    test("parallel paths one block apart do not join at the crest") {
+        withRoadCrest(split = true) { sharedShoulder(7) }
+    }
+
     test("a finished wing in a temporarily unloaded chunk is retryable on recovery") {
         withRoadCrest(split = true, axis = 15) { retryFinishedWing() }
     }
@@ -195,12 +203,64 @@ private class RoadCrest(paper: MockBukkitTestRuntime, private val split: Boolean
         network.waitingRepairs.any { it.floor !in strip } shouldBe true
     }
 
-    fun sharedShoulder() {
-        val route = (0..6).map { CivPosition(0, 65, it) } + (1..10).map { CivPosition(it, 65, 6) } +
-            (5 downTo -4).map { CivPosition(10, 65, it) } + (11..20).map { CivPosition(it, 65, -4) }
+    fun sharedBranch() {
+        // A pre-row receipt already lowered one column. Its two wings are still high.
+        val opening = next()
+        val grade = requireNotNull(opening.upkeep).copy(stairRow = null)
+        val old = opening.copy(upkeep = grade, focus = grade.floor, inputs = mapOf("COBBLESTONE" to 1L),
+            changes = opening.changes.filter { it.position.x == grade.floor.x && it.position.z == grade.floor.z }
+                .sortedBy { it.position.y })
+        val paid = CivsRoadMaintenance.complete(city, old, 3_000)
+        val receipt = CivRoadUpkeepReceipt(city.workers.single(), city.stock, old, 3_000)
+        val gson = Gson()
+        val saved = gson.fromJson(gson.toJson(receipt.detached()), CivRoadUpkeepReceipt::class.java)
+        saved.validated(paid)
+        for ((p, _, finish) in old.changes) world.getBlockAt(p.x, p.y, p.z).setBlockData(Bukkit.createBlockData(finish), false)
+
+        // The second house follows the paid road and turns across its right wing.
+        val branch = flat.takeWhile { it.x <= 4 } + (9..18).map { CivPosition(4, 65, it) }
+        val other = plan.building.copy(id = java.util.UUID(389, 106), anchor = CivPosition(4, 64, 22), rotation = 180,
+            bounds = CivBox(CivPosition(1, 64, 19), CivPosition(7, 70, 25)), entrance = branch.last())
+        val second = plan.copy(id = other.id, building = other, terrain = CivTerraformPlan(
+            CivBox(CivPosition(-2, 60, -2), CivPosition(9, 70, 25)), emptyList(), branch, 64, 0, 0))
+        val shared = CivsRules.validate(paid.copy(buildings = paid.buildings + other))
+        val plans = listOf(plan, second)
+        fun checkRow(current: Settlement): CivRoadUpkeep {
+            val network = CivsRoadMaintenance.prepare(current, plans)
+            fun strip(p: CivPosition) = p.x in 3..6 && p.z in 7..9
+            network.targets.any { strip(it.floor) && it.source == other } shouldBe true
+            val row = network.jobs.single { strip(it.floor) }
+            network.waitingRepairs.filter { strip(it.floor) } shouldBe listOf(row)
+            row.source shouldBe plan.building
+            row.stairRow?.levelCut shouldBe true
+            row.validated(current)
+            return row
+        }
+        val row = checkRow(shared)
+        checkRow(shared.copy(buildings = paid.buildings.dropLast(1) + other + plan.building))
+        val worker = shared.workers.single()
+        val raw = requireNotNull(access.captureRoadUpkeep(shared, worker, row))
+        val repair = raw.copy(inputs = CivsRoadMaintenance.inputs(shared, raw))
+        repair.changes.none { it.position.x == grade.floor.x && it.position.z == grade.floor.z } shouldBe true
+        repair.inputs shouldBe mapOf("COBBLESTONE" to 11L)
+        val after = CivsRoadMaintenance.complete(shared, repair, 6_000)
+        CivsEquipment.usableCount(after.workers.single(), "COBBLESTONE") shouldBe 52
+        CivRoadUpkeepReceipt(worker, shared.stock, repair, 6_000).validated(after)
+        for ((p, _, finish) in repair.changes) {
+            world.getBlockAt(p.x, p.y, p.z).setBlockData(Bukkit.createBlockData(finish), false)
+            access.validateRoadUpkeep(shared, repair)
+        }
+        walkableLanes() shouldBe listOf(7, 8, 9)
+        access.captureRoadUpkeep(after, after.workers.single(), checkRow(after)) shouldBe null
+        saved.validated(paid)
+    }
+
+    fun sharedShoulder(z: Int = 6) {
+        val route = (0..z).map { CivPosition(0, 65, it) } + (1..10).map { CivPosition(it, 65, z) } +
+            (z - 1 downTo -4).map { CivPosition(10, 65, it) } + (11..20).map { CivPosition(it, 65, -4) }
         val other = plan.building.copy(id = java.util.UUID(389, 105), anchor = CivPosition(24, 64, -4),
             bounds = CivBox(CivPosition(21, 64, -7), CivPosition(27, 70, -1)), entrance = route.last())
-        val caps = CivsAutonomousTerraform.roadProfile(route).values.map {
+        val caps = if (z == 7) emptyList() else CivsAutonomousTerraform.roadProfile(route).values.map {
             CivPlanBlock(it, "minecraft:dirt", "minecraft:coarse_dirt")
         }
         val second = plan.copy(id = other.id, building = other, terrain = CivTerraformPlan(
@@ -209,7 +269,8 @@ private class RoadCrest(paper: MockBukkitTestRuntime, private val split: Boolean
         val network = CivsRoadMaintenance.prepare(shared, listOf(second, plan))
         fun strip(p: CivPosition) = p.x in 3..6 && p.z in 7..9
         network.targets.any { strip(it.floor) && it.source == other } shouldBe true
-        network.jobs.none { strip(it.floor) && it.stairRow?.levelCut != true } shouldBe true
+        network.jobs.none { strip(it.floor) } shouldBe true
+        network.waitingRepairs.none { strip(it.floor) } shouldBe true
         network.reportedSurfaces.none { (p, work) -> strip(p) && work.stairRow?.levelCut != true } shouldBe true
     }
 

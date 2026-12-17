@@ -407,6 +407,7 @@ internal abstract class CivsWorldScan<T>(
             if (building.type == BuildingType.FARM && farmPlatform == null) farmPlatform = CivsAutonomousTerraform.farmPlatform(building)
             requireCivs(CivsAutonomousTerraform.validPlatformEdgeCell(building, cell, terrain.route.isEmpty(), farmPlatform,
                 terrain.route), "invalid-plan")
+            if (terrain.route.isNotEmpty()) checkEdgeGap(cell, requireNotNull(terrain.platformEdgeCells))
         }
         val source = terrain.route.firstOrNull()
         if (source == null && edge) {
@@ -424,6 +425,27 @@ internal abstract class CivsWorldScan<T>(
             cell.position.y !in source.y - 1..source.y + 1, "autonomy-no-path")
         requireCivs(parse(cell.before).asString == cell.before && parse(cell.after).asString == cell.after &&
             (parse(cell.after).material.isAir || parse(cell.after).material in TERRAFORM_GROUND), "invalid-plan")
+    }
+
+    /** A one-cell pocket below the turf must stay empty until the last cut or
+     * surface edit. The lower cursor may start a fresh batch after a restart. */
+    private fun checkEdgeGap(cell: CivPlanBlock, edges: Set<CivPosition>) {
+        val p = cell.position
+        fun verify(gap: CivPosition) {
+            val block = read(gap)
+            if (block.type != Material.AIR) rejectAt("platform-edge-obstructed", block,
+                mapOf("edge_obstacle" to "changed-gap-${block.type.name.lowercase()}"))
+        }
+        if (cell.after == "minecraft:air") {
+            val gap = p.copy(y = p.y - if (CivsAutonomousTerraform.hallCover(cell.before)) 2 else 1)
+            if (gap !in edges && p.copy(y = gap.y - 1) in edges) verify(gap)
+        } else if (cell.after != CivsEntrancePath.GRASS) return
+        for (dy in 1 until CivsAutonomousTerraform.MAX_ROUTED_BANK_CUT) {
+            val gap = p.copy(y = p.y + dy)
+            if (gap in edges) continue
+            if (p.copy(y = gap.y + 1) in edges) verify(gap)
+            return
+        }
     }
 
     /** Standing coordinates are proven against the future earthworks, never a teleported endpoint. */

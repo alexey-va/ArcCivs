@@ -144,9 +144,21 @@ internal class CivsRoadLevelCut private constructor(
             return if (climb) run.first..b else a..run.last
         }
 
-        private fun eligible(c: CivRoadUpkeep, repair: CivRoadRouteOverride) =
-            c.route == repair.route && c.junction == null && c.forkPartner == null && c.hall == null &&
+        private fun plain(c: CivRoadUpkeep) = c.junction == null && c.forkPartner == null && c.hall == null &&
             c.wallCleanup == null && c.verge == null && c.waitingBatch == null && !c.requirePreparedCap
+
+        private fun eligible(c: CivRoadUpkeep, repair: CivRoadRouteOverride) = c.route == repair.route && plain(c)
+
+        // Only a matching flat path may share an already paid row. Two touching shoulders
+        // are not a crossing, and a stair, authored cap or a missing witness still holds it.
+        private fun sharedPath(c: CivRoadUpkeep, centre: CivPosition, cut: CivsRoadLevelCut): Boolean {
+            val route = c.route ?: return false
+            return c.after == CivsRoadFork.PATH && c.authoredAfter == null && c.stairRow == null &&
+                !c.source.type.isInfrastructure && plain(c) &&
+                cut.run.any { cut.repair.route[it] in route } &&
+                CivsAutonomousTerraform.roadProfileContains(route, centre.copy(y = centre.y - 1)) &&
+                CivsAutonomousTerraform.roadProfileContains(route, c.floor)
+        }
 
         private fun find(c: CivRoadUpkeep, repair: CivRoadRouteOverride): CivsRoadLevelCut? {
             if (repair.restored != null || !eligible(c, repair)) return null
@@ -187,11 +199,20 @@ internal class CivsRoadLevelCut private constructor(
                     // Losing one witness to a crossing, a reserved plot or an
                     // earlier street cannot release single-column work elsewhere.
                     held.addAll(floors)
-                    val c = columns[cut.floor(run.first, 0)] ?: continue
-                    if (c.source.id.toString() != id) continue
+                    val centre = columns[cut.floor(run.first, 0)] ?: continue
+                    val c = if (centre.source.id.toString() == id) centre else {
+                        // An older plot can finish later and claim the centre. The original owner
+                        // must still have a current target with exactly its retained walk.
+                        if (!repair.hump(run) || !sharedPath(centre, repair.route[run.first], cut)) continue
+                        val owner = java.util.UUID.fromString(id)
+                        val proof = targets.firstOrNull { it.planId == owner && it.routeOverride == null && eligible(it, repair) } ?: continue
+                        centre.copy(planId = owner, source = proof.source, route = repair.route)
+                    }
                     if (floors.withIndex().any { (index, p) -> p in byFloor || columns[p]?.let {
-                            it.routeOverride == null && it.source == c.source && eligible(it, repair) &&
-                                if (cut.downhill(span.first + index / 3) != 0) "_stairs[" in it.after else it.after == CivsRoadFork.PATH
+                            val at = span.first + index / 3
+                            it.routeOverride == null && if (it.source == c.source) eligible(it, repair) &&
+                                (if (cut.downhill(at) != 0) "_stairs[" in it.after else it.after == CivsRoadFork.PATH)
+                            else repair.hump(run) && sharedPath(it, repair.route[at], cut)
                         } != true }) continue
                     val row = cut.row(c) ?: continue
                     val job = c.copy(stairRow = row)

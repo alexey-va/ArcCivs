@@ -182,7 +182,7 @@ internal object CivsAutonomousTerraform {
     private const val MAX_PLATFORM_SHOULDER_COLUMNS = 512
     private const val MAX_PLATFORM_SHOULDER_CHANGE = 4
     // A six-block bank needs five cuts, plus room for the contour's shallow shelf.
-    private const val MAX_ROUTED_BANK_CUT = 5
+    internal const val MAX_ROUTED_BANK_CUT = 5
     private const val ROUTED_BANK_REACH = MAX_ROUTED_BANK_CUT + 1
     internal const val MAX_PLATFORM_EDGE_CELLS = MAX_PLATFORM_SHOULDER_COLUMNS * (MAX_PLATFORM_SHOULDER_CHANGE + 1)
     private val platformGround = CivsTerrainPolicy.PLATFORM_EDGE_GROUND.mapTo(hashSetOf()) { "minecraft:${it.name.lowercase()}" }
@@ -1238,16 +1238,23 @@ internal object CivsAutonomousTerraform {
                     while (gap < amount && clearance[gap].data == "minecraft:air") gap++
                     if (gap == amount) return@forEach
                 }
+                // A one-cell hole directly under natural turf is already clear. Both sides
+                // remain signed cuts, so the gap can be checked again after loading the order.
+                val pocket = if (cut && draft.route.isNotEmpty() && gap == 0 && amount >= 3 &&
+                    clearance[amount - 3].data == "minecraft:dirt" &&
+                    (cover == null && clearance[amount - 1].data == CivsEntrancePath.GRASS ||
+                        cover?.data == "minecraft:snow[layers=1]" && clearance[amount - 1].data == "minecraft:grass_block[snowy=true]"))
+                    clearance[amount - 2].takeIf { it.data == "minecraft:air" && it.passable && !it.solid } else null
                 if (clearance.any {
-                        !it.safe || it != cover && (if (cut && it.position.y in bottom + gap + 1..top)
+                        !it.safe || it !== pocket && it != cover && (if (cut && it.position.y in bottom + gap + 1..top)
                             !it.solid || it.data.substringBefore('[') !in platformGround else !air(it.data))
                     }) return@forEach
-                val writes = amount - gap + (if (!cut) 0 else if (cover == null) 1 else 2)
+                val writes = amount - gap - (if (pocket != null) 1 else 0) + (if (!cut) 0 else if (cover == null) 1 else 2)
                 if (result.size.toLong() + writes > shoulderWriteLimit || platformEdgeCells.size + writes > MAX_PLATFORM_EDGE_CELLS)
                     return@forEach
                 if (cut) {
                     if (cover != null) changeShoulder(cover, "minecraft:air")
-                    for (i in amount - 1 downTo gap) changeShoulder(clearance[i], "minecraft:air")
+                    for (i in amount - 1 downTo gap) if (clearance[i] !== pocket) changeShoulder(clearance[i], "minecraft:air")
                     changeShoulder(base, requireNotNull(column.shoulderChange(ground)))
                 } else for (i in 0 until amount) {
                     val cell = clearance[i]

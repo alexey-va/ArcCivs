@@ -158,6 +158,53 @@ class CivsPlatformEdgeRepairTest : FunSpec({
         }
     }
 
+    test("a signed cut joins two finished straight banks without rewriting either flank or the plot") {
+        edgeScenario { f ->
+            val house = f.installJoinedCut()
+            val south = CivPlatformEdgeWindow(CivPlatformEdgeFace.SOUTH, 9, 12, contour = true)
+            val west = CivPlatformEdgeWindow(CivPlatformEdgeFace.WEST, 7, 10, contour = true)
+            fun preview(window: CivPlatformEdgeWindow = south, proof: String? = null) = f.joinedCut(house, window, proof)
+            for (window in listOf(south.copy(first = 10, last = 13), south.copy(last = 17), south.copy(maxJoinStep = 2)))
+                shouldThrow<CivsRejection> { window.check(house) }
+            val proof = preview()["proof"] as String
+            for (p in listOf(CivPosition(8, 65, 10), CivPosition(9, 66, 12), CivPosition(7, 67, 10))) {
+                val old = f.block(p)
+                f.put(p, "minecraft:stone")
+                f.reason { preview(proof = proof) } shouldBe "platform-edge-no-join"
+                f.put(p, old)
+            }
+            val base = CivPosition(9, 64, 10)
+            f.put(base, "minecraft:air")
+            f.reason { preview() } shouldBe "platform-edge-no-join"
+            f.put(base, CivsEntrancePath.GRASS)
+            // The lateral end cannot leave a two-block step, even outside the last edited ray.
+            val high = CivPosition(5, 70, 11)
+            f.put(high, CivsEntrancePath.GRASS)
+            f.reason { preview(proof = proof) } shouldBe "platform-edge-no-join"
+            f.put(high, "minecraft:air")
+            val ledge = (67..70).map { high.copy(y = it) }
+            val saved = ledge.map(f::block)
+            ledge.zip(listOf(CivsEntrancePath.GRASS, "minecraft:air", "minecraft:air", "minecraft:oak_planks"))
+                .forEach { (p, state) -> f.put(p, state) }
+            f.reason { preview() } shouldBe "platform-edge-no-join"
+            ledge.zip(saved).forEach { (p, state) -> f.put(p, state) }
+            f.written shouldBe emptyList()
+            preview(proof = proof)["state"] shouldBe "committed"
+            val receipt = requireNotNull(f.written.single().platformEdge)
+            receipt.cells.map { it.position.x to it.position.z }.distinct().size shouldBe 6
+            receipt.cells.all { it.position.x < 9 && it.position.z > 10 } shouldBe true
+            for (dx in 0..3) for (dz in 0..3) if (dx + dz in 1..4)
+                f.block(CivPosition(9 - dx, 64 + dx + dz, 10 + dz)) shouldBe CivsEntrancePath.GRASS
+            for (p in listOf(CivPosition(9, 66, 12), CivPosition(9, 65, 10), base, high)) {
+                val incomplete = receipt.copy(witnesses = receipt.witnesses.filterNot { it.position == p })
+                shouldThrow<CivsRejection> { incomplete.validated(f.city) }
+            }
+            preview()["state"] shouldBe "current"
+            preview(west)["state"] shouldBe "current"
+            f.written.size shouldBe 1
+        }
+    }
+
     test("one retained fill layer covers only one exposed block in its own column") {
         edgeScenario { f ->
             f.installCorner()
@@ -511,6 +558,142 @@ class CivsPlatformEdgeRepairTest : FunSpec({
         }
     }
 
+    test("a street terrace balances the cut and preserves the entire paid lip") {
+        edgeScenario(cut = true) { f ->
+            val w = f.installStreet()
+            val preview = f.terrace(w)
+            val proof = preview["proof"] as String
+            val tx = f.transaction(w)
+            val receipt = requireNotNull(tx.platformEdge)
+            receipt.profiles.map { it.map { p -> p.y } }.distinct() shouldBe listOf(listOf(68, 69, 71, 73))
+            receipt.cells.all { it.position.z in 5..6 } shouldBe true
+            val street = CivPosition(0, 73, 8)
+            val incomplete = receipt.copy(witnesses = receipt.witnesses.filterNot { it.position == street })
+            shouldThrow<CivsRejection> { incomplete.validated(f.city) }
+            val lip = CivPosition(0, 74, 7)
+            f.put(lip, "minecraft:water[level=0]")
+            f.reason { f.terrace(w) } shouldBe "platform-edge-clearance"
+            f.put(lip, "minecraft:air")
+            for (p in listOf(lip, lip.copy(y = 75), CivPosition(0, 73, 10))) {
+                val missing = receipt.copy(witnesses = receipt.witnesses.filterNot { it.position == p })
+                shouldThrow<CivsRejection> { missing.validated(f.city) }
+            }
+            val outer = CivPosition(0, 73, 10)
+            f.put(outer, "minecraft:air")
+            f.reason { f.terrace(w) } shouldBe "platform-edge-street"
+            f.put(outer, "minecraft:coarse_dirt")
+            val centre = CivPosition(0, 73, 9)
+            f.put(centre, "minecraft:stone")
+            f.reason { f.terrace(w, proof) } shouldBe "platform-edge-street"
+            f.put(centre, "minecraft:coarse_dirt")
+            val ceiling = CivPosition(0, 75, 5)
+            f.put(ceiling, "minecraft:barrier")
+            f.reason { f.terrace(w, proof) } shouldBe "platform-edge-tree"
+            f.put(ceiling, "minecraft:air")
+            f.put(street, CivsEntrancePath.GRASS)
+            f.reason { f.terrace(w, proof) } shouldBe "platform-edge-street"
+            f.put(street, "minecraft:coarse_dirt")
+            f.written shouldBe emptyList()
+            f.terrace(w, proof)["state"] shouldBe "committed"
+            f.crossSection() shouldBe listOf(68, 69, 71, 73)
+            f.terrace(w)["state"] shouldBe "current"
+            f.request(maxJoinStep = 3)["state"] shouldBe "current"
+            f.block(street) shouldBe "minecraft:coarse_dirt"
+        }
+    }
+
+    test("an unbuilt route and its stair bank still reserve columns with no paid terrain cells") {
+        for (terrace in listOf(false, true)) for (bank in listOf(false, true)) edgeScenario(cut = true) { f ->
+            val w = if (terrace) f.installStreet() else CivPlatformEdgeWindow(CivPlatformEdgeFace.SOUTH, -2, 2, 3)
+            val proof = f.terrace(w)["proof"] as String
+            f.reserveBankRoute(if (bank) 8 else 6, bank)
+            f.reason { f.terrace(w, proof) } shouldBe "platform-edge-reserved"
+            f.written shouldBe emptyList()
+            f.crossSection() shouldBe listOf(68, 73, 73, 73)
+        }
+    }
+
+    test("saved straight cuts reject a crossing SITE but still replay alongside a later untouched reservation") {
+        for (crosses in listOf(false, true)) edgeScenario(cut = true) { f ->
+            val w = CivPlatformEdgeWindow(CivPlatformEdgeFace.SOUTH, -2, 2, 3)
+            val old = f.transaction(w)
+            // .418 signed neither SITE routes nor ports. Recreate that journal with a SITE already present.
+            f.reserveBankRoute(if (crosses) 6 else 8)
+            f.recovered = listOf(old.copy(after = f.city.copy(revision = old.after.revision)).validated())
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.journal.blockedCount shouldBe if (crosses) 1 else 0
+            f.retired.size shouldBe if (crosses) 0 else 1
+            f.crossSection() shouldBe if (crosses) listOf(68, 73, 73, 73) else listOf(68, 69, 70, 73)
+        }
+    }
+
+    test("an added or missing paid street invalidates preview and recovery even on the same road columns") {
+        for (add in listOf(false, true)) edgeScenario(cut = true) { f ->
+            val w = f.installStreet()
+            val proof = f.terrace(w)["proof"] as String
+            f.recovered = listOf(f.transaction(w))
+            f.changeOwners(add)
+            f.reason { f.terrace(w, proof) } shouldBe "platform-edge-street"
+            f.written shouldBe emptyList()
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.journal.blockedCount shouldBe 1
+            f.nativePersists.size shouldBe 0
+            f.crossSection() shouldBe listOf(68, 73, 73, 73)
+        }
+    }
+
+    test("a street terrace requires the same target and a single contiguous centreline") {
+        edgeScenario(cut = true) { f ->
+            val w = f.installStreet()
+            val good = f.source
+            f.source = good.copy(building = good.building.copy(control = null))
+            f.reason { f.terrace(w) } shouldBe "platform-edge-source"
+            f.source = good
+            f.breakSpan()
+            f.reason { f.terrace(w) } shouldBe "platform-edge-street"
+            f.written shouldBe emptyList()
+        }
+    }
+
+    test("a terrace journal must prove the original turf, new grass and ceiling above removed cover") {
+        edgeScenario(cut = true) { f ->
+            val tx = f.transaction(f.installStreet())
+            val receipt = requireNotNull(tx.platformEdge)
+            val top = CivPosition(0, 73, 5)
+            val floor = CivPosition(0, 69, 5)
+            val ceiling = CivPosition(0, 75, 5)
+            for (altered in listOf(
+                receipt.copy(cells = receipt.cells.map { if (it.position == top) it.copy(before = "minecraft:stone") else it }),
+                receipt.copy(cells = receipt.cells.map { if (it.position == floor) it.copy(after = "minecraft:podzol[snowy=false]") else it }),
+                receipt.copy(witnesses = receipt.witnesses.filterNot { it.position == ceiling }),
+            )) {
+                shouldThrow<CivsRejection> { tx.copy(platformEdge = altered, worldChanges = altered.cells).validated() }
+            }
+            f.recovered = listOf(tx)
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.retired shouldBe listOf(tx.id)
+            f.crossSection() shouldBe listOf(68, 69, 71, 73)
+        }
+    }
+
+    test("an already graded bank is never silently reshaped by the terrace tool") {
+        edgeScenario(cut = true) { f ->
+            val w = f.installStreet()
+            val old = f.terrace(w)["proof"] as String
+            val preview = f.request(maxJoinStep = 3)
+            f.request(preview["proof"] as String, maxJoinStep = 3)["state"] shouldBe "committed"
+            f.reason { f.terrace(w, old) } shouldBe "platform-edge-incomplete-group"
+            f.crossSection() shouldBe listOf(68, 69, 70, 73)
+            f.written.size shouldBe 1
+        }
+    }
+
     test("an explicit shallow cut keeps a signed three-block rise and the original upper bank") {
         edgeScenario(cut = true) { f ->
             val preview = f.request(maxJoinStep = 3)
@@ -650,6 +833,53 @@ private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
     private fun adjacentHouse() = CivBuilding(UUID(78, 7), BuildingType.HOUSE, 1, CivPosition(8, 64, 7), 90,
         "fixture/house", CivBox(CivPosition(8, 64, 6), CivPosition(10, 70, 8)), CivPosition(7, 65, 7), BuildingPhase.ACTIVE)
 
+    private lateinit var sideRoute: CivPlacementPlan
+
+    fun installStreet(): CivPlatformEdgeWindow {
+        val yard = hall.copy(type = BuildingType.HOUSE, level = 1, schematicId = "fixture/yard")
+        source = source.copy(building = yard.copy(phase = BuildingPhase.CONSTRUCTING))
+        val town = hall.copy(id = UUID(78, 20), anchor = CivPosition(-10, 73, 9), entrance = CivPosition(-8, 74, 9),
+            bounds = CivBox(CivPosition(-12, 72, 7), CivPosition(-9, 78, 11)), control = CivPosition(-10, 74, 9))
+        val east = adjacentHouse().copy(anchor = CivPosition(8, 73, 9), entrance = CivPosition(7, 74, 9),
+            bounds = CivBox(CivPosition(8, 72, 8), CivPosition(10, 78, 10)))
+        val south = east.copy(id = UUID(78, 21), anchor = CivPosition(7, 73, 14), entrance = CivPosition(7, 74, 13),
+            bounds = CivBox(CivPosition(6, 72, 14), CivPosition(8, 78, 16)))
+        fun plan(b: CivBuilding, route: List<CivPosition>) = CivPlacementPlan(b.id, city.id, city.worldId,
+            b.copy(phase = BuildingPhase.CONSTRUCTING), listOf(CivPlanBlock(b.anchor, "minecraft:air", "minecraft:oak_planks")),
+            "b".repeat(64), CivTerraformPlan(b.bounds, emptyList(), route, 73, 0, 0))
+        val path = (-8..7).map { x -> CivPosition(x, 74, 9) }
+        adjacent += plan(east, path)
+        sideRoute = plan(south, path + (10..13).map { z -> CivPosition(7, 74, z) })
+        replaceCity(city.copy(center = town.anchor, buildings = listOf(town, yard, east, south)))
+        for (x in -3..3) for (z in 8..10) put(CivPosition(x, 73, z), "minecraft:coarse_dirt")
+        return window.copy(maxJoinStep = 2, streetCut = true)
+    }
+
+    fun terrace(w: CivPlatformEdgeWindow, proof: String? = null) = await(repair.request(city.id, hall.id, w, proof))
+    fun reserveBankRoute(z: Int, rising: Boolean = false) {
+        val site = adjacentHouse().copy(id = UUID(78, 100), phase = BuildingPhase.SITE,
+            anchor = CivPosition(14, 73, z), entrance = CivPosition(12, 74, z),
+            bounds = CivBox(CivPosition(13, 72, z - 1), CivPosition(15, 78, z + 1)))
+        val route = (-8..12).map { x -> CivPosition(x, if (rising && x < -1) 73 else 74, z) }
+        CivsTerrainPolicy.requireTerrainRoute(route, site)
+        adjacent += CivPlacementPlan(site.id, city.id, city.worldId, site.copy(phase = BuildingPhase.CONSTRUCTING),
+            listOf(CivPlanBlock(site.anchor, "minecraft:air", "minecraft:oak_planks")), "b".repeat(64),
+            CivTerraformPlan(CivBox(CivPosition(-9, 72, z - 1), CivPosition(13, 76, z + 1)), emptyList(), route, 73, 0, 0))
+        replaceCity(CivsRules.validate(city.copy(buildings = city.buildings + site, constructionQueue = listOf(site.id))))
+    }
+
+    fun changeOwners(add: Boolean) { if (add) adjacent += sideRoute else adjacent.clear() }
+    fun breakSpan() {
+        val plan = adjacent.single()
+        val route = plan.terrain!!.route.flatMap { p -> when (p.x) {
+            -1 -> listOf(p, p.copy(z = 10))
+            0 -> listOf(p.copy(z = 10))
+            1 -> listOf(p.copy(z = 10), p)
+            else -> listOf(p)
+        } }
+        adjacent[0] = plan.copy(terrain = plan.terrain.copy(route = route))
+    }
+
     fun installAdjacentRoute() {
         val house = adjacentHouse()
         val route = (0..7).map { x -> CivPosition(x, 65, 7) }
@@ -687,6 +917,29 @@ private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
 
     fun contour(proof: String? = null, first: Int = -4) = await(repair.request(city.id, hall.id,
         CivPlatformEdgeWindow(CivPlatformEdgeFace.SOUTH, first, first + 4, contour = true), proof))
+
+    fun installJoinedCut(): CivBuilding {
+        val house = adjacentHouse().copy(level = 2, anchor = CivPosition(13, 64, 1), entrance = CivPosition(13, 65, 1),
+            bounds = CivBox(CivPosition(9, 63, 2), CivPosition(17, 72, 10)), rotation = 180)
+        val rim = (65..69).map { y -> CivPlanBlock(CivPosition(9, y, 10), "minecraft:dirt", "minecraft:air") }
+        adjacent += CivPlacementPlan(house.id, city.id, city.worldId, house.copy(phase = BuildingPhase.CONSTRUCTING),
+            listOf(CivPlanBlock(house.bounds.min, "minecraft:air", "minecraft:oak_planks")), CivsGateRefit.sha256(sourceBytes),
+            CivTerraformPlan(house.bounds, rim, emptyList(), 64, rim.size, 0))
+        every { store.loadSchematic(house.id) } answers { CompletableFuture.completedFuture(sourceBytes) }
+        replaceCity(city.copy(buildings = city.buildings + house))
+        for (x in 3..13) for (z in 6..17) {
+            val top = if (x < 9 && z > 10) 69 else minOf(69, 64 + maxOf(0, 9 - x, z - 10))
+            for (y in 64..69) put(CivPosition(x, y, z), when {
+                y < top -> "minecraft:dirt"
+                y == top -> CivsEntrancePath.GRASS
+                else -> "minecraft:air"
+            })
+        }
+        return house
+    }
+
+    fun joinedCut(house: CivBuilding, window: CivPlatformEdgeWindow, proof: String?) =
+        await(repair.request(city.id, house.id, window, proof))
 
     fun installCorner() {
         val terrain = source.terrain!!

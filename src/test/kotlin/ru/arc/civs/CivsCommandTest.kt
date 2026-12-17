@@ -25,8 +25,9 @@ class CivsCommandTest : FunSpec({
             every { settlements() } answers { towns }
         }
         val calls = mutableListOf<Triple<UUID, UUID, String?>>()
+        val windows = mutableListOf<CivPlatformEdgeWindow>()
         val router = CivsCommand(host, mockk(), mockk(), mockk(relaxed = true), repairPlatformEdge = { city, building, window, proof ->
-            window shouldBe CivPlatformEdgeWindow(CivPlatformEdgeFace.WEST, 0, 5)
+            windows += window
             calls += Triple(city, building, proof)
             java.util.concurrent.CompletableFuture()
         })
@@ -61,6 +62,18 @@ class CivsCommandTest : FunSpec({
         towns = emptyList()
         run(preview.copyOf().also { it[2] = town.id.toString(); it[3] = plot.id.toString() })
         calls shouldBe listOf(Triple(town.id, plot.id, null), Triple(town.id, plot.id, proof), Triple(town.id, plot.id, null))
+        windows shouldBe List(3) { CivPlatformEdgeWindow(CivPlatformEdgeFace.WEST, 0, 5) }
+        towns = listOf(town)
+        val terrace = preview + "terrace"
+        val grade = (terrace + proof).also { it[1] = "apply" }
+        router.onCommand(player, cmd, "civs", grade)
+        run(terrace + "contour")
+        run(grade.copyOf().also { it[it.lastIndex] = "bad" })
+        run(terrace)
+        run(grade)
+        windows.size shouldBe 5
+        windows.takeLast(2) shouldBe List(2) { CivPlatformEdgeWindow(CivPlatformEdgeFace.WEST, 0, 5, 2, streetCut = true) }
+        calls.takeLast(2) shouldBe listOf(Triple(town.id, plot.id, null), Triple(town.id, plot.id, proof))
     }
 
     test("village search cancellation is suggested only to console administrators during drain") {

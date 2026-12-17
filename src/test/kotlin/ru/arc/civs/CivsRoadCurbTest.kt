@@ -53,6 +53,18 @@ class CivsRoadCurbTest : FunSpec({
         withCurb(graded = true, prepared = true) { repairWhileWaiting() }
     }
 
+    test("the paid crossing opens before the next plot even when the ordinary cursor never runs") {
+        withCurb(graded = true) { continuousGrowth() }
+    }
+
+    test("an observer alone cannot hold a plot for an unaffordable crossing") {
+        withCurb { observeUnfundedCrossing() }
+    }
+
+    test("a scout cannot reassign an idle worker when one stone cannot pay for the crossing") {
+        withCurb { unfundedIdleCrossing() }
+    }
+
     test("an unaffordable crossing yields to development on every turn") {
         withCurb { admitDevelopment() }
     }
@@ -241,6 +253,81 @@ private class RoadCurb(private val paper: MockBukkitTestRuntime, graded: Boolean
         }
         progressed shouldBe true
         planner.requirements(town).values.none { (it["COBBLESTONE"] ?: 0L) >= 3L } shouldBe true
+    }
+
+    fun continuousGrowth() {
+        val builder = withStone(city.workers.single(), 3)
+        val town = city.copy(workers = listOf(builder))
+        val planner = CivsRoadMaintenance(native) { tick }
+        planner.publish(town, network)
+        // The farm is done, the warehouse is already waiting; no idle tick between plots.
+        val work = (1..64).firstNotNullOfOrNull {
+            tick += 20
+            planner.admitDevelopment(town) shouldBe false
+            planner.plan(town, builder)
+        }
+        checkNotNull(work)
+        work.upkeep?.floor shouldBe floors[1]
+        work.inputs shouldBe mapOf("COBBLESTONE" to 3L)
+        val tx = transaction(74, town, work)
+        CivsEquipment.usableCount(tx.after.workers.single(), "COBBLESTONE") shouldBe 0
+        work.changes.forEach { block(it.position).type = Material.DIRT_PATH }
+        planner.upkeepRetired(tx.after, requireNotNull(work.upkeep))
+        repeat(64) {
+            tick += 20
+            if (planner.admitDevelopment(tx.after)) return
+            planner.plan(tx.after, tx.after.workers.single()) shouldBe null
+        }
+        error("a completed crossing kept the next plot waiting")
+    }
+
+    fun observeUnfundedCrossing() {
+        val (town, planner) = oneStonePlanner()
+        planner.backfillSurfaces(town)
+        planner.admitDevelopment(town) shouldBe true
+        planner.requirements(town) shouldBe emptyMap()
+        floors.map { block(it).type } shouldBe List(3) { Material.ANDESITE }
+    }
+
+    fun unfundedIdleCrossing() {
+        val worker = CivsEquipment.replace(city.workers.single().copy(assignment = null), List(CivsEquipment.SLOTS) { null })
+        val hall = city.buildings.first().let { it.copy(control = it.anchor) }
+        val town = CivsRules.validate(city.copy(workers = listOf(worker), buildings = listOf(hall) + city.buildings.drop(1)))
+        fun observation(count: Long) = supplyObservation(town, mapOf(hall.id to mapOf("COBBLESTONE" to count)))
+        var observed = observation(1)
+        val planner = CivsRoadMaintenance(native, paymentPossible = { current, cost ->
+            CivsRoadMaintenance.paymentPossible(current, observed, cost)
+        }) { tick }
+        CivsRoadMaintenance.paymentPossible(town, observed, 1) shouldBe true
+        CivsRoadMaintenance.paymentPossible(town, observed, 3) shouldBe false
+        planner.publish(town, CivsRoadMaintenance.prepare(town, plans))
+        repeat(24) {
+            tick += 100
+            planner.backfillSurfaces(town)
+            planner.maintenanceAssignment(town) { true } shouldBe null
+            planner.admitDevelopment(town) shouldBe true
+            planner.developmentFinished(town.id)
+        }
+        observed = observation(3)
+        val claim = (1..64).firstNotNullOfOrNull {
+            tick += 100
+            planner.backfillSurfaces(town)
+            planner.maintenanceAssignment(town) { true }
+        }
+        claim shouldBe (worker.id to requireNotNull(city.workers.single().assignment))
+        // Storage can change between the scout and the resident assignment.
+        observed = observation(1)
+        planner.maintenanceAssignment(town) { true } shouldBe null
+        planner.admitDevelopment(town) shouldBe true
+        planner.developmentFinished(town.id)
+        setLane(0, Material.DIRT_PATH)
+        setLane(1, Material.DIRT_PATH)
+        val cheaper = (1..64).firstNotNullOfOrNull {
+            tick += 100
+            planner.backfillSurfaces(town)
+            planner.maintenanceAssignment(town) { true }
+        }
+        cheaper shouldBe claim
     }
 
     fun admitDevelopment() {

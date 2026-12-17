@@ -145,6 +145,47 @@ class CivsPlatformEdgesTest : FunSpec({
         journal(original, listOf(shared))[civsTerrainKey(shared.x, shared.z)] shouldBe null
     }
 
+    test("Auto2 steps through one observed dry pocket below bare or snowy turf without claiming the pocket") {
+        val fixture = Auto2EdgeFixture()
+        val x = 12725
+        val z = 13017
+        val terrain = fixture.terrain.copy(columns = fixture.terrain.columns +
+            (13016..13017).associate { civsTerrainKey(x, it) to CivTerrainSurfaceColumn(68, true) })
+        val draft = CivsAutonomousTerraform.draft(fixture.city, CivTerraformOption(fixture.site, 0), terrain,
+            reservedRoute = fixture.route)
+        val cells = fixture.slope.cells(draft, terrain, snowy = true)
+        val pocket = CivPosition(x, 67, z)
+        val dry = cells.getValue(pocket).copy(data = "minecraft:air", solid = false, passable = true)
+        val sample = cells + (pocket to dry) + (pocket.copy(z = z - 1) to dry.copy(position = pocket.copy(z = z - 1)))
+        fun cuts(extra: Map<CivPosition, CivTerraformCell>) = CivsAutonomousTerraform.materialize(draft, sample + extra)
+            .blocks.filter { it.position.x == x && it.position.z in z - 1..z }
+        val grades = cuts(emptyMap())
+        grades.filter { it.position.z == z }.map { it.position.y } shouldBe listOf(69, 68, 66, 65)
+        grades.filter { it.position.z == z - 1 }.map { it.position.y } shouldBe listOf(69, 68, 66)
+        grades.any { it.position.y == 67 } shouldBe false
+        val bare = fixture.slope.cells(draft, terrain) + mapOf(pocket to dry, pocket.copy(z = z - 1) to
+            dry.copy(position = pocket.copy(z = z - 1)))
+        val uncovered = CivsAutonomousTerraform.materialize(draft, bare).blocks.filter { it.position.x == x && it.position.z in z - 1..z }
+        uncovered.filter { it.position.z == z }.map { it.position.y } shouldBe listOf(68, 66, 65)
+        uncovered.filter { it.position.z == z - 1 }.map { it.position.y } shouldBe listOf(68, 66)
+        val cap = pocket.copy(y = 68)
+        val solid = bare.getValue(cap)
+        for (kind in listOf("minecraft:dirt", "minecraft:grass_block[snowy=true]", "minecraft:oak_planks")) {
+            val altered = bare + (cap to solid.copy(data = kind))
+            CivsAutonomousTerraform.materialize(draft, altered).blocks.filter { it.position.x == x && it.position.z in z - 1..z } shouldBe emptyList()
+        }
+        for (blocked in listOf(dry.copy(safe = false), dry.copy(data = "minecraft:water"),
+            dry.copy(data = "minecraft:barrel"), dry.copy(data = "minecraft:cave_air")))
+            cuts(mapOf(pocket to blocked)) shouldBe emptyList()
+        val under = pocket.copy(y = 66)
+        cuts(mapOf(under to cells.getValue(under).copy(data = "minecraft:barrel"))) shouldBe emptyList()
+        // The pre-existing continuous air gap at the base still uses the original ledge rule.
+        cuts(mapOf(under to dry.copy(position = under))).filter { it.position.z == z }.map { it.position.y } shouldBe
+            listOf(69, 68, 65)
+        val above = pocket.copy(y = 68)
+        cuts(mapOf(above to cells.getValue(above).copy(data = "minecraft:oak_planks"))) shouldBe emptyList()
+    }
+
     test("a natural cover must be a single layer directly on the signed bank") {
         val slope = PlatformEdgeFixture(raised = false)
         val draft = slope.draft()
@@ -253,7 +294,7 @@ class CivsPlatformEdgesTest : FunSpec({
         (15..20).map { x -> slope.height(terrain, x, 29) } shouldBe listOf(64, 69, 69, 69, 69, 69)
     }
 
-    test("native capture drops a stale optional chunk and protects a surprise container") {
+    for (snow in listOf(false, true)) test("native capture verifies the pocket across batches and restarts, snow=$snow") {
         failOnUnsupportedMockBukkitOperation {
             MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use { paper ->
                 val world = CivsWorksiteWorldFixture("platform-edge").also(paper.server::addWorld)
@@ -287,6 +328,11 @@ class CivsPlatformEdgesTest : FunSpec({
                                 if (y == top) Material.GRASS_BLOCK else Material.DIRT
                         }
                         val container = world.getBlockAt(16, 68, 25).also { it.type = Material.CHEST }
+                        val gap = world.getBlockAt(16, 68, 27).also { it.type = Material.AIR }
+                        if (snow) {
+                            world.getBlockAt(16, 69, 27).setBlockData(Bukkit.createBlockData("minecraft:grass_block[snowy=true]"), false)
+                            world.getBlockAt(16, 70, 27).setBlockData(Bukkit.createBlockData("minecraft:snow[layers=1]"), false)
+                        }
                         val present = capture()
                         container.type shouldBe Material.CHEST
                         present.blocks.none { it.position.x >= 16 && it.position.z == 25 } shouldBe true
@@ -311,6 +357,36 @@ class CivsPlatformEdgesTest : FunSpec({
                         live = slope.city.copy(buildings = slope.city.buildings + slope.building.copy(phase = BuildingPhase.SITE),
                             construction = CivConstruction(accepted.id, accepted.building.id, 1, 1, 0, ConstructionPhase.PLACING,
                                 Stock(), plannedBuilding = accepted.building))
+                        // An untouched pocket must still be empty after a cold read and at both cut cursors.
+                        val root = Files.createTempDirectory("civs-edge-pocket-")
+                        try {
+                            val direct = Executor(Runnable::run)
+                            CivsStore(root, direct).use { it.savePlan(accepted).join() }
+                            val restored = CivsStore(root, direct).use { requireNotNull(it.loadPlan(accepted.id).join()) }
+                            restored shouldBe accepted
+                            val column = requireNotNull(restored.terrain).blocks.withIndex().filter {
+                                it.value.position.x == gap.x && it.value.position.z == gap.z
+                            }
+                            column.map { it.value.position.y } shouldBe
+                                (if (snow) listOf(70, 69, 67, 66, 65) else listOf(69, 67, 66, 65))
+                            for ((start, entry) in column) {
+                                val soil = world.getBlockAt(gap.x, entry.position.y, gap.z)
+                                for (type in listOf(Material.BARREL, Material.STONE, Material.WATER, Material.CAVE_AIR)) {
+                                    gap.type = type
+                                    val error = shouldThrow<CompletionException> {
+                                        await(access.applyTerraform(restored, live.owner, listOf(entry), start, { true }, {}))
+                                    }
+                                    CivsDiagnostics.rejection(error)?.reason shouldBe "platform-edge-obstructed"
+                                    gap.type shouldBe type
+                                    soil.blockData.asString shouldBe entry.before
+                                }
+                                gap.type = Material.AIR
+                                await(access.applyTerraform(restored, live.owner, listOf(entry), start, { true }, {}))
+                                soil.blockData.asString shouldBe entry.after
+                            }
+                        } finally {
+                            Files.walk(root).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+                        }
                         val index = requireNotNull(accepted.terrain).blocks.indexOfFirst { it.position == position }
                         val entry = requireNotNull(accepted.terrain).blocks[index]
                         fun apply() = runCatching { await(access.applyTerraform(accepted, live.owner, listOf(entry), index, { true }, {})) }
