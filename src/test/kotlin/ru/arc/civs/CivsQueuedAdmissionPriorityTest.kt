@@ -17,7 +17,9 @@ import java.util.logging.Logger
 class CivsQueuedAdmissionPriorityTest : FunSpec({
     test("a pending activation retains its city admission through delayed reads") {
         QueueAdmissionHarness().use { h ->
+            h.runtime.stallDebug(h.city, h.time)["queue_in_flight"] shouldBe false
             h.runtime.pulseQueue()
+            h.runtime.stallDebug(h.city, h.time)["queue_in_flight"] shouldBe true
             h.activations shouldBe listOf(h.city.id)
             (h.city.id in h.busy) shouldBe true
             // Activation can release the city while a control relocation is pending.

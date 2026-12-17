@@ -162,7 +162,7 @@ internal class CivsAutonomousDevelopment(
                 !current.pendingControls.isNullOrEmpty() || civsPlanBoardLayoutKey(current) != key, "stale-development")
             CivsRules.changed(current, current.copy(autonomy = requireNotNull(auto).copy(requestedWorkshop = null)))
         } }.getOrElse { CompletableFuture.failedFuture(it) }.whenCompleteSync(tasks) { saved, failure ->
-            if (failure != null) autonomyFailed(city.id, goal, failure)
+            if (failure != null) autonomyFailed(city.id, goal, failure, "defer-workshop")
             else if (!closed && saved != null) {
                 searchFailures.remember(saved, CivsAutonomy.goal(saved, type, 1, null), "autonomy-no-site", now())
                 autonomyPlanRetryAt.remove(city.id)
@@ -196,14 +196,25 @@ internal class CivsAutonomousDevelopment(
     private val autonomyTurns = CivsCityTurns()
     private var nextMaintenanceAt = 0L
 
+    private val trace = CivsDevelopmentTrace()
+
     fun progress(cityId: UUID): CivsAutonomyView? = autonomyProgress[cityId]
+
+    fun stallDebug(city: Settlement, at: Long): Map<String, Any?> = mapOf(
+        "in_flight" to (city.id in autonomyRequests),
+        "retry_in_ms" to autonomyRetryAt[city.id]?.let { (it - at).coerceAtLeast(0) },
+        "plan_retry_in_ms" to autonomyPlanRetryAt[city.id]?.let { (it - at).coerceAtLeast(0) },
+        "field_retry_in_ms" to city.buildings.mapNotNull { farmExpansionRetryAt[it.id] }
+            .filter { it > at }.minOrNull()?.minus(at),
+        "last_failure" to trace.snapshot(city.id, at))
     fun debug(cityId: UUID): Map<String, Any?> = mapOf(
         "request" to autonomyRequests[cityId], "retry_at" to autonomyRetryAt[cityId],
         "ordinary_turn_owed" to (cityId in ordinaryTurnsOwed),
         "geometric_refusal" to searchFailures.debug(cityId),
-        "placement" to autonomousPlacement.debug(cityId))
+        "placement" to autonomousPlacement.debug(cityId), "last_failure" to trace.snapshot(cityId, now()))
 
     fun paused(cityId: UUID) {
+        trace.remove(cityId)
         cancelAccessRepair(cityId)
         searchFailures.remove(cityId)
         occupiedUpgrades.remove(cityId)
@@ -220,6 +231,7 @@ internal class CivsAutonomousDevelopment(
     fun reset() {
         accessRepairs.keys.toList().forEach(::cancelAccessRepair)
         autonomyTurns.clear()
+        trace.clear()
         searchFailures.clear()
         occupiedUpgrades.clear()
         failedGrowthYields.clear()
@@ -241,6 +253,7 @@ internal class CivsAutonomousDevelopment(
     fun cancel() {
         accessRepairs.keys.toList().forEach(::cancelAccessRepair)
         autonomyTurns.clear()
+        trace.clear()
         searchFailures.clear()
         occupiedUpgrades.clear()
         failedGrowthYields.clear()
@@ -323,6 +336,7 @@ internal class CivsAutonomousDevelopment(
             nextMaintenanceAt = at + interval
             autonomousAccessChecked.keys.retainAll(cities.keys)
             searchFailures.retain(cities.keys)
+            trace.retain(cities.keys)
             occupiedUpgrades.entries.removeIf { (id, refusal) -> id !in cities || at >= refusal.until }
             ordinaryTurnsOwed.keys.retainAll(cities.keys)
             gardenRetryAt.entries.removeIf { (id, retry) -> id !in cities || at >= retry }
@@ -405,12 +419,13 @@ internal class CivsAutonomousDevelopment(
             if (!goal.ready) { developmentFinished(city.id); return }
             runCatching { mutate(city.id) { CivsRules.enqueue(it, it.owner, existing.id) } }
                 .onSuccess { future -> future.whenCompleteSync(tasks) { _, failure ->
-                    if (failure != null) autonomyFailed(city.id, goal, failure)
+                    if (failure != null) autonomyFailed(city.id, goal, failure, "enqueue")
                     else {
                         ordinaryTurnsOwed.remove(city.id)
+                        trace.progress(city.id, goal.type, goal.targetLevel, now())
                         autonomyProgress[city.id] = CivsAutonomyView("queued", goal.type, goal.targetLevel)
                     }
-                } }.onFailure { autonomyFailed(city.id, goal, it) }
+                } }.onFailure { autonomyFailed(city.id, goal, it, "enqueue") }
             return
         }
         // Empty-stock recovery without a visible board retains its old no-growth admission boundary.
@@ -433,7 +448,7 @@ internal class CivsAutonomousDevelopment(
         if (extendPlan && now() < (autonomyPlanRetryAt[city.id] ?: 0L) && city.id !in deferredInitialPlans) return
         if (extendPlan && now() >= (autonomyPlanRetryAt[city.id] ?: 0L)) {
             if (!planningAdmission(city, null)) {
-                autonomyFailed(city.id, goal, CivsRejection("city-busy"))
+                autonomyFailed(city.id, goal, CivsRejection("city-busy"), "plan-admission")
                 return
             }
             ordinaryTurnsOwed.remove(city.id)
@@ -489,7 +504,7 @@ internal class CivsAutonomousDevelopment(
                         CivsDiagnostics.event("autonomous_initial_plan_deferred", "city" to city.id,
                             "reason" to rejection.reason, "details" to rejection.values,
                             "retry_at" to autonomyPlanRetryAt[city.id])
-                    } else autonomyFailed(city.id, goal, failure)
+                    } else autonomyFailed(city.id, goal, failure, "plan")
                 } else runCatching { mutateWhenAvailable(city.id) { current ->
                     val laterHouse = BuildingType.HOUSE in laterGrowth && requireNotNull(plan).plots.any {
                         it.building.type == BuildingType.HOUSE && city.building(it.building.id) == null
@@ -502,9 +517,10 @@ internal class CivsAutonomousDevelopment(
                             plan = CivsSettlementPlans.detached(plan))))
                 } }.getOrElse { CompletableFuture.failedFuture(it) }.whenCompleteSync(tasks) { _, saveFailure ->
                     autonomyRequests.remove(city.id, request)
-                    if (saveFailure != null) autonomyFailed(city.id, goal, saveFailure)
+                    if (saveFailure != null) autonomyFailed(city.id, goal, saveFailure, "plan-save")
                     else {
                         developmentFinished(city.id)
+                        trace.progress(city.id, goal.type, goal.targetLevel, now())
                         autonomyProgress.remove(city.id)
                         autonomyRetryAt.remove(city.id)
                         autonomyPlanRetryAt.remove(city.id)
@@ -542,7 +558,7 @@ internal class CivsAutonomousDevelopment(
         if (recovery != null && now() < (autonomyPlanRetryAt[city.id] ?: 0L)) return
         // A reserved plot needs a fresh native height field and route once it can enter construction.
         if (!planningAdmission(city, reservedPlot?.building?.id)) {
-            autonomyFailed(city.id, goal, CivsRejection("city-busy"))
+            autonomyFailed(city.id, goal, CivsRejection("city-busy"), "site-admission")
             return
         }
         if (!infrastructure) ordinaryTurnsOwed.remove(city.id)
@@ -585,7 +601,7 @@ internal class CivsAutonomousDevelopment(
             }
             if (current == null) {
                 autonomyRequests.remove(city.id, request)
-                autonomyFailed(city.id, goal, CivsRejection("stale-development"))
+                autonomyFailed(city.id, goal, CivsRejection("stale-development"), "site-revalidate")
                 return
             }
             val rejection = failure?.let(CivsDiagnostics::rejection)
@@ -630,7 +646,12 @@ internal class CivsAutonomousDevelopment(
                     CivsDiagnostics.event("autonomous_layout_complete", "city" to city.id,
                         "pieces" to city.buildings.count { it.type.isInfrastructure })
                     if (ordinary == null) pulseAutonomousDecoration(city)
-                } else autonomyFailed(city.id, goal, failure)
+                } else autonomyFailed(city.id, goal, failure, when {
+                    infrastructure -> "infrastructure"
+                    existing != null -> "upgrade"
+                    reservedPlot != null -> "reserved"
+                    else -> "search"
+                })
                 return
             }
             if (infrastructure) goal = CivsAutonomy.goal(city, requireNotNull(blueprint).blueprint.building.type, 1, null)
@@ -659,8 +680,9 @@ internal class CivsAutonomousDevelopment(
                         if (existing?.phase == BuildingPhase.ACTIVE && blueprint != null && goal.targetLevel == existing.level + 1) {
                             rememberOccupiedUpgrade(city, existing, blueprint.blueprint.building, commitFailure)
                         }
-                        autonomyFailed(city.id, goal, commitFailure)
+                        autonomyFailed(city.id, goal, commitFailure, "site-commit")
                     } else {
+                        trace.progress(city.id, goal.type, goal.targetLevel, now())
                         autonomyProgress[city.id] = CivsAutonomyView("queued", goal.type, goal.targetLevel)
                         autonomyRetryAt.remove(city.id)
                         autonomyWarnAt.remove(city.id)
@@ -668,7 +690,7 @@ internal class CivsAutonomousDevelopment(
                 }
             } }.onFailure {
                 autonomyRequests.remove(city.id)
-                autonomyFailed(city.id, goal, it)
+                autonomyFailed(city.id, goal, it, "site-commit")
             }
         }
         prepared.whenCompleteSync(tasks) { blueprint, failure -> completed(blueprint, failure) }
@@ -722,7 +744,7 @@ internal class CivsAutonomousDevelopment(
             val latest = cities[city.id]
             if (latest == null || !cursor.matches(latest) || unpaidPlot(latest, oldPlan, goal.type)?.building?.id != oldPlot.building.id)
                 unpaidRecoveryCursors.remove(city.id, cursor)
-            if (autonomyRequests.remove(city.id, request)) autonomyFailed(city.id, goal, failure, acceleratedRetry)
+            if (autonomyRequests.remove(city.id, request)) autonomyFailed(city.id, goal, failure, "replace-site", acceleratedRetry)
         }
         val snapshot = runCatching { civsPlanBoardCapture(current()) }.getOrElse { failed(it); return }
         runCatching { autonomousPlacement.search(snapshot, goal.type, 1, oldPlot.building.id,
@@ -777,6 +799,7 @@ internal class CivsAutonomousDevelopment(
                     if (!autonomyRequests.remove(city.id, request)) return@whenCompleteSync
                     developmentFinished(city.id)
                     unpaidRecoveryCursors.remove(city.id)
+                    trace.progress(city.id, goal.type, goal.targetLevel, now())
                     autonomyProgress.remove(city.id)
                     autonomyRetryAt.remove(city.id)
                     CivsDiagnostics.event("autonomous_unpaid_plan_recovered", "city" to city.id,
@@ -808,12 +831,15 @@ internal class CivsAutonomousDevelopment(
                     if (closed) return
                     if (error == null) {
                         farmExpansionRetryAt.remove(building.id)
+                        trace.progress(city.id, building.type, building.level, now())
                         CivsDiagnostics.event("autonomous_farm_expansion_admitted", "city" to city.id,
                             "building" to building.id, "version" to CivsFarmFields.VERSION, "soil" to 120, "water" to 15)
                     } else {
                         // A refused optional field never applies the ordinary-development city backoff.
                         farmExpansionRetryAt[building.id] = now() + 300_000L
                         val refusal = CivsDiagnostics.rejection(error)
+                        trace.failed(city.id, building.type, building.level, "farm-expansion",
+                            refusal?.reason ?: "placement-failed", if (refusal == null) error else null, now())
                         CivsDiagnostics.event("autonomous_farm_expansion_refused", "city" to city.id,
                             "building" to building.id, "reason" to refusal?.reason, "details" to refusal?.values)
                     }
@@ -883,9 +909,10 @@ internal class CivsAutonomousDevelopment(
                         autonomyProgress.remove(city.id)
                         CivsDiagnostics.event("autonomous_fortification_rebuild_deferred", "city" to city.id,
                             "building" to building.id, "reason" to rejection?.reason)
-                    } else autonomyFailed(city.id, CivsAutonomy.goal(city, building.type, building.level, building.id), error)
+                    } else autonomyFailed(city.id, CivsAutonomy.goal(city, building.type, building.level, building.id), error, "infrastructure-rebuild")
                 } else {
                     infrastructureRetryAt.remove(building.id)
+                    trace.progress(city.id, building.type, building.level, now())
                     autonomyProgress[city.id] = CivsAutonomyView("queued", building.type, building.level)
                     CivsDiagnostics.event("autonomous_fortification_rebuild_queued", "city" to city.id,
                         "building" to requireNotNull(design).blueprint.building.id, "type" to requireNotNull(design).blueprint.building.type,
@@ -988,9 +1015,11 @@ internal class CivsAutonomousDevelopment(
         return true
     }
 
-    private fun autonomyFailed(cityId: UUID, goal: CivAutonomyGoal, failure: Throwable, acceleratedRetry: Boolean = false) {
+    private fun autonomyFailed(cityId: UUID, goal: CivAutonomyGoal, failure: Throwable, stage: String,
+                               acceleratedRetry: Boolean = false) {
         val rejection = CivsDiagnostics.rejection(failure)
         val reason = rejection?.reason ?: "placement-failed"
+        trace.failed(cityId, goal.type, goal.targetLevel, stage, reason, if (rejection == null) failure else null, now())
         // Geometric evidence is recorded by the search callback against its captured input and candidate.
         // An upkeep admission retry keeps its one-job yield; other failed searches release ordinary maintenance.
         if (reason != "city-busy") developmentFinished(cityId)

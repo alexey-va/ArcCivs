@@ -557,6 +557,79 @@ class CivsTownStreetsTest : FunSpec({
         reserved.columns.none { it.x == 2 * outer && it.z == 10 } shouldBe true
     }
 
+    test("a descending cross street tapers snowy banks through the last turn without widening its stairs") {
+        val surface = ground { x, z -> if (abs(x) in 9..19 && z in 1..8) 66 else 64 }
+        for (dir in listOf(-1, 1)) {
+            val route = (0..8).map { CivPosition(0, 65, it) } +
+                (1..13).map { CivPosition(dir * it, (73 - it).coerceIn(62, 65), 8) } +
+                (9..10).map { CivPosition(dir * 13, 62, it) }
+            val site = templates.getValue(builder).first.copy(entrance = route.last(),
+                bounds = CivBox(CivPosition(-18, 60, 11), CivPosition(18, 72, 22)))
+            val lanes = CivsAutonomousTerraform.roadProfile(route)
+            fun capture(remaining: Long, lock: Long? = null): CivTerraformDraft {
+                val columns = lanes.mapValuesTo(linkedMapOf()) { (_, p) ->
+                    CivTerraformColumn(p.x, p.z, p.y, p.y, surface.at(p.x, p.z)!!.groundY)
+                }
+                val reads = CivsStreetGrading.append(town, route, surface, columns, emptyMap(), remaining) { p, _ ->
+                    civsTerrainKey(p.x, p.z) == lock || p.z >= 11
+                }
+                (reads <= minOf(remaining, 640L)) shouldBe true
+                return CivTerraformDraft(site, columns.values.toList(), route, 61)
+            }
+            val draft = capture(4096)
+            val added = draft.columns.filter { it.streetEdge != null }
+            val cells = buildMap {
+                for (c in draft.columns) for (y in c.supportY..maxOf(c.groundY, c.surfaceY) + 2) {
+                    val p = CivPosition(c.x, y, c.z)
+                    val data = when {
+                        y <= c.surfaceY -> "minecraft:dirt"
+                        y == c.surfaceY + 1 && c.streetEdge != null -> "minecraft:snow[layers=1]"
+                        else -> "minecraft:air"
+                    }
+                    put(p, CivTerraformCell(p, data, true, y <= c.surfaceY, y > c.surfaceY))
+                }
+            }
+            val journal = CivsAutonomousTerraform.materialize(draft, cells)
+            val edits = journal.blocks.associateBy { it.position }
+            for (p in journal.platformEdgeCells.orEmpty()) CivsStreetGrading.valid(site, route, edits.getValue(p)) shouldBe true
+            for (u in 2..6) {
+                val shoulder = CivPosition(dir * 11, 61 + u - 2, 8 - u)
+                val corner = CivPosition(dir * (13 + u), 61 + u - 2, 8)
+                for (p in listOf(shoulder, corner)) {
+                    edits[p]?.after shouldBe CivsEntrancePath.GRASS
+                    edits[p.copy(y = 67)]?.after shouldBe "minecraft:air"
+                    CivsStreetGrading.valid(site, route, edits.getValue(p).copy(after = "minecraft:andesite")) shouldBe false
+                }
+            }
+            added.none { civsTerrainKey(it.x, it.z) in lanes } shouldBe true
+            val toe = CivPosition(dir * 11, 67, 6)
+            val denied = cells + (toe to cells.getValue(toe).copy(safe = false))
+            CivsAutonomousTerraform.materialize(draft, denied).blocks.none { it.position.x == toe.x && it.position.z <= toe.z } shouldBe true
+            capture(640, civsTerrainKey(dir * 15, 8)).columns.none { dir * it.x >= 15 && it.z == 8 } shouldBe true
+            val tight = capture(30).columns.filter { it.streetEdge != null }
+            tight.isNotEmpty() shouldBe true
+            tight.all { abs(it.x) <= 2 && it.streetEdge?.surface == "minecraft:andesite" } shouldBe true
+        }
+    }
+
+    test("a bank may meet only the exact floor of the unbuilt garden beyond a shared stair") {
+        val branch = (0..8).map { CivPosition(0, 65, it) } + (1..13).map { CivPosition(it, (73 - it).coerceIn(62, 65), 8) }
+        val doorstep = branch + listOf(CivPosition(13, 62, 9), CivPosition(13, 62, 10))
+        val garden = CivsHallGarden.template.copy(entrance = CivPosition(18, 65, 8))
+        val arm = branch + (14..18).map { CivPosition(it, maxOf(62, it + 47), 8) }
+        fun cuts(points: List<CivPosition>, owner: Settlement = town, other: List<CivPosition> = emptyList()): List<CivPosition> {
+            val plan = CivSettlementPlan(1, 1, 56, listOf(CivSettlementPlot(garden, garden.bounds)),
+                mapOf(garden.id.toString() to points, "other" to other), emptyList(), emptyList())
+            return CivsStreetGrading.gardenContinuation(owner.copy(autonomy = owner.autonomy!!.copy(plan = plan)), doorstep)
+        }
+        val floors = arm.takeLast(4).map { it.copy(y = it.y - 1) }
+        cuts(arm) shouldBe floors
+        cuts(arm, other = listOf(arm.last())) shouldBe floors.dropLast(1)
+        cuts(arm.dropLast(2) + arm.last().copy(y = 64)) shouldBe floors.take(2)
+        cuts(arm, town.copy(buildings = town.buildings + garden)) shouldBe emptyList()
+        cuts(arm.drop(1)) shouldBe emptyList()
+    }
+
     test("a queued avenue gets two supported stone walks and grass banks only at first construction") {
         val plan = first()
         val rough = ground { x, z -> if (z in 5..10 && abs(x) in 2..6) 64 + 5 * x.compareTo(0) else 64 }

@@ -22,7 +22,7 @@ internal class CivsCityDiagnostics(
     private val testingPermissions: CivsChunkPermissions,
     private val citizens: CivsCitizens,
     private val supply: CivsSupplyDispatcher,
-    private val roadMaintenanceDebug: (UUID?, UUID?) -> Map<String, Any?>,
+    private val roadMaintenance: CivsRoadMaintenance,
     private val construction: CivsConstructionRuntime,
     private val inventoryJournal: CivsInventoryJournal,
     private val residentLife: CivsResidentLifeRuntime,
@@ -72,6 +72,19 @@ internal class CivsCityDiagnostics(
         if (workerId != null && selected.none { city -> city.workers.any { it.id == workerId } })
             return mapOf("error" to "worker-not-found")
         val total = if (cityId == null) records.cities.size else selected.size
+        if (system == "stalls") {
+            if (workerId != null) return mapOf("error" to "stalls-accepts-city-only")
+            val at = authority.now()
+            return mapOf("version" to plugin.pluginMeta.version, "ready" to authority.ready(),
+                "total" to total, "truncated" to (total > selected.size), "entries" to selected.map { city ->
+                    val view = autonomyStatus(city.id)
+                    mapOf("stage" to (view?.stage ?: "manual"), "target" to view?.target,
+                        "level" to view?.level, "reason" to civsDebugCode(view?.reason),
+                        "development" to autonomousDevelopment.stallDebug(city, at),
+                        "construction" to construction.stallDebug(city, at),
+                        "roads" to roadMaintenance.stallDebug(city, at))
+                })
+        }
         val selectedWorkers = if (cityId == null) null else selected.flatMap { city ->
             city.workers.filter { workerId == null || it.id == workerId }
         }
@@ -92,14 +105,14 @@ internal class CivsCityDiagnostics(
             }
             "citizens" -> citizens.debug(cityId, workerId)
             "route-cache" -> citizens.debugSharedRoutes(cityId)
-            "roads" -> if (cityId == null || workerId == null) mapOf("error" to "roads-requires-city-and-worker")
-                else roadMaintenanceDebug(cityId, workerId)
+            "roads" -> if (cityId == null) mapOf("error" to "roads-requires-city")
+                else roadMaintenance.debug(cityId, workerId, selected)
             "worksites" -> worksites.debug(selectedWorkers?.mapTo(hashSetOf()) { it.id },
                 selectedWorkers?.mapNotNullTo(hashSetOf()) { it.assignment })
             "supply" -> {
                 val focus = selected.asSequence().flatMap { it.workers.asSequence() }.firstOrNull { it.id == workerId }?.assignment
                 supply.debug(cityId, workerId, focus) + ("forestrySurplus" to authority.forestrySurplusDebug(cityId)) +
-                    ("road_maintenance" to roadMaintenanceDebug(cityId, workerId))
+                    ("road_maintenance" to roadMaintenance.debug(cityId, workerId, records.cities.values))
             }
             "storage" -> storage.debug(cityId) + ("checkpoints" to authority.checkpointDebug())
             "chunks" -> chunkLoading.debug(cityId, if (cityId == null) null else selected.mapTo(hashSetOf()) { it.owner })
@@ -138,7 +151,8 @@ internal class CivsCityDiagnostics(
                             "expires_at" to it.expiresAt, "killer" to it.killerName, "killer_type" to it.killerType, "cause" to it.cause)
                     })
             }
-            "overview" -> mapOf("ready" to authority.ready(), "loading" to records.loading, "closed" to records.closed,
+            "overview" -> mapOf("version" to plugin.pluginMeta.version, "ready" to authority.ready(),
+                "loading" to records.loading, "closed" to records.closed,
                 "health" to mapOf("state" to authority.health().state, "recovery_backlog" to authority.health().recoveryBacklog,
                     "active_leases" to authority.health().activeLeases, "dependencies" to authority.health().dependencies),
                 "load_failure" to records.loadFailure, "cities_total" to records.cities.size, "city_rows_truncated" to (total > selected.size),

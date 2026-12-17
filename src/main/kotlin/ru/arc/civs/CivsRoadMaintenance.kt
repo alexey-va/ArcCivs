@@ -490,6 +490,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
     private val registerSurface: ((UUID, CivPosition) -> Unit)? = null,
     private val paymentPossible: (Settlement, Long) -> Boolean? = { _, _ -> true },
     private val constructionSite: (UUID, UUID) -> CivConstructionSite? = { _, _ -> null },
+    private val planningBuildingStock: (Settlement, UUID) -> Map<String, Long> = { _, _ -> emptyMap() },
     private val clock: () -> Long = System::currentTimeMillis,
     private val currentTick: () -> Int = Bukkit::getCurrentTick) {
     private val networks = mutableMapOf<UUID, CivRoadUpkeepNetwork>()
@@ -504,7 +505,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
     private val missingSurfaces = mutableMapOf<UUID, MissingSurface>()
     private data class Selection(val work: CivWorldWork, val rejectedStandings: Set<CivPosition> = emptySet(),
         val temporaryUntil: Map<CivPosition, Int> = emptyMap(), val retryAt: Int? = null, val carriedOnly: Boolean = false,
-        val deferredProbe: Boolean = false) {
+        val deferredProbe: Boolean = false, val waitingMaterialsSince: Long? = null) {
         fun withoutExpiredOccupancy(now: Int): Selection {
             if (temporaryUntil.isEmpty()) return this
             val expired = temporaryUntil.filterValues { now >= it }.keys
@@ -567,11 +568,40 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                 "selected" to sample(selections) { (worker, selection) -> mapOf(
                     "worker" to worker.toString(), "floor" to selection.work.upkeep?.floor?.let(::point),
                     "rejected_standings" to selection.rejectedStandings.size, "carried_only" to selection.carriedOnly,
+                    "deferred_probe" to selection.deferredProbe,
+                    "waiting_materials_since" to selection.waitingMaterialsSince?.takeIf { id in developmentWaiting },
+                    "cobblestone_required" to (selection.work.inputs["COBBLESTONE"] ?: 0L),
+                    "cobblestone_carried" to city?.workers?.firstOrNull { it.id == worker }?.let {
+                        CivsEquipment.usableCount(it, "COBBLESTONE")
+                    },
                     "waiting_order" to selection.work.upkeep?.waitingBatch?.orderId?.toString(),
                     "waiting_batch" to selection.work.upkeep?.waitingBatch?.batch) },
                 "builder_claim" to claim?.let { mapOf("worker" to it.workerId.toString(), "floor" to point(it.target.floor)) },
                 "prepared_finish" to finish?.let { mapOf("worker" to it.workerId.toString(), "floor" to point(it.target.floor)) })
         }
+    }
+
+    /** No new survey, inventory lookup or worker admission while diagnosing a wait. */
+    internal fun stallDebug(city: Settlement, at: Long): Map<String, Any?> {
+        val id = city.id
+        val network = networks[id]
+        var jobs = 0
+        var cost = 0L
+        var carried = 0L
+        var since: Long? = null
+        for (worker in city.workers) {
+            val item = selected[worker.id]?.takeIf { it.work.upkeep?.cityId == id } ?: continue
+            jobs++
+            cost += item.work.inputs["COBBLESTONE"] ?: 0L
+            carried += CivsEquipment.usableCount(worker, "COBBLESTONE")
+            item.waitingMaterialsSince?.let { since = minOf(since ?: it, it) }
+        }
+        return mapOf("network_present" to (network != null), "network_current" to network?.matches(city),
+            "targets" to network?.targets?.size, "grade_pending" to (gradeChecks[id]?.size ?: 0),
+            "awaiting_grade" to (id in awaitingGradeNetwork), "development_waiting" to (id in developmentWaiting),
+            "selected" to jobs, "cobblestone_required" to cost, "cobblestone_carried" to carried,
+            "material_wait_ms" to since?.takeIf { id in developmentWaiting }?.let { (at - it).coerceAtLeast(0) },
+            "plot_wait_ms" to plotWaits[id]?.let { (at - it.since).coerceAtLeast(0) })
     }
 
     /** Fixed citizen iteration cannot let one healthy town consume every native probe forever. */
@@ -724,6 +754,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
                     val sameChanges = refreshed.changes == work.changes
                     val retained = if (sameChanges && work.standing !in selection.rejectedStandings) work else refreshed
                     selected[worker.id] = selection.copy(work = retained,
+                        waitingMaterialsSince = if (sameChanges) selection.waitingMaterialsSince else null,
                         rejectedStandings = if (sameChanges) selection.rejectedStandings else emptySet(),
                         temporaryUntil = if (sameChanges) selection.temporaryUntil else emptyMap(), retryAt = null, deferredProbe = false)
                     return retained
@@ -999,17 +1030,15 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
 
     fun admitDevelopment(city: Settlement, prioritySite: UUID?, reservedPlot: UUID? = null): Boolean {
         planningBuilders.remove(city.id)
-        val plot = reservedPlot?.takeIf { unbuiltPlot(city, it) }
-        if (plot == null) for (worker in city.workers) {
-            val draft = selected[worker.id] ?: continue
-            if (draft.carriedOnly && draft.work.upkeep?.waitingBatch == null) selected.remove(worker.id)
-        }
-        return admit(city, prioritySite = prioritySite, reservedPlot = plot)
+        return admit(city, prioritySite = prioritySite, requestedPlot = reservedPlot)
     }
 
-    private fun unbuiltPlot(city: Settlement, id: UUID): Boolean =
+    private fun beforeSite(city: Settlement) =
         eligible(city) && city.inventory?.mode == CivStorageMode.PHYSICAL && city.constructionQueue.isNullOrEmpty() &&
-            city.deferredConstruction.isNullOrEmpty() && city.pendingControls.isNullOrEmpty() && city.building(id) == null &&
+            city.deferredConstruction.isNullOrEmpty() && city.pendingControls.isNullOrEmpty()
+
+    private fun unbuiltPlot(city: Settlement, id: UUID): Boolean =
+        beforeSite(city) && city.building(id) == null &&
             city.autonomy?.plan?.plots?.any { it.building.id == id && it.building.level == 1 &&
                 it.building.type in CivsAutonomy.plotTypes } == true
 
@@ -1023,8 +1052,28 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
 
     private fun price(worker: UUID): Long = selected[worker]?.work?.inputs?.get("COBBLESTONE") ?: 1L
 
+    // Distant supplies (or an incomplete observation) can keep the request alive without
+    // ever reaching this builder. Yield only development priority, never the job or its bill.
+    private fun deliveryOverdue(city: Settlement, worker: CivWorker, choice: Selection, firstAttempt: Boolean): Boolean {
+        val cost = choice.work.inputs["COBBLESTONE"] ?: return false
+        val missing = cost - CivsEquipment.usableCount(worker, "COBBLESTONE")
+        val since = choice.waitingMaterialsSince
+        if (missing <= 0 || (planningBuildingStock(city, choice.work.buildingId)["COBBLESTONE"] ?: 0L) >= missing) {
+            if (since != null) selected[worker.id] = choice.copy(waitingMaterialsSince = null)
+            return false
+        }
+        if (!firstAttempt && since != null) return clock() - since >= PLOT_WAIT_MILLIS
+        selected[worker.id] = choice.copy(waitingMaterialsSince = clock())
+        return false
+    }
+
     private fun admit(city: Settlement, requireGradePass: Boolean = true, prioritySite: UUID? = null,
-        reservedPlot: UUID? = null, survey: Boolean = false): Boolean {
+        requestedPlot: UUID? = null, survey: Boolean = false): Boolean {
+        val reservedPlot = requestedPlot?.takeIf { requireGradePass && unbuiltPlot(city, it) }
+        if (!survey && reservedPlot == null) for (worker in city.workers) {
+            val draft = selected[worker.id] ?: continue
+            if (draft.carriedOnly && draft.work.upkeep?.waitingBatch == null) selected.remove(worker.id)
+        }
         plotWaits[city.id]?.let { if (it.id != reservedPlot || !it.matches(city)) plotWaits.remove(city.id) }
         val firstAttempt = developmentWaiting.add(city.id)
         val finish = if (firstAttempt) preparedFinishes.remove(city.id) else null
@@ -1040,7 +1089,8 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             val cost = price(worker.id)
             if (cost > 1 && paymentPossible(city, cost) == false) invalidate(worker.id)
         }
-        if (currentClaim(city) != null) return false
+        val claim = currentClaim(city)
+        if (claim != null && claim.workerId !in selected) return false
         // A stale network cannot drain its grade queue. The reserved survey loads fresh retained
         // access, but its result must pass this gate again on the newly published layout.
         if (reservedPlot != null && networks[city.id]?.matches(city) != true) {
@@ -1055,20 +1105,26 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
             selected.entries.removeIf { it.value.work.upkeep?.cityId == city.id }
             return true
         }
-        val admitted = builders.any { worker -> selected[worker.id]?.work?.let { work ->
-            worker.assignment == work.buildingId && worker.completedCycles == work.cycle &&
-                worker.cargo == null && !CivsResidents.isChild(worker)
-        } == true }
+        var admitted = false
+        val mayWait = prioritySite == null && requestedPlot == reservedPlot && beforeSite(city)
+        var canYield = mayWait
+        for (worker in builders) {
+            val choice = selected[worker.id] ?: continue
+            if (worker.assignment != choice.work.buildingId || worker.completedCycles != choice.work.cycle) continue
+            admitted = true
+            if (mayWait && !deliveryOverdue(city, worker, choice, firstAttempt)) canYield = false
+        }
         if (admitted || requireGradePass && !gradeChecks[city.id].isNullOrEmpty()) {
             // A queued SITE may already retry preflight alongside an unsealed repair.
             if (prioritySite != null && prioritySite in city.constructionQueue.orEmpty() &&
                 city.building(prioritySite)?.phase == BuildingPhase.SITE && city.constructionOrder(prioritySite) == null) return true
-            // Before SITE, only the pending grade pass may yield. Keep its cursor and any active repair.
-            if (reservedPlot == null) return false
+            // A plan extension has no reservation yet. Only a selected, long-unfunded job
+            // can yield here; the ordinary grade pass and outstanding receipts stay gated.
+            if (reservedPlot == null) return admitted && canYield && networks[city.id]?.matches(city) == true
             plotWaits.getOrPut(city.id) {
                 PlotWait(reservedPlot, city.owner, city.worldId, requireNotNull(city.autonomy?.plan).revision, clock())
             }
-            return !admitted && plotDue(city)
+            return canYield && plotDue(city)
         }
         if (finish == null || city.inventory?.mode != CivStorageMode.PHYSICAL) return true
         builderClaims[city.id] = finish
@@ -1080,8 +1136,7 @@ internal class CivsRoadMaintenance(private val world: CivsWorld,
         admitPlanning(city, requireGradePass, null, available)
 
     fun admitPlanning(city: Settlement, requireGradePass: Boolean, reservedPlot: UUID?, available: (UUID) -> Boolean): Boolean {
-        val plot = reservedPlot?.takeIf { requireGradePass && unbuiltPlot(city, it) }
-        if (!admit(city, requireGradePass, reservedPlot = plot, survey = true)) return false
+        if (!admit(city, requireGradePass, requestedPlot = reservedPlot, survey = true)) return false
         if (plotDue(city)) return true
         if (city.inventory?.mode == CivStorageMode.PHYSICAL && eligible(city) && city.constructionQueue.isNullOrEmpty()) {
             val builders = city.workers.filter { spareBuilder(city, it, available) }

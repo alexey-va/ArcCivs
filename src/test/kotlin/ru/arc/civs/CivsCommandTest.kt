@@ -657,6 +657,31 @@ class CivsCommandTest : FunSpec({
         payload.getAsJsonObject("state")["ready"].asBoolean shouldBe true
     }
 
+    test("stalls is visible only to console and admin players including through aliases") {
+        for ((sender, admin) in listOf<Pair<CommandSender, Boolean>>(mockk<Player>(relaxed = true) to true,
+            mockk<ConsoleCommandSender>(relaxed = true) to true, mockk<CommandSender>(relaxed = true) to true,
+            mockk<Player>(relaxed = true) to false)) {
+            every { sender.hasPermission("arccivs.use") } returns true
+            every { sender.hasPermission("arccivs.admin") } returns admin
+            val allowed = admin && (sender is Player || sender is ConsoleCommandSender)
+            val reports = mutableListOf<String>()
+            every { sender.sendMessage(capture(reports)) } returns Unit
+            var requests = 0
+            val router = CivsCommand(mockk(), mockk(), CivsText.fromYaml(civsLocaleSource()), mockk(),
+                debugState = { section, city, worker ->
+                    requests++
+                    Triple(section, city, worker) shouldBe Triple("stalls", null, null)
+                    mapOf("total" to 0)
+                })
+            router.onTabComplete(sender, mockk(), "city", arrayOf("d")).contains("debug") shouldBe allowed
+            router.onTabComplete(sender, mockk(), "city", arrayOf("debug", "sta")) shouldBe
+                if (allowed) listOf("stalls") else emptyList()
+            router.onCommand(sender, mockk(), "city", arrayOf("debug", "stalls")) shouldBe true
+            requests shouldBe if (allowed) 1 else 0
+            reports.count { it.startsWith("ARCCIVS_DEBUG ") } shouldBe requests
+        }
+    }
+
     test("debug never invokes its provider when use or administrator permission is denied") {
         for ((use, admin) in listOf(false to true, true to false)) {
             val messages = mutableListOf<net.kyori.adventure.text.Component>()
@@ -758,10 +783,10 @@ class CivsCommandTest : FunSpec({
         CivsCommand.completions(true, true, arrayOf("debug", "layout", UUID.randomUUID().toString(), "t")) shouldBe listOf("terrain")
         CivsCommand.completions(true, false, arrayOf("debug", "layout", UUID.randomUUID().toString(), "t")) shouldBe emptyList()
         val systems = listOf("all", "overview", "autonomy", "citizens", "worksites", "supply", "storage", "chunks",
-            "construction", "resources", "residents", "research", "industry", "route-cache", "layout")
+            "construction", "resources", "residents", "research", "industry", "route-cache", "stalls", "terrain", "roads", "layout")
         val router = CivsCommand(mockk(), mockk(), mockk(), mockk())
         for ((use, admin) in listOf(false to true, true to false, true to true)) {
-            val sender = mockk<CommandSender> {
+            val sender = mockk<Player> {
                 every { hasPermission("arccivs.use") } returns use
                 every { hasPermission("arccivs.admin") } returns admin
             }

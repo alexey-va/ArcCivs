@@ -199,6 +199,22 @@ internal class CivsConstructionRuntime(
         }
     }
 
+    /** The head of the queue may be blocked before a construction order even exists. */
+    fun stallDebug(city: Settlement, at: Long): Map<String, Any?> {
+        val order = city.construction
+        val head = city.constructionQueue?.firstOrNull()
+        val wait = head?.let { queueFailures[city.id]?.get(it) }
+        val target = order?.plannedBuilding ?: (order?.buildingId ?: head)?.let(city::building)
+        return mapOf("target" to target?.type, "phase" to order?.phase,
+            "placed" to order?.blocksPlaced, "total" to order?.blocksRequired,
+            "failure" to civsDebugCode(order?.failure), "queued" to city.constructionQueue.orEmpty().size,
+            "queue_stage" to civsDebugCode(wait?.stage), "queue_reason" to civsDebugCode(wait?.reason),
+            "queue_in_flight" to (city.id in queuedAdmissions),
+            "queue_retry_in_ms" to wait?.let { (it.retryAt - at).coerceAtLeast(0) },
+            "pending" to (city.id in operations || city.id in terraformOperations),
+            "placing" to (city.id in placing), "needs_supply" to !supplyNeed(city).isNullOrEmpty())
+    }
+
     fun debug(city: Settlement): Map<String, Any?> {
         val order = city.construction
         return mapOf("city" to city.id, "revision" to city.revision, "busy" to (city.id in busy),

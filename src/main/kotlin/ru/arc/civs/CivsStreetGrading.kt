@@ -8,6 +8,7 @@ internal data class CivStreetEdge(val parent: CivPosition, val surface: String, 
 internal object CivsStreetGrading {
     private const val LENGTH = 32
     private const val MAX_READS = 640
+    private const val BANK_WIDTH = CivsTownStreets.MAX_GRADING + 1
     private val soil = CivsTerrainPolicy.PLATFORM_EDGE_GROUND.mapTo(hashSetOf()) { "minecraft:${it.name.lowercase()}" }
 
     /** The optional garden waits for its own order. Its crossing of the footway
@@ -36,6 +37,68 @@ internal object CivsStreetGrading {
         return p.copy(y = p.y - 1)
     }
 
+    /** A straight cross street can end in a level, two-step turn to the doorway. */
+    private fun apronTurn(route: List<CivPosition>, dx: Int, dz: Int): Int? {
+        val i = route.lastIndex - 2
+        val cross = CivsTownStreets.CROSS
+        if (i !in cross + 1..LENGTH) return null
+        val p = route[i]
+        val x = p.x - route.first().x
+        val z = p.z - route.first().z
+        if (x * dx + z * dz != cross || abs(x * dz - z * dx) != i - cross) return null
+        val turn = (x * dz - z * dx).compareTo(0)
+        val prev = route[i - 1]
+        val next = route[i + 1]
+        if (p.y >= route[cross].y || prev.y != p.y || prev.x != p.x - turn * dz || prev.z != p.z + turn * dx) return null
+        val out = (next.x - p.x) * dx + (next.z - p.z) * dz
+        val door = route.last()
+        if (abs(out) != 1 || next.y != p.y || next.x != p.x + out * dx || next.z != p.z + out * dz ||
+            door.y != p.y || door.x != next.x + out * dx || door.z != next.z + out * dz) return null
+        return i
+    }
+
+    /** A plot bank may cut down to the exact floor of a future garden. A second
+     * claim, even at the same height, leaves that column for its own order. */
+    fun unsharedGardenFloors(city: Settlement): Map<Long, Int> {
+        val plan = city.autonomy?.plan ?: return emptyMap()
+        val gardens = plan.plots.filter { it.isGarden() && city.building(it.building.id) == null }
+            .mapTo(hashSetOf()) { it.building.id.toString() }
+        if (gardens.isEmpty()) return emptyMap()
+        val floors = hashMapOf<Long, Int>()
+        val seen = hashSetOf<Long>()
+        for ((id, route) in plan.routes) for (p in route) {
+            val key = civsTerrainKey(p.x, p.z)
+            if (!seen.add(key)) floors.remove(key)
+            else if (id in gardens) floors[key] = p.y - 1
+        }
+        return floors
+    }
+
+    /** A later garden may continue past this bend. Only trim high soil to its exact
+     * reserved floor when both walks agree all the way to the turn. Never pave it. */
+    fun gardenContinuation(city: Settlement, route: List<CivPosition>): List<CivPosition> {
+        val plan = city.autonomy?.plan ?: return emptyList()
+        if (route.size <= CivsTownStreets.CROSS) return emptyList()
+        val i = apronTurn(route, route[1].x - route[0].x, route[1].z - route[0].z) ?: return emptyList()
+        val bend = route[i]
+        val prev = route[i - 1]
+        val cuts = mutableListOf<CivPosition>()
+        for (plot in plan.plots) {
+            if (!plot.isGarden() || city.building(plot.building.id) != null) continue
+            val id = plot.building.id.toString()
+            val arm = plan.routes[id] ?: continue
+            if (arm.lastIndex < i + 2 || route.subList(0, i + 1) != arm.subList(0, i + 1)) continue
+            for (u in 1..minOf(BANK_WIDTH, arm.lastIndex - i)) {
+                val p = arm[i + u]
+                if (p.x != bend.x + u * (bend.x - prev.x) || p.z != bend.z + u * (bend.z - prev.z) ||
+                    p.y != bend.y + (u - 2).coerceAtLeast(0)) break
+                if (u > 1 && plan.routes.none { (other, path) -> other != id && path.any { it.x == p.x && it.z == p.z } })
+                    cuts += p.copy(y = p.y - 1)
+            }
+        }
+        return cuts
+    }
+
     /** Reconstruct the short axis from the persisted walk. An unrelated building,
      * a random turn and an unsigned soil cell can never authorize a sidewalk. */
     fun valid(building: CivBuilding, route: List<CivPosition>, cell: CivPlanBlock): Boolean {
@@ -53,14 +116,35 @@ internal object CivsStreetGrading {
         val transverse = abs(along - cross) in 2L..6L && abs(side) in 1L..(LENGTH - cross).toLong()
         val past = along - cross
         val corner = past in 1L..6L && abs(side) <= 6L && maxOf(past, abs(side)) >= 2L
-        if (!axial && !transverse && !corner) return false
+        val apron = abs(past) <= BANK_WIDTH && abs(side) - (route.lastIndex - 2 - cross) in 1L..BANK_WIDTH.toLong()
+        if (!axial && !transverse && !corner && !apron) return false
         if (!CivsTownStreets.matchesLead(route, dx, dz)) return false
-        fun matches(index: Int, width: Int, x: Int, z: Int): Boolean {
+        fun dryCut(floor: Int, width: Int): Boolean {
+            val depth = p.y.toLong() - (floor + width - 2)
+            val ground = cell.before.substringBefore('[') in soil
+            val maxCut = CivsTownStreets.MAX_GRADING + 2L - width
+            return when (cell.after) {
+                CivsEntrancePath.GRASS -> ground && depth == 0L
+                "minecraft:air" -> ground && depth in 1L..maxCut ||
+                    CivsAutonomousTerraform.hallCover(cell.before) && depth in 2L..maxCut + 1L
+                else -> false
+            }
+        }
+        if (apron) apronTurn(route, dx, dz)?.let { i ->
+            val bend = route[i]
+            val prev = route[i - 1]
+            val next = route[i + 1]
+            val u = (p.x.toLong() - bend.x) * (bend.x - prev.x) + (p.z.toLong() - bend.z) * (bend.z - prev.z)
+            val v = (p.x.toLong() - bend.x) * (bend.x - next.x) + (p.z.toLong() - bend.z) * (bend.z - next.z)
+            val width = maxOf(u, v)
+            if (u > 0 && v >= 0 && width in 2L..BANK_WIDTH.toLong() && dryCut(bend.y - 1, width.toInt())) return true
+        }
+        fun matches(index: Int, width: Int, x: Int, z: Int, arm: Boolean = false): Boolean {
             if (index >= route.lastIndex) return false
             val r = route[index]
             if (r.x != x || r.z != z || width > CivsTownStreets.gradeLimit(index) + 1) return false
             val level = r.y == route[index - 1].y && r.y == route[index + 1].y
-            if (!level && index > cross) return false
+            if (!level && index > cross) return arm && dryCut(r.y - 1, width)
             val relative = p.y.toLong() - (r.y - 1)
             val distance = width - 2L
             val old = cell.before.substringBefore('[')
@@ -87,12 +171,12 @@ internal object CivsStreetGrading {
         }
         return axial && matches(along.toInt(), abs(side).toInt(), start.x + along.toInt() * dx, start.z + along.toInt() * dz) ||
             transverse && matches(cross + abs(side).toInt(), abs(along - cross).toInt(),
-                start.x + cross * dx + side.toInt() * dz, start.z + cross * dz - side.toInt() * dx)
+                start.x + cross * dx + side.toInt() * dz, start.z + cross * dz - side.toInt() * dx, arm = true)
     }
 
     /**
-     * Widen just the initial straight avenue and the arms of its square, never the
-     * secondary turns. Leave the existing stair builder sole owner of stair flights.
+     * Widen the initial straight avenue and the arms of its square. Beyond the
+     * last stair only trim high soil. The stair builder owns the walking lanes.
      * Beyond each walk, bring the hillside back one level per block.
      */
     fun append(city: Settlement, route: List<CivPosition>, surface: CivTerrainSurface,
@@ -106,7 +190,7 @@ internal object CivsStreetGrading {
         var reads = 0L
         val limit = minOf(budget, MAX_READS.toLong())
         fun extend(parent: CivPosition, px: Int, pz: Int, width: Int, step: Int, pave: Boolean,
-            root: Boolean = width == 2): CivPosition? {
+            root: Boolean = width == 2, cutOnly: Boolean = false): CivPosition? {
             val key = civsTerrainKey(px, pz)
             if (key in columns || !city.contains(px, pz)) return null
             val native = surface.columns[key] ?: return null
@@ -114,6 +198,8 @@ internal object CivsStreetGrading {
                 native.topY != native.groundY) return null
             val floor = native.groundY
             val grade = if (width == 2) parent.y else floor.coerceIn(parent.y - 1, parent.y + 1)
+            // The outside step cannot take another five blocks off an ever-rising hill.
+            if (cutOnly && floor - grade !in 1..(CivsTownStreets.MAX_GRADING + 2 - width)) return null
             if ((!pave || width > 2) && grade == floor || abs(grade - floor) > CivsTownStreets.gradeLimit(step) ||
                 minOf(grade, floor) <= surface.minHeight || maxOf(grade, floor) + 2 >= surface.maxHeight) return null
             val target = CivPosition(px, grade, pz)
@@ -134,7 +220,27 @@ internal object CivsStreetGrading {
             reads += size
             return target
         }
-        for (i in 1..minOf(LENGTH, route.lastIndex - 1)) {
+        // A right angle leaves a quadrant outside both strips. Grow concentric
+        // rings from the three-wide ribbon. Each cell needs its inner neighbour.
+        fun corner(i: Int, ux: Int, uz: Int, vx: Int, vz: Int, pave: Boolean) {
+            val p = route[i]
+            fun at(u: Int, v: Int) = CivPosition(p.x + u * ux + v * vx, p.y - 1, p.z + u * uz + v * vz)
+            val firstU = if (pave) 0 else 1
+            val firstV = if (pave) 1 else 0
+            for (width in 2..BANK_WIDTH) for (u in firstU..width) for (v in firstV..width) {
+                if (maxOf(u, v) != width) continue
+                val side = at(minOf(u, width - 1), minOf(v, width - 1))
+                val support = columns[civsTerrainKey(side.x, side.z)] ?: continue
+                if (support.preserve || width == 2 && support.groundY != side.y ||
+                    width > 2 && support.streetEdge == null ||
+                    !pave && support.groundY != side.y + (width - 3).coerceAtLeast(0)) continue
+                val target = at(u, v)
+                extend(side.copy(y = support.groundY), target.x, target.z, width, i, pave, cutOnly = !pave)
+            }
+        }
+        // Existing sidewalks and the main junction get the first claim on the 640 reads.
+        // Use the remainder only to cut high soil beside a transverse flight and its last turn.
+        for (cutOnly in listOf(false, true)) for (i in 1..minOf(LENGTH, route.lastIndex - 1)) {
             if (reads + 3 > limit) break
             val p = route[i]
             val x = p.x - exit.x
@@ -144,7 +250,7 @@ internal object CivsStreetGrading {
             val axial = depth == i && side == 0
             if (!axial && (depth != cross || abs(side) != i - cross)) break
             val level = route[i - 1].y == p.y && route[i + 1].y == p.y
-            if (!level && i > cross) continue
+            if ((!level && i > cross) != cutOnly || cutOnly && axial) continue
             for (sign in listOf(-1, 1)) {
                 val dx = sign * if (axial) front.z else front.x
                 val dz = sign * if (axial) -front.x else front.z
@@ -169,25 +275,19 @@ internal object CivsStreetGrading {
                     3
                 } else 2
                 for (width in first..(CivsTownStreets.gradeLimit(i) + 1))
-                    parent = extend(parent, parent.x + dx, parent.z + dz, width, i, level, width == first) ?: break
+                    parent = extend(parent, parent.x + dx, parent.z + dz, width, i, level, width == first, cutOnly) ?: break
             }
             if (i != cross) continue
             val next = route[i + 1]
             val turn = (next.x - p.x) * front.z - (next.z - p.z) * front.x
             if (abs(turn) != 1) continue
-            // The outside of a right angle is not on either straight strip. Complete
-            // its four paving cells, then give each further ring a signed parent.
-            fun at(u: Int, v: Int) = CivPosition(p.x - u * turn * front.z + v * front.x,
-                p.y - 1, p.z + u * turn * front.x + v * front.z)
-            for (width in 2..6) for (u in 0..width) for (v in 1..width) {
-                if (maxOf(u, v) != width) continue
-                val sideCell = at(minOf(u, width - 1), minOf(v, width - 1))
-                val support = columns[civsTerrainKey(sideCell.x, sideCell.z)] ?: continue
-                if (width == 2 && (support.preserve || support.groundY != sideCell.y) ||
-                    width > 2 && support.streetEdge == null) continue
-                val target = at(u, v)
-                extend(sideCell.copy(y = support.groundY), target.x, target.z, width, cross, true)
-            }
+            corner(i, -turn * front.z, turn * front.x, front.x, front.z, true)
+        }
+        if (reads + 3 <= limit) apronTurn(route, front.x, front.z)?.let { i ->
+            val p = route[i]
+            val prev = route[i - 1]
+            val next = route[i + 1]
+            corner(i, p.x - prev.x, p.z - prev.z, p.x - next.x, p.z - next.z, false)
         }
         return reads
     }

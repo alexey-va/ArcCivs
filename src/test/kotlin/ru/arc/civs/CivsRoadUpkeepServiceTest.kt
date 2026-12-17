@@ -17,6 +17,28 @@ import org.bukkit.inventory.ItemStack
 import ru.arc.paper.chunk.PaperChunkKey
 
 class CivsRoadUpkeepServiceTest : FunSpec({
+    test("stall snapshots read the cached network and omit residents coordinates and identifiers") {
+        serviceScenario { h ->
+            val upkeep = ServiceRoadUpkeep(h)
+            h.start()
+            upkeep.publish()
+            val first = h.service.debugState("stalls", null, null)
+            first["total"] shouldBe 1
+            first["truncated"] shouldBe false
+            val row = (first["entries"] as List<*>).single() as Map<*, *>
+            (row["roads"] as Map<*, *>)["network_present"] shouldBe true
+            (row["roads"] as Map<*, *>)["selected"] shouldBe 0
+            (row["development"] as Map<*, *>)["last_failure"] shouldBe null
+            val report = com.google.gson.Gson().toJson(first)
+            for (sensitive in listOf(upkeep.city.id.toString(), upkeep.worker.id.toString(), upkeep.city.worldId.toString(),
+                    upkeep.city.owner.toString(), "\"x\":", "\"z\":", "\"worker\":")) report.contains(sensitive) shouldBe false
+            h.service.debugState("stalls", upkeep.city.id, null) shouldBe first
+            h.service.debugState("roads", upkeep.city.id, null)["total"] shouldBe 1
+            h.service.debugState("stalls", UUID.randomUUID(), null)["error"] shouldBe "city-not-found"
+            h.service.debugState("stalls", upkeep.city.id, upkeep.worker.id)["error"] shouldBe "stalls-accepts-city-only"
+        }
+    }
+
     test("Auto road upkeep waits for the observed builder and its exact journal before spending one stone") {
         serviceScenario { h ->
             val upkeep = ServiceRoadUpkeep(h)

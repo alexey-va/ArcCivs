@@ -426,6 +426,18 @@ and active construction or inventory claims before each write. A blocked cell
 delays its repair while another construction project may proceed. The repair
 grants no items or builder credit. `autonomous_access_repaired` reports its counts.
 
+`civs debug stalls [city UUID]` gives the console and admin players a bounded
+snapshot of progress, queue and road ownership. Without a filter it includes
+up to eight settlements with no names, coordinates or IDs. Compare the current
+phase with the last failed attempt and its recovery time. A successful plan
+does not imply a completed building. The two retry clocks refer to ordinary
+development and plan extension. Trace records are transient and hold only a
+failure code, operation, exception type and source location with attempt counts
+and timestamps. They are cleared on pause, removal or reload. The read neither
+requests a survey nor advances a job. Use `civs debug roads <city UUID> [worker UUID]`
+for details. A native `terrain` capture still requires both filters. These
+focused sections stay outside `debug all`.
+
 `civs debug autonomy [city UUID]` reads cached goal, stock, retry and placement
 progress and the last bounded placement result without starting work. `autonomous_goal_selected`,
 `autonomous_goal_queued`, `autonomous_resource_delivered` and bounded

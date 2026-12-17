@@ -69,7 +69,7 @@ class CivsService(
     private val roadMaintenance = CivsRoadMaintenance(world,
         registerSurface = { cityId, position -> footTraffic.registerSurface(cityId, position) },
         paymentPossible = ::roadUpkeepPaymentPossible, constructionSite = { city, order -> construction.site(city, order) },
-        clock = clock)
+        planningBuildingStock = ::planningBuildingStock, clock = clock)
     private val layoutDebug = CivsLayoutDebug(plugin.dataFolder.toPath(), tasks, executor, { id ->
         store.loadPlan(id).whenComplete { _, failure ->
             if (failure != null) plugin.logger.log(Level.WARNING, "ArcCivs layout export could not read plan=$id", failure)
@@ -400,7 +400,7 @@ class CivsService(
             testingPermissions = testingPermissions,
             citizens = citizens,
             supply = supply,
-            roadMaintenanceDebug = { cityId, workerId -> roadMaintenance.debug(cityId, workerId, cities.values) },
+            roadMaintenance = roadMaintenance,
             construction = construction,
             inventoryJournal = inventoryJournal,
             residentLife = residentLife,

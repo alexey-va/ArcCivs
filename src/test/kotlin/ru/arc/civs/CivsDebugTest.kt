@@ -17,8 +17,8 @@ class CivsDebugTest : FunSpec({
             listOf("overview", city, worker, "extra") to "too-many-arguments",
             listOf("unknown") to "unknown-system",
             listOf("") to "unknown-system",
-            listOf("roads") to "roads-requires-city-and-worker",
-            listOf("roads", city) to "roads-requires-city-and-worker",
+            listOf("roads") to "roads-requires-city",
+            listOf("stalls", city, worker) to "stalls-accepts-city-only",
             listOf("terrain") to "terrain-requires-city-and-worker",
         )
         var requests = 0
@@ -35,7 +35,47 @@ class CivsDebugTest : FunSpec({
         }
     }
 
-    test("road owner diagnostics require exact filters and are excluded from broad snapshots") {
+    test("stall summaries need no worker and a city is enough to see the owners of its roads") {
+        val city = UUID.randomUUID()
+        val requests = mutableListOf<Triple<String, UUID?, UUID?>>()
+        for (args in listOf(listOf("stalls"), listOf("stalls", city.toString()), listOf("roads", city.toString()))) {
+            CivsDebug.lines(args) { system, cityId, worker ->
+                requests += Triple(system, cityId, worker)
+                emptyMap()
+            }.size shouldBe 1
+        }
+        requests shouldBe listOf(Triple("stalls", null, null), Triple("stalls", city, null), Triple("roads", city, null))
+    }
+
+    test("unexpected placement failures retain the plugin frame without exception text and recover by target") {
+        val city = UUID.randomUUID()
+        val trace = CivsDevelopmentTrace()
+        val error = IllegalStateException("private $city").apply {
+            stackTrace = arrayOf(StackTraceElement("java.util.Objects", "check", "Objects.java", 10),
+                StackTraceElement("ru.arc.civs.CivsCityPlans", "prepare", "CivsCityPlans.kt", 153))
+        }
+        for (at in listOf(10L, 15L)) trace.failed(city, BuildingType.FARM, 1, "plan", "placement-failed",
+            java.util.concurrent.CompletionException(error), at)
+        val report = requireNotNull(trace.snapshot(city, 20L))
+        report["attempts"] shouldBe 2
+        report["exception"] shouldBe "IllegalStateException"
+        report["source"] shouldBe "CivsCityPlans.kt:153"
+        report["age_ms"] shouldBe 5L
+        report["first_ms"] shouldBe 10L
+        report.toString().contains("private") shouldBe false
+        report.toString().contains(city.toString()) shouldBe false
+        trace.progress(city, BuildingType.HOUSE, 1, 21L)
+        trace.snapshot(city, 20L) shouldBe report
+        trace.progress(city, BuildingType.FARM, 1, 30L)
+        trace.snapshot(city, 31L)?.get("recovered_ms") shouldBe 30L
+        trace.failed(city, BuildingType.FARM, 1, "site-admission", "city-busy", null, 41L)
+        trace.snapshot(city, 43L)?.get("attempts") shouldBe 1
+        trace.snapshot(city, 43L)?.get("source") shouldBe null
+        trace.retain(emptySet())
+        trace.snapshot(city, 45L) shouldBe null
+    }
+
+    test("road owner diagnostics honor exact filters and are excluded from broad snapshots") {
         val city = UUID.randomUUID()
         val worker = UUID.randomUUID()
         val requests = mutableListOf<Triple<String, UUID?, UUID?>>()

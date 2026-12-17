@@ -248,8 +248,9 @@ class CivsCommand(
                     ("state" to if (receipt["error"] == null) "captured" else "failed")))
             return true
         }
-        val layoutExport = args.getOrNull(0) == "debug" && args.getOrNull(1) == "layout"
-        if (!sender.hasPermission("arccivs.use")) {
+        val debug = args.firstOrNull() == "debug"
+        val layoutExport = debug && args.getOrNull(1) == "layout"
+        if (!sender.hasPermission("arccivs.use") || debug && !debugAdmin(sender)) {
             if (layoutExport) sender.sendMessage(CivsLayoutDebug.line(failure = CivsRejection("not-authorized")))
             else sender.sendMessage(text.error(sender as? Player, "reason.not-authorized"))
             return true
@@ -258,14 +259,12 @@ class CivsCommand(
             sender.sendMessage(text.error(sender as? Player, "reason.not-ready"))
             return true
         }
-        if (args.firstOrNull() == "debug") {
+        if (debug) {
             if (layoutExport) {
-                if (!sender.hasPermission("arccivs.admin")) sender.sendMessage(CivsLayoutDebug.line(failure = CivsRejection("not-authorized")))
-                else CivsLayoutDebug.request(args.drop(2), debugLayout).whenCompleteSync(tasks) { receipt, failure ->
+                CivsLayoutDebug.request(args.drop(2), debugLayout).whenCompleteSync(tasks) { receipt, failure ->
                     sender.sendMessage(CivsLayoutDebug.line(receipt, failure))
                 }
             }
-            else if (!sender.hasPermission("arccivs.admin")) sender.sendMessage(text.error(sender as? Player, "reason.not-authorized"))
             else CivsDebug.lines(args.drop(1), debugState).forEach(sender::sendMessage)
             return true
         }
@@ -510,12 +509,18 @@ class CivsCommand(
         return true
     }
 
-    override fun onTabComplete(sender: CommandSender, command: Command, alias: String, args: Array<out String>): List<String> =
-        completions(sender.hasPermission("arccivs.use"), sender.hasPermission("arccivs.admin"), args,
-            sender is ConsoleCommandSender).let { choices ->
-            if (hotloadStatus()["state"] == "active" || args.firstOrNull() == "hotload") choices
-            else choices.filter { it == "hotload" || it == "village-search-cancel" }
-        }
+    private fun debugAdmin(sender: CommandSender) =
+        (sender is Player || sender is ConsoleCommandSender) && sender.hasPermission("arccivs.admin")
+
+    override fun onTabComplete(sender: CommandSender, command: Command, alias: String, args: Array<out String>): List<String> {
+        val admin = sender.hasPermission("arccivs.admin")
+        val debug = args.firstOrNull() == "debug"
+        if (debug && !debugAdmin(sender)) return emptyList()
+        val choices = completions(sender.hasPermission("arccivs.use"), admin, args, sender is ConsoleCommandSender)
+        if (hotloadStatus()["state"] != "active" && args.firstOrNull() != "hotload")
+            return choices.filter { it == "hotload" || it == "village-search-cancel" }
+        return if (args.size == 1 && "debug" in choices && !debugAdmin(sender)) choices - "debug" else choices
+    }
 
     companion object {
         internal fun completions(use: Boolean, admin: Boolean, args: Array<out String>, console: Boolean = false): List<String> {
@@ -529,7 +534,8 @@ class CivsCommand(
             if (console && admin && args.size == 5 && args[0] == "found-villages")
                 return (0..CivsVillageSites.MAXIMUM_BATCH).map { it.toString() }.filter { it.startsWith(args[4]) }
             if (admin && args.size == 2 && args[0] == "debug")
-                return (listOf("all") + CivsDebug.systems + "layout").filter { it.startsWith(args[1], true) }
+                return (listOf("all") + CivsDebug.systems + CivsDebug.explicitSystems + "layout")
+                    .filter { it.startsWith(args[1], true) }
             if (admin && args.size == 4 && args[0] == "debug" && args[1] == "layout")
                 return listOf("terrain").filter { it.startsWith(args[3], true) }
             if (admin && args.size == 2 && args[0] == "autonomous")

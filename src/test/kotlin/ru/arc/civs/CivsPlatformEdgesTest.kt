@@ -67,6 +67,84 @@ class CivsPlatformEdgesTest : FunSpec({
         }
     }
 
+    test("Auto2 finishes the sixth step of a snowy ridge and lets the courtyard meet the stair flight") {
+        val fixture = Auto2EdgeFixture()
+        val slope = fixture.slope
+        val route = fixture.route
+        val site = fixture.site
+        val terrain = fixture.terrain
+        val draft = fixture.survey()
+        val cells = slope.cells(draft, terrain, snowy = true)
+        val plan = CivsAutonomousTerraform.materialize(draft, cells)
+        val edge = requireNotNull(plan.platformEdgeCells)
+        val steps = plan.blocks.filter { it.position in edge && it.after == CivsEntrancePath.GRASS }
+            .associate { civsTerrainKey(it.position.x, it.position.z) to it.position.y }
+        for (x in 12727..12730) {
+            val heights = listOf(62) + (13019 downTo 13013).map { z ->
+                steps[civsTerrainKey(x, z)] ?: requireNotNull(terrain.at(x, z)).groundY
+            }
+            heights.zipWithNext().all { (a, b) -> b - a in 0..1 } shouldBe true
+            heights.last() shouldBe 68
+        }
+        for (x in 12738..12741) steps[civsTerrainKey(x, 13019)] shouldBe 63
+        val ribbon = CivsAutonomousTerraform.roadProfile(route)
+        for (c in draft.columns) ribbon[civsTerrainKey(c.x, c.z)]?.let { c.groundY shouldBe it.y }
+        edge.none { civsTerrainKey(it.x, it.z) in ribbon } shouldBe true
+        plan.blocks.filter { it.position in edge }.all {
+            CivsAutonomousTerraform.validPlatformEdgeCell(site, it, false, route = route)
+        } shouldBe true
+        val outer = CivPosition(12730, 69, 13014)
+        val snow = plan.blocks.single { it.position == outer }
+        snow.before shouldBe "minecraft:snow[layers=1]"
+        for (p in listOf(outer.copy(z = 13013), outer.copy(y = 70)))
+            CivsAutonomousTerraform.validPlatformEdgeCell(site, snow.copy(position = p), false, route = route) shouldBe false
+        val occupied = cells + (outer to cells.getValue(outer).copy(safe = false))
+        CivsAutonomousTerraform.materialize(draft, occupied).blocks.none {
+            it.position.x == outer.x && it.position.z == outer.z
+        } shouldBe true
+        val paid = setOf(civsTerrainKey(12740, 13019), civsTerrainKey(outer.x, outer.z))
+        fixture.survey(paid).columns.none { civsTerrainKey(it.x, it.z) in paid } shouldBe true
+    }
+
+    test("Auto2 respects unpaid garden floors on the inner and outer bands of a snowy platform") {
+        val scene = Auto2EdgeFixture()
+        val garden = CivsSettlementPlans.at(CivsHallGarden.template, CivPosition(12723, 65, 13014), 0)
+        val original = scene.route.dropLast(2) + (12735 downTo 12723).map { x ->
+            CivPosition(x, (12797 - x).coerceIn(63, 66), 13017)
+        } + (13016 downTo 13014).map { z -> garden.entrance.copy(z = z) }
+        val plots = listOf(scene.hall, scene.site, garden).map { CivSettlementPlot(it, it.bounds) }
+        val gate = CivBox(CivPosition(12748, 65, 13041), CivPosition(12750, 70, 13043))
+        fun journal(arm: List<CivPosition>, other: List<CivPosition> = emptyList()): Map<Long, List<CivPlanBlock>> {
+            val routes = mapOf(scene.site.id.toString() to scene.route, garden.id.toString() to arm) +
+                if (other.isEmpty()) emptyMap() else mapOf(UUID(417, 3).toString() to other)
+            val plan = CivSettlementPlan(1, 1, 32, plots, routes, emptyList(), listOf(gate), listOf(0))
+            val city = scene.city.copy(inventory = CivInventory(CivStorageMode.PHYSICAL),
+                autonomy = CivAutonomy(plan = plan, layoutHalfWidth = plan.halfWidth))
+            CivsSettlementPlans.current(city) shouldBe plan
+            val draft = CivsAutonomousTerraform.draft(city, CivTerraformOption(scene.site, 0), scene.terrain,
+                reservedRoute = scene.route)
+            val cells = scene.slope.cells(draft, scene.terrain, snowy = true)
+            val terrain = CivsAutonomousTerraform.materialize(draft, cells)
+            return terrain.blocks.groupBy { civsTerrainKey(it.position.x, it.position.z) }
+        }
+        val graded = journal(original)
+        for (x in 12727..12729) graded.getValue(civsTerrainKey(x, 13017))
+            .single { it.after == CivsEntrancePath.GRASS }.position.y shouldBe 65
+        val higher = journal(original.map { if (it.x in 12727..12729 && it.z == 13017) it.copy(y = 67) else it })
+        for (x in 12727..12729) higher[civsTerrainKey(x, 13017)] shouldBe null
+        val turned = original.takeWhile { it.x > 12733 } + (13017 downTo 13014).map { z ->
+            CivPosition(12733, 13081 - z, z)
+        } + (12732 downTo 12723).map { x -> CivPosition(x, when (x) {
+            12732, 12729 -> 68
+            12731, 12730 -> 69
+            12728 -> 67
+            else -> 66
+        }, 13014) }
+        journal(turned)[civsTerrainKey(12730, 13014)] shouldBe null
+        val shared = original.single { it.x == 12728 }
+        journal(original, listOf(shared))[civsTerrainKey(shared.x, shared.z)] shouldBe null
+    }
+
     test("a natural cover must be a single layer directly on the signed bank") {
         val slope = PlatformEdgeFixture(raised = false)
         val draft = slope.draft()
@@ -385,6 +463,35 @@ private fun PlatformEdgeFixture.captureFarm(farm: CivBuilding, draft: CivTerrafo
         }
     }
 
+private class Auto2EdgeFixture {
+    val slope = PlatformEdgeFixture(raised = false)
+    val hall = slope.city.buildings.single().copy(anchor = CivPosition(12749, 67, 13009),
+        bounds = CivBox(CivPosition(12729, 63, 12991), CivPosition(12752, 89, 13008)),
+        entrance = CivPosition(12749, 68, 13009))
+    val site = slope.building.copy(anchor = CivPosition(12736, 62, 13019),
+        bounds = CivBox(CivPosition(12723, 57, 13020), CivPosition(12741, 79, 13038)),
+        entrance = CivPosition(12736, 63, 13019))
+    val city = slope.city.copy(center = hall.anchor, buildings = listOf(hall, site.copy(phase = BuildingPhase.SITE)),
+        constructionQueue = listOf(site.id))
+    val route = (13009..13017).map { z -> CivPosition(12749, (13080 - z).coerceIn(66, 68), z) } +
+        (12748 downTo 12736).map { x -> CivPosition(x, (x - 12675).coerceIn(63, 66), 13017) } +
+        listOf(site.entrance.copy(z = 13018), site.entrance)
+    val terrain = CivTerrainSurface(-64, 320, buildMap {
+        for (x in 12715..12754) for (z in 13007..13045) {
+            val y = when {
+                x in 12727..12730 && z in 13013..13018 -> 68
+                x in 12738..12739 -> 66
+                x in 12740..12741 -> 65
+                x == 12742 -> 64
+                else -> 67
+            }
+            put(civsTerrainKey(x, z), CivTerrainSurfaceColumn(y, true))
+        }
+    })
+    fun survey(paid: Set<Long> = emptySet()) = CivsAutonomousTerraform.draft(city, CivTerraformOption(site, 0),
+        terrain, reservedRoute = route, protectedRoadColumns = paid)
+}
+
 private class PlatformEdgeFixture(val raised: Boolean, worldId: UUID = UUID(389, 1)) {
     private val grade = if (raised) 67 else 64
     private val hall = CivBuilding(UUID(389, 2), BuildingType.TOWN_HALL, 1, CivPosition(10, 64, -2), 0, "test",
@@ -406,14 +513,16 @@ private class PlatformEdgeFixture(val raised: Boolean, worldId: UUID = UUID(389,
         CivsAutonomousTerraform.draft(city, CivTerraformOption(target, 0), surface, additionalObstacles = obstacles,
             reservedRoute = route, reservedShoulders = reservedShoulders)
 
-    fun cells(draft: CivTerraformDraft): Map<CivPosition, CivTerraformCell> = buildMap {
+    fun cells(draft: CivTerraformDraft, terrain: CivTerrainSurface = surface,
+        snowy: Boolean = false): Map<CivPosition, CivTerraformCell> = buildMap {
         for (column in draft.columns) {
-            val ground = nativeHeight(column.x, column.z)
+            val ground = requireNotNull(terrain.at(column.x, column.z)).groundY
             for (y in column.supportY..maxOf(column.surfaceY, column.groundY) + 2) {
                 val p = CivPosition(column.x, y, column.z)
                 val data = when {
+                    snowy && y == ground + 1 -> "minecraft:snow[layers=1]"
                     y > ground -> "minecraft:air"
-                    y == ground -> "minecraft:grass_block[snowy=false]"
+                    y == ground -> "minecraft:grass_block[snowy=$snowy]"
                     y >= ground - 3 -> "minecraft:dirt"
                     else -> "minecraft:stone"
                 }

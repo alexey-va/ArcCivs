@@ -142,6 +142,95 @@ class CivsRoadAdmissionTest : FunSpec({
         verify(exactly = 0) { native.captureRoadUpkeep(any(), any(), any(), any()) }
     }
 
+    for (reserved in listOf(false, true)) for (elsewhere in listOf(false, true))
+    test("a repair waiting on the hut cannot starve development, reserved=$reserved, stone elsewhere=$elsewhere") {
+        val (base, plans) = reservedRoadHill()
+        val builder = base.workers.single().copy(items = emptyList())
+        val city = base.copy(workers = listOf(builder))
+        val plot = if (reserved) requireNotNull(city.autonomy?.plan).plots.first().building.id else null
+        val native = mockk<CivsWorld>()
+        every { native.captureRoadUpkeep(any(), any(), any(), any()) } answers {
+            roadAdmissionWork(firstArg(), thirdArg()).copy(standing = CivPosition(0, 64, 1))
+        }
+        var now = 5_000L
+        val maintenance = CivsRoadMaintenance(native, clock = { now },
+            paymentPossible = { _, _ -> if (elsewhere) true else null }) { (now / 50).toInt() }
+        maintenance.publish(city, CivsRoadMaintenance.prepare(city, plans))
+        val work = requireNotNull(maintenance.plan(city, builder))
+        fun survey() = maintenance.admitPlanning(city, reserved, plot) { true }
+        fun commit() = maintenance.admitDevelopment(city, null, plot)
+        survey() shouldBe false
+        now += 29_999
+        maintenance.plan(city, builder) shouldBe work
+        survey() shouldBe false
+        now++
+        survey() shouldBe true
+        commit() shouldBe true
+        maintenance.requirements(city) shouldBe mapOf(builder.id to work.inputs)
+        maintenance.plan(city, builder) shouldBe work
+        maintenance.admitDevelopment(city, null, UUID(0, 567)) shouldBe false
+        maintenance.admitDevelopment(city.copy(constructionQueue = listOf(city.buildings.first().id))) shouldBe false
+        // Even a long wait does not preempt a builder who can now pay for this exact repair.
+        val supplied = city.copy(workers = base.workers)
+        maintenance.admitDevelopment(supplied, null, plot) shouldBe false
+        maintenance.plan(supplied, base.workers.single()) shouldBe work
+        val repaired = CivsRoadMaintenance.complete(supplied, work, now)
+        maintenance.upkeepRetired(repaired, requireNotNull(work.upkeep))
+        CivsEquipment.usableCount(repaired.workers.single(), "COBBLESTONE") shouldBe 63
+        maintenance.requirements(repaired) shouldBe emptyMap()
+    }
+
+    test("local stock covers only the builder's missing share and restores priority before commit") {
+        val (base, plans) = roadAdmissionHill()
+        val worker = CivsEquipment.replace(base.workers.single(), List(CivsEquipment.SLOTS) {
+            if (it == CivsEquipment.BAG) CivResidentItem("COBBLESTONE", 1) else null
+        })
+        val city = base.copy(workers = listOf(worker))
+        val native = mockk<CivsWorld>()
+        every { native.captureRoadUpkeep(any(), any(), any(), any()) } answers {
+            val target = thirdArg<CivRoadUpkeep>()
+            val work = roadAdmissionWork(firstArg(), target)
+            val support = CivPlanBlock(target.floor.copy(y = target.floor.y - 1), "minecraft:air", "minecraft:cobblestone")
+            work.copy(changes = listOf(support) + work.changes)
+        }
+        var now = 0L
+        var hutStock = 0L
+        var reads = 0
+        val roads = CivsRoadMaintenance(native, clock = { now }, planningBuildingStock = { _, hut ->
+            hut shouldBe worker.assignment
+            reads++
+            mapOf("COBBLESTONE" to hutStock)
+        }) { (now / 50).toInt() }
+        roads.publish(city, CivsRoadMaintenance.prepare(city, plans))
+        val work = requireNotNull(roads.plan(city, worker))
+        work.inputs shouldBe mapOf("COBBLESTONE" to 2L)
+        repeat(20) {
+            now += 1_000
+            roads.plan(city, worker) shouldBe work
+            roads.backfillSurfaces(city)
+        }
+        reads shouldBe 0
+        fun survey() = roads.admitPlanning(city) { true }
+        survey() shouldBe false
+        now += 30_000
+        survey() shouldBe true
+        hutStock = 1
+        roads.admitDevelopment(city) shouldBe false
+        now += 60_000
+        survey() shouldBe false
+        hutStock = 0
+        survey() shouldBe false
+        now += 30_000
+        survey() shouldBe true
+        roads.stallDebug(city, now)["material_wait_ms"] shouldBe 30_000L
+        roads.developmentFinished(city.id)
+        roads.stallDebug(city, now)["material_wait_ms"] shouldBe null
+        survey() shouldBe false
+        roads.stallDebug(city, now)["material_wait_ms"] shouldBe 0L
+        roads.selectedSupplyWork(worker.id) shouldBe work
+        CivsEquipment.usableCount(worker, "COBBLESTONE") shouldBe 1
+    }
+
     test("a waiting reservation lets the admitted cut finish but cannot lose the next turn to another grade") {
         val (city, plans) = reservedRoadHill()
         val id = requireNotNull(city.autonomy?.plan).plots.first().building.id
