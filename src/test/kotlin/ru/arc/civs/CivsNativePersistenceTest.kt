@@ -10,8 +10,70 @@ import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
 import java.util.concurrent.CompletionException
+import java.util.concurrent.CompletableFuture
 
 class CivsNativePersistenceTest : FunSpec({
+    fun street(size: Int, chunks: Int) = List(size) { i ->
+        val p = CivPosition((i % chunks - 4) * 16 + i / chunks, 67, -1)
+        CivPlanBlock(p, "minecraft:coarse_dirt", "minecraft:dirt_path")
+    }
+
+    test("Auto4 STREET confirms 79 scattered blocks only after both cold reads") {
+        val changes = street(79, 9)
+        val saved = mutableListOf<CivPlanBlock>()
+        val first = CompletableFuture<Unit>()
+        val last = CompletableFuture<Unit>()
+        val result = civsPersistTerrainChunks(changes) { group ->
+            group.size shouldBe if (saved.isEmpty()) 8 else 1
+            group.all { run -> run.map { it.position.x shr 4 }.distinct().size == 1 } shouldBe true
+            val gate = if (saved.isEmpty()) first else last
+            saved += group.flatten()
+            gate
+        }
+        saved.size shouldBe 71
+        result.isDone shouldBe false
+        first.complete(Unit)
+        saved.size shouldBe changes.size
+        saved.toSet() shouldBe changes.toSet()
+        result.isDone shouldBe false
+        last.complete(Unit)
+        result.join() shouldBe Unit
+    }
+
+    test("a failed middle group never schedules a later save or acknowledges a partial receipt") {
+        val calls = mutableListOf<Int>()
+        val failure = CivsNativePersistenceRetry("region busy")
+        val result = civsPersistTerrainChunks(street(18, 18)) { group ->
+            calls += group.size
+            if (calls.size == 2) CompletableFuture.failedFuture(failure) else CompletableFuture.completedFuture(Unit)
+        }
+        calls shouldBe listOf(8, 8)
+        shouldThrow<CompletionException> { result.join() }.cause shouldBe failure
+    }
+
+    test("cancelling the in-flight native operation during shutdown stops the chain") {
+        val gate = CompletableFuture<Unit>()
+        var calls = 0
+        val result = civsPersistTerrainChunks(street(17, 17)) { calls++; gate }
+        gate.cancel(false)
+        result.isCompletedExceptionally shouldBe true
+        calls shouldBe 1
+    }
+
+    test("one save up to eight chunks and bounded groups even at the terrain write limit") {
+        for (size in listOf(1, 3, 8, 9, 16, 17, CivsPlatformEdge.WRITES)) {
+            val groups = mutableListOf<Int>()
+            civsPersistTerrainChunks(street(size, size)) {
+                groups += it.size
+                CompletableFuture.completedFuture(Unit)
+            }.join()
+            groups shouldBe (1..size).chunked(8).map { it.size }
+        }
+        for (size in listOf(0, CivsPlatformEdge.WRITES + 1)) shouldThrow<IllegalArgumentException> {
+            civsPersistTerrainChunks(street(size, 9)) { error("must not attempt native persistence") }
+        }
+    }
+
     test("native persistence admits only the verified Purpur and Paper builds") {
         civsSupportsNativeItemPersistence("1.21.11-2568-f57bd86 (MC: 1.21.11)") shouldBe true
         civsSupportsNativeItemPersistence("26.3-273-f9a9898 (MC: 26.3)") shouldBe true

@@ -394,6 +394,15 @@ The inventory journal persists the base settlement and repair intent before
 the first edit and verifies at most 128 writes in the affected region records
 before retiring the receipt. No background scan is scheduled by this operation.
 
+The write limit counts blocks, not chunks. A 79-block STREET page on Auto4
+touched nine chunks. Since 0.1.423, terrain saves group all changes to a
+chunk together and verify at most eight chunks at once, in sequence. The
+same durable receipt and world locks cover every group and the final native
+state check. A later failure leaves the full receipt available for replay,
+including pages created by earlier builds. Each `platform_edge_persist`
+acknowledges one group. Count `platform_edge_repaired` or, after recovery,
+`platform_edge_recovered` once for the completed operation.
+
 On startup, a paused `platform-edge-obstructed` order gets one read-only
 probe of the retained batch. Resume only if the next pending cut or fill
 belongs to that signed edge and passes the current world checks. A dry

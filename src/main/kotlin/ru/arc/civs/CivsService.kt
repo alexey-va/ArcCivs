@@ -952,6 +952,10 @@ class CivsService(
     private fun inventoryRetired(tx: CivInventoryTransaction, recoveryPath: Boolean): Settlement {
         if (tx.worldChanges.orEmpty().isNotEmpty())
             citizens.terrainChanged(tx.after.worldId, tx.worldChanges.orEmpty().map { it.position })
+        if (recoveryPath) tx.platformEdge?.let { receipt ->
+            CivsDiagnostics.event("platform_edge_recovered", "city" to tx.cityId, "building" to receipt.buildingId,
+                "transaction" to tx.id, "cells" to receipt.cells.size, "revision" to tx.after.revision)
+        }
         tx.warehouseRefit?.let { receipt ->
             cityPlans.loadAutonomousAccess(tx.after).whenCompleteSync(tasks) { _, failure ->
                 if (failure != null) log("reload refitted warehouse ${receipt.beforeBuilding.id}", failure, tx.cityId)

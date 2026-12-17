@@ -754,6 +754,71 @@ class CivsPlatformEdgeRepairTest : FunSpec({
         }
     }
 
+    test("a cold STREET receipt keeps all 79 edits pending when the ninth chunk fails") {
+        edgeScenario { f ->
+            val before = f.installLongStreet()
+            val expected = f.transaction(CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95, landings = true))
+            val root = Files.createTempDirectory("street-nine-chunks-")
+            try {
+                CivsStore(root, Executor(Runnable::run)).use { writer ->
+                    writer.save(before).join()
+                    writer.saveInventoryTransaction(expected).join()
+                }
+                CivsStore(root, Executor(Runnable::run)).use { restarted ->
+                    f.recovered = restarted.loadInventoryTransactions().join()
+                }
+            } finally {
+                Files.walk(root).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+            }
+            val tx = f.recovered.single()
+            tx shouldBe expected
+            val cells = requireNotNull(tx.worldChanges)
+            cells.size shouldBe 79
+            val keys = cells.map { PaperChunkKey(f.world.uid, it.position.x shr 4, it.position.z shr 4) }.toSet()
+            keys.size shouldBe 9
+            cells.take(42).forEach { f.put(it.position, it.after) }
+            val saves = mutableListOf<List<CivPlanBlock>>()
+            val acks = mutableListOf<CompletableFuture<Unit>>()
+            f.storage.persistPlatformEdgeNative = { receipt ->
+                civsPersistTerrainChunks(requireNotNull(receipt.worldChanges)) { batch ->
+                    saves += batch.flatten()
+                    CompletableFuture<Unit>().also { acks += it }
+                }
+            }
+            f.await(f.journal.bootstrap())
+            val pending = f.journal.pendingNativeChunks().single()
+            pending.containsAll(keys) shouldBe true
+            pending.contains(PaperChunkKey(f.world.uid, -1, 4)) shouldBe true // neighbour of (0, 68, 64)
+            fun pendingAfter(count: Int) {
+                f.paper.performTicks(25)
+                saves.size shouldBe count
+                f.journal.pendingNativeChunks() shouldBe listOf(pending)
+                f.journal.blockedCount shouldBe 0
+                f.city shouldBe before
+                f.retired shouldBe emptyList()
+            }
+            f.journal.recover()
+            pendingAfter(1)
+            cells.forEach { f.block(it.position) shouldBe it.after }
+            acks[0].complete(Unit)
+            pendingAfter(2)
+            acks[1].completeExceptionally(CivsNativePersistenceRetry("ninth chunk"))
+            pendingAfter(2)
+            f.now = 5_000L
+            f.journal.recover()
+            pendingAfter(3)
+            acks[2].complete(Unit)
+            pendingAfter(4)
+            saves.take(2).flatten().toSet() shouldBe cells.toSet()
+            saves.drop(2) shouldBe saves.take(2)
+            acks[3].complete(Unit)
+            f.paper.performTicks(25)
+            f.journal.pendingCount shouldBe 0
+            f.retired shouldBe listOf(tx.id)
+            f.city shouldBe tx.after
+        }
+    }
+
     test("restart proof resumes exact mixed images before and after the city revision was published") {
         for (published in listOf(false, true)) edgeScenario { f ->
             val before = f.city
@@ -1198,7 +1263,7 @@ private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
     private val unhealthy = hashSetOf<UUID>()
     private val store = mockk<CivsStore>().also { it.stubCheckpointAcknowledgements() }
     var nativePlatformEdgeCompatible = true
-    private val storage = CivsStorage(plugin) { emptyArray() }
+    val storage = CivsStorage(plugin) { emptyArray() }
     private val access = CivsWorld(plugin, tasks, nanoTime = { 0L }) { cities.values }
     val journal: CivsInventoryJournal
     private val repair: CivsPlatformEdgeMaintenance
@@ -1207,6 +1272,7 @@ private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
     var source: CivPlacementPlan
     private val adjacent = mutableListOf<CivPlacementPlan>()
     var journalWrite: CompletableFuture<CivInventoryTransaction>? = null
+    var now = 0L
     var nativeFence = CompletableFuture.completedFuture(Unit)
     val nativePersists = mutableListOf<UUID>()
     val written = mutableListOf<CivInventoryTransaction>()
@@ -1266,7 +1332,7 @@ private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
             journal = CivsInventoryJournal(plugin, tasks, store, storage, { cities }, busy, unhealthy, { false },
                 { saved -> replaceCity(saved); CompletableFuture.completedFuture(Unit) },
                 { _, _ -> error("Platform edge cannot create another city mutation") }, {}, {}, { _, _, _ -> null }, {},
-                { _, _ -> city }, {}, { 0L }, verifyPlatformEdgeSource = { tx -> repair.verifySource(tx) })
+                { _, _ -> city }, {}, { now }, verifyPlatformEdgeSource = { tx -> repair.verifySource(tx) })
             val authority = mockk<CivsService>(relaxed = true)
             every { authority.ready() } returns true
             every { authority.tracked<Map<String, Any?>>() } answers { CompletableFuture() }
@@ -1335,6 +1401,26 @@ private class EdgeRepairFixture(private val cut: Boolean) : AutoCloseable {
         }
         put(CivPosition(2, 68, 6), "minecraft:andesite")
         return caps
+    }
+
+    fun installLongStreet(): Settlement {
+        installRoadCaps()
+        val previous = adjacent.single()
+        val house = previous.building.copy(anchor = CivPosition(0, 68, 76), entrance = CivPosition(0, 69, 75),
+            bounds = CivBox(CivPosition(-2, 68, 76), CivPosition(2, 75, 78)))
+        val caps = (5..64).map { CivPosition(0, 68, it) } + (5..59 step 3).map { CivPosition(-1, 68, it) }
+        adjacent[0] = previous.copy(building = house,
+            blocks = listOf(CivPlanBlock(house.anchor, "minecraft:air", "minecraft:oak_planks")),
+            terrain = CivTerraformPlan(CivBox(CivPosition(-1, 68, 0), CivPosition(1, 69, 75)),
+                caps.map { CivPlanBlock(it, CivsEntrancePath.GRASS, CivsStreetStairs.BED) },
+                (0..75).map { CivPosition(0, 69, it) }, 68, 0, 0))
+        replaceCity(city.copy(buildings = listOf(city.buildings.first(), house.copy(phase = BuildingPhase.ACTIVE))))
+        for (x in -1..0) for (z in 0..4) world.loadChunk(x, z)
+        for (p in caps) {
+            put(p.copy(y = 67), "minecraft:dirt")
+            put(p, CivsStreetStairs.BED)
+        }
+        return city
     }
 
     fun pave(proof: String? = null) =

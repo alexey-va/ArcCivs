@@ -23,6 +23,22 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import java.util.concurrent.TimeUnit
 
+private const val NATIVE_CHUNKS_PER_SAVE = 8
+
+/** A STREET page is ordered by distance and can cross more than eight chunks.
+ * The journal, world locks and final state check cover the whole receipt. Only the
+ * native saves are split. Each cold read releases its leases on the main thread
+ * before the next group starts. A failure leaves the original receipt for replay. */
+internal fun civsPersistTerrainChunks(edits: List<CivPlanBlock>,
+    persist: (List<List<CivPlanBlock>>) -> CompletableFuture<Unit>): CompletableFuture<Unit> {
+    require(edits.size in 1..CivsPlatformEdge.WRITES)
+    val chunks = edits.groupBy { (it.position.x shr 4) to (it.position.z shr 4) }.values.toList()
+    if (chunks.size <= NATIVE_CHUNKS_PER_SAVE) return persist(chunks)
+    return chunks.chunked(NATIVE_CHUNKS_PER_SAVE).fold(CompletableFuture.completedFuture(Unit)) { done, group ->
+        done.thenCompose { persist(group) }
+    }
+}
+
 /** The exact receipt remains authoritative while a transient native persistence failure is retried. */
 internal class CivsNativePersistenceRetry(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
@@ -137,9 +153,15 @@ internal class CivsNativePersistence(
         check(Bukkit.isPrimaryThread())
         check(!closed)
         val world = plugin.server.getWorld(worldId) ?: throw CivsNativePersistenceRetry("Terrain world is unloaded")
-        val targets = edits.groupBy { (it.position.x shr 4) to (it.position.z shr 4) }
-            .map { (chunk, cells) -> Target(chunk.first, chunk.second, false, emptyList(), emptyList(), blocks = cells) }
-        return persistTargets(city, receipt, world, targets, phase)
+        return civsPersistTerrainChunks(edits) { chunks ->
+            check(Bukkit.isPrimaryThread() && !closed)
+            if (plugin.server.getWorld(worldId) !== world) throw CivsNativePersistenceRetry("Terrain world changed")
+            val targets = chunks.map { cells ->
+                val p = cells.first().position
+                Target(p.x shr 4, p.z shr 4, false, emptyList(), emptyList(), blocks = cells)
+            }
+            persistTargets(city, receipt, world, targets, phase)
+        }
     }
 
     /** The saved retirement intent remains until this fresh chunk record proves the old tile is absent. */
@@ -179,7 +201,7 @@ internal class CivsNativePersistence(
         val serverVersion = plugin.server.version
         check(civsSupportsNativeItemPersistence(serverVersion)) { "Unsupported native item persistence runtime: $serverVersion" }
         val chunks = targets.map { PaperChunkKey(world.uid, it.x, it.z) }.distinct()
-        require(chunks.size in 1..8)
+        require(chunks.size in 1..NATIVE_CHUNKS_PER_SAVE)
         val native = binding
         val level = native.level(world)
         val controllers = targets.associateWith { native.controller(level, it.entities) }
@@ -188,6 +210,12 @@ internal class CivsNativePersistence(
         pending += operation
         val started = System.nanoTime()
         val deadline = started + TimeUnit.SECONDS.toNanos(15)
+        fun requireLoaded(key: PaperChunkKey) {
+            if (world.isChunkLoaded(key.x, key.z)) return
+            // A later group may still be waiting for its own leases after a restart.
+            if (phase == "platform-edge") throw CivsNativePersistenceRetry("Terrain chunk is unloaded")
+            error("Persistence source chunk is unloaded")
+        }
         fun finish(failure: Throwable?) {
             check(Bukkit.isPrimaryThread())
             if (!pending.remove(operation)) return
@@ -210,7 +238,7 @@ internal class CivsNativePersistence(
         }
         try {
             chunks.forEach { key ->
-                check(world.isChunkLoaded(key.x, key.z)) { "Persistence source chunk is unloaded" }
+                requireLoaded(key)
                 operation.leases += retain(key)
             }
             var cursor = 0
@@ -221,7 +249,7 @@ internal class CivsNativePersistence(
                 runCatching {
                     if (cursor < chunks.size) {
                         val key = chunks[cursor++]
-                        check(world.isChunkLoaded(key.x, key.z)) { "Persistence source chunk is unloaded" }
+                        requireLoaded(key)
                         val serialStarted = System.nanoTime()
                         native.save(world.getChunkAt(key.x, key.z)) // At most one loaded holder per owner-thread tick.
                         if (System.nanoTime() - serialStarted >= 10_000_000) CivsDiagnostics.record(plugin.logger, java.util.logging.Level.WARNING, cityId,
