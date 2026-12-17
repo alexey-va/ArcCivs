@@ -190,10 +190,13 @@ internal class CivsPlatformEdgeMaintenance(
                 val high = column.maxOf { it.position.y }
                 val p = column.first().position
                 if (receipt.cut) {
-                    val above = if (receipt.window.apron) p.copy(y = high + 1) else CivsPlatformEdge.cutRoot(column)
+                    // Inspect the first untouched cell, also on replay with a partially removed cover.
+                    val above = p.copy(y = high + 1)
                     val block = read(above)
-                    edgeRequire(CivsPlatformEdge.safeRoot(block.blockData.asString) && !block.isLiquid &&
-                        (block.blockData as? Waterlogged)?.isWaterlogged != true, "platform-edge-tree", above)
+                    val data = block.blockData
+                    val safe = if (receipt.window.apron) CivsPlatformEdge.safeRoot(data.asString)
+                        else CivsPlatformEdge.safeCeiling(data.asString)
+                    edgeRequire(safe && !block.isLiquid && (data as? Waterlogged)?.isWaterlogged != true, "platform-edge-tree", above)
                 } else {
                     val depth = if (receipt.window.hallVerge) 2 else 1
                     for (dy in 1..depth) {

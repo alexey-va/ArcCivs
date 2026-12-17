@@ -15,6 +15,46 @@ import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.util.UUID
 
 class CivsRoadHumpAlternativesTest : FunSpec({
+    test("a terrace that would undo a paid cut leaves its three lanes and unrelated repairs available") {
+        val base = roadAdmissionCity()
+        val plans = listOf(0, 20).map { x ->
+            val route = listOf(65, 65, 64, 65, 64, 65, 65).mapIndexed { z, y -> CivPosition(x, y, z) }
+            val anchor = CivPosition(x, 63, 24)
+            val source = base.buildings.last().copy(id = UUID(12, x.toLong()), type = BuildingType.HOUSE,
+                anchor = anchor, bounds = CivBox(anchor, CivPosition(x + 5, 72, 29)), entrance = route.last(), transit = null)
+            CivPlacementPlan(source.id, base.id, base.worldId, source, emptyList(),
+                terrain = CivTerraformPlan(source.bounds, emptyList(), route, 63, 0, 0))
+        }
+        val city = CivsRules.validate(base.copy(buildings = base.buildings.dropLast(1) + plans.map { it.building }))
+        val builder = city.workers.single()
+        val cut = CivsRoadMaintenance.prepare(city, plans).jobs.single { it.source == plans.first().building && it.routeOverride != null }
+        val edits = requireNotNull(CivsRoadLevelCut.checked(city, cut).changes(city, cut) { "minecraft:dirt" })
+        val work = roadAdmissionWork(city, cut).copy(changes = edits, standing = CivPosition(0, 64, 2),
+            inputs = mapOf("COBBLESTONE" to 3L))
+        val paid = CivsRoadMaintenance.complete(city, work, 3_000)
+        val restored = Gson().fromJson(Gson().toJson(paid), Settlement::class.java)
+        val receipt = CivRoadUpkeepReceipt(builder, city.stock, work, 3_000)
+        receipt.validated(restored)
+        CivsEquipment.usableCount(restored.workers.single(), "COBBLESTONE") shouldBe 61
+
+        // Flat at 65 is a legal final shape, but the centre would rise to its original
+        // height. The retained proof has no terrace run there to license the new charge.
+        val prior = requireNotNull(cut.routeOverride)
+        val level = prior.copy(route = prior.route.map { it.copy(y = 65) })
+        level.validated(restored, cut.source)
+        val unsigned = cut.copy(route = level.route, routeOverride = level, previousRouteOverrides = restored.roadRouteOverrides,
+            floor = CivPosition(0, 64, 2), stairRow = null, neighbours = emptyList())
+        shouldThrow<IllegalArgumentException> { unsigned.validated(restored) }
+
+        val network = CivsRoadMaintenance.prepare(restored, plans)
+        network.refusedGrades shouldBe 1
+        network.jobs.filter { it.routeOverride != null }.map { it.source } shouldBe listOf(plans.last().building)
+        val row = network.jobs.single { it.source == cut.source && it.floor == cut.floor }
+        CivsRoadLevelCut.checked(restored, row).floors().toSet() shouldBe edits.map { it.position }.filter { it.y == 63 }.toSet()
+        network.jobs.forEach { it.validated(restored) }
+        receipt.validated(restored)
+    }
+
     test("stored walks keep their length, height, unique column, boundary and step checks") {
         val city = foresterHumpTown().first.copy(center = CivPosition(0, 64, 0), radius = 128)
         val line = List(257) { CivPosition(it - 128, 64, 0) }

@@ -348,8 +348,6 @@ class CivsCommand(
         }
         if (args.firstOrNull() == "repair-platform-edge") {
             val mode = args.getOrNull(1)
-            val city = args.getOrNull(2)?.let { runCatching { UUID.fromString(it) }.getOrNull() }
-            val building = args.getOrNull(3)?.let { runCatching { UUID.fromString(it) }.getOrNull() }
             val face = CivPlatformEdgeFace.entries.firstOrNull { it.name.equals(args.getOrNull(4), ignoreCase = true) }
             val apron = face == CivPlatformEdgeFace.APRON
             val first = if (apron) -1 else args.getOrNull(5)?.toIntOrNull()
@@ -361,17 +359,25 @@ class CivsCommand(
             val validMode = mode in setOf("preview", "apply") && (if (apron) windowSize == 5 else windowSize in 7..8)
             val error = when {
                 sender !is ConsoleCommandSender || !sender.hasPermission("arccivs.use") || !sender.hasPermission("arccivs.admin") -> "not-authorized"
-                !validMode || city == null || building == null || face == null || first == null || last == null ||
+                !validMode || face == null || first == null || last == null ||
                     maxJoinStep == null || maxJoinStep !in 1..3 -> "invalid-platform-edge-arguments"
+                mode == "apply" && proof?.matches(CivsPlatformEdge.PROOF) != true -> "platform-edge-invalid-proof"
                 hotloadStatus()["state"] != "active" || !host.ready() -> "not-ready"
                 else -> null
             }
             fun reply(value: Map<String, Any?>) = sender.sendMessage("ARCCIVS_PLATFORM_EDGE " + Gson().toJson(value))
-            if (error != null) reply(mapOf("state" to "failed", "reason" to error))
-            else runCatching {
+            if (error != null) {
+                reply(mapOf("state" to "failed", "reason" to error))
+                return true
+            }
+            val (city, building) = edgeTarget(args[2], args[3]) ?: run {
+                reply(mapOf("state" to "failed", "reason" to "platform-edge-target-not-unique"))
+                return true
+            }
+            runCatching {
                 val window = CivPlatformEdgeWindow(requireNotNull(face), requireNotNull(first), requireNotNull(last),
                     requireNotNull(maxJoinStep), contour = true.takeIf { contour })
-                repairPlatformEdge(requireNotNull(city), requireNotNull(building), window, proof)
+                repairPlatformEdge(city, building, window, proof)
             }.getOrElse { CompletableFuture.failedFuture(it) }.whenCompleteSync(tasks) { value, failure ->
                 if (failure == null && value != null) reply(value)
                 else {
@@ -507,6 +513,19 @@ class CivsCommand(
             else -> player.sendMessage(text.info(player, "common.command-help"))
         }
         return true
+    }
+
+    /** Resolve both selectors again on apply. The proof still binds the original city and building IDs. */
+    private fun edgeTarget(city: String, building: String): Pair<UUID, UUID>? {
+        if (!city.startsWith("name:") || !building.startsWith("type:")) {
+            return runCatching { UUID.fromString(city) to UUID.fromString(building) }.getOrNull()
+        }
+        val name = city.removePrefix("name:").takeIf { it.isNotBlank() } ?: return null
+        val kind = building.removePrefix("type:")
+        val type = BuildingType.entries.firstOrNull { it.name == kind } ?: return null
+        val settlement = host.settlements().singleOrNull { it.name == name } ?: return null
+        val plot = settlement.buildings.singleOrNull { it.type == type } ?: return null
+        return settlement.id to plot.id
     }
 
     private fun debugAdmin(sender: CommandSender) =

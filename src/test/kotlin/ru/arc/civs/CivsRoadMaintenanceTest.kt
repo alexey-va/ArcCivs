@@ -1265,6 +1265,23 @@ class CivsRoadMaintenanceTest : FunSpec({
             .validated(city, gate.copy(type = BuildingType.ROAD)) }
     }
 
+    test("a terrace that would undo a paid quarry cut cannot hide the next valid repair") {
+        val (city, saved) = upkeepReportedCentre(roadAdmissionCity())
+        // Auto4, translated: two hollows separated by a two-block crest, then a separate dip.
+        val route = (0..31).map { x -> CivPosition(x, if (x in 3..7 || x in 10..17 || x in 28..29) 63 else 64, 0) }
+        val plans = listOf(upkeepApproach(city, saved.building, route))
+        val paid = CivsRoadMaintenance.prepare(city, plans).jobs.single { it.routeOverride != null }
+        requireNotNull(paid.routeOverride).runs() shouldBe listOf(8..9)
+        val after = CivsRules.validate(city.copy(roadRouteOverrides = paid.overrides()))
+
+        // Filling 3..17 would raise 8..9 back to the original height, outside the new repair's runs.
+        val network = CivsRoadMaintenance.prepare(after, plans)
+        val next = network.jobs.single { it.routeOverride != null }
+        next.validated(after)
+        requireNotNull(next.routeOverride).runs() shouldBe listOf(8..9, 28..29)
+        CivAutonomousAccess.from(after, plans).routes.getValue(saved.building.id) shouldBe paid.route
+    }
+
     test("local road cuts compose against the immutable journal but reject long slopes and invented grades") {
         val town = upkeepCity()
         val source = town.buildings.last().copy(type = BuildingType.HOUSE, entrance = CivPosition(0, 64, 17), transit = null)

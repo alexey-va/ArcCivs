@@ -19,6 +19,9 @@ import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 import java.util.logging.Level
 
+internal val CivConstruction.earthworkPause: Boolean
+    get() = phase == ConstructionPhase.PAUSED && (failure == "world-changed" || failure == "platform-edge-obstructed")
+
 /** Main-thread construction queue, native-write fences and captured batch lifecycle. */
 internal class CivsConstructionRuntime(
     private val plugin: Plugin,
@@ -130,6 +133,12 @@ internal class CivsConstructionRuntime(
     private val terraformOperations = mutableMapOf<UUID, CompletableFuture<Unit>>()
     private val yieldedBuilderWaits = mutableMapOf<UUID, BuilderWait>()
     private val placementWaits = mutableMapOf<UUID, QueueWait>()
+    private data class BlockedEdge(val order: UUID, val batch: Int, val obstacle: String) {
+        fun matches(current: CivConstruction?) = current?.id == order && current.workDone == batch &&
+            current.phase == ConstructionPhase.PAUSED && current.failure == "platform-edge-obstructed"
+    }
+    // At most one observation per city. Never retain the exception, block, world or a worker.
+    private val blockedEdges = mutableMapOf<UUID, BlockedEdge>()
     // The order ID survives a change of hold. Only retry the exact pause we observed.
     private val legacyPlacementRetries = mutableMapOf<UUID, CivConstruction>()
     private val worldWaits = setOf("chunk-unloaded", "chunks-unloaded", "world-unavailable", "world-busy",
@@ -174,6 +183,7 @@ internal class CivsConstructionRuntime(
     }
 
     fun loadLegacyRetries(records: Collection<Settlement>) {
+        blockedEdges.clear()
         legacyPlacementRetries.clear()
         for (city in records) {
             val order = city.construction ?: continue
@@ -185,6 +195,7 @@ internal class CivsConstructionRuntime(
     }
 
     fun retain() {
+        blockedEdges.entries.removeIf { (id, edge) -> !edge.matches(cities[id]?.construction) }
         legacyPlacementRetries.entries.removeIf { (cityId, order) -> cities[cityId]?.construction != order }
         constructionFocus.entries.removeIf { (cityId, focus) -> cities[cityId]?.construction?.id != focus.orderId }
         constructionSupplyNeeds.entries.removeIf { (cityId, needs) -> cities[cityId]?.construction?.id != needs.orderId }
@@ -207,6 +218,7 @@ internal class CivsConstructionRuntime(
         val target = order?.plannedBuilding ?: (order?.buildingId ?: head)?.let(city::building)
         return mapOf("target" to target?.type, "phase" to order?.phase,
             "placed" to order?.blocksPlaced, "total" to order?.blocksRequired,
+            "edge_obstacle" to blockedEdges[city.id]?.takeIf { it.matches(order) }?.obstacle,
             "failure" to civsDebugCode(order?.failure), "queued" to city.constructionQueue.orEmpty().size,
             "queue_stage" to civsDebugCode(wait?.stage), "queue_reason" to civsDebugCode(wait?.reason),
             "queue_in_flight" to (city.id in queuedAdmissions),
@@ -431,7 +443,7 @@ internal class CivsConstructionRuntime(
             val w = plugin.server.getWorld(city.worldId) ?: continue
             if (!w.isChunkLoaded(b.entrance.x shr 4, b.entrance.z shr 4)) continue
             if (order.phase == ConstructionPhase.PAUSED && legacyPlacementRetries.remove(city.id) == order) {
-                if (order.failure == "protected-terrain" || order.failure == "world-changed") {
+                if (order.failure == "protected-terrain" || order.earthworkPause) {
                     // Rebuild the current batch from the capture before releasing an ambiguous pause.
                     if (CivsStreetStairs.checkPausedVerge(city, order) || canCheckPausedEarthwork(city, order))
                         startPlacement(city, order)
@@ -542,14 +554,14 @@ internal class CivsConstructionRuntime(
     }
 
     private fun canCheckPausedEarthwork(city: Settlement, order: CivConstruction): Boolean =
-        order.phase == ConstructionPhase.PAUSED && order.failure == "world-changed" && city.autonomy?.paused == false &&
+        order.earthworkPause && city.autonomy?.paused == false &&
             order.batches != null && order.workDone in 0 until order.workRequired && order.plannedBuilding?.type?.let {
                 !it.isInfrastructure && it != BuildingType.DECORATION && it != BuildingType.PLAN_BOARD
             } == true
 
     private fun startPlacement(city: Settlement, order: CivConstruction) {
         val probe = order.takeIf { it.phase == ConstructionPhase.PAUSED }
-        val earthworkProbe = probe?.failure == "world-changed"
+        val earthworkProbe = probe?.earthworkPause == true
         val planIds = if (earthworkProbe) listOf(order.id) else emptyList()
         val planGeneration = if (earthworkProbe) store.planGeneration(planIds) else null
         fun currentProbe(current: Settlement?): Boolean {
@@ -621,6 +633,7 @@ internal class CivsConstructionRuntime(
                 val terrain = plan.terrain ?: return@whenCompleteSync releasePlacement(city.id)
                 if (plan.adminPlacement) return@whenCompleteSync releasePlacement(city.id)
                 if (batchPlan.blocks.none { it.position in edges }) {
+                    if (probe.failure == "platform-edge-obstructed") return@whenCompleteSync releasePlacement(city.id)
                     val crossing = CivsGateCrossing.from(city, plan.building.type, terrain.route)
                         ?: return@whenCompleteSync releasePlacement(city.id)
                     if (batchPlan.blocks.none { CivsGateCrossing.seasonal(it) && crossing.covers(it.position.x, it.position.z) })
@@ -1088,30 +1101,41 @@ internal class CivsConstructionRuntime(
                 "batch" to cities[cityId]?.construction?.workDone, "reason" to reason)
             return
         }
+        val refusal = causes.filterIsInstance<CivsRejection>().firstOrNull()
+        val edge = if (refusal?.reason == "platform-edge-obstructed")
+            civsDebugCode(refusal.values["edge_obstacle"])?.let { code ->
+                cities[cityId]?.construction?.let { BlockedEdge(orderId, it.workDone, code) }
+            } else null
         // The boot probe is read-only. Keep the original pause and its reason
         // when there is still an obstacle, without another write or a retry loop.
         if (probe != null) {
-            val rejection = causes.filterIsInstance<CivsRejection>().firstOrNull()
-            val reason = rejection?.reason ?: "placement-failed"
-            if (probe.failure == "world-changed")
+            if (edge != null && edge.matches(probe)) blockedEdges[cityId] = edge
+            val reason = refusal?.reason ?: "placement-failed"
+            if (probe.earthworkPause)
                 CivsDiagnostics.event("construction_earthwork_blocked", "city" to cityId, "order" to orderId,
-                    "batch" to probe.workDone, "reason" to reason, "block" to rejection?.values?.get("block"))
-            else CivsDiagnostics.event("construction_stair_blocked", "reason" to reason, "block" to rejection?.values?.get("block"))
+                    "batch" to probe.workDone, "reason" to reason, "block" to refusal?.values?.get("block"),
+                    "edge_obstacle" to refusal?.values?.get("edge_obstacle"))
+            else CivsDiagnostics.event("construction_stair_blocked", "reason" to reason, "block" to refusal?.values?.get("block"))
             return
         }
         log("place construction $orderId", failure, cityId)
-        val reason = causes.filterIsInstance<CivsRejection>().firstOrNull()?.reason
+        val reason = refusal?.reason
             ?: if (causes.filterIsInstance<ArcSchematicException>().any { it.reason == ArcSchematicFailure.PROTECTED_AREA }) "protected-area" else "placement-failed"
         CivsDiagnostics.record(Level.WARNING, cityId, CivsDiagnostics.line("construction_paused", "city" to cityId, "order" to orderId,
             "batch" to cities[cityId]?.construction?.workDone, "reason" to reason,
-            *causes.filterIsInstance<CivsRejection>().firstOrNull()?.values.orEmpty().map { it.key to it.value }.toTypedArray()), plugin.logger)
+            *refusal?.values.orEmpty().map { it.key to it.value }.toTypedArray()), plugin.logger)
         runCatching {
             afterCityAvailable(cityId) { mutate(cityId) { CivsRules.pauseConstruction(it, it.owner, orderId, reason) } }
-        }
-            .onFailure { log("pause construction $orderId", it, cityId) }
+        }.onSuccess { saved ->
+            saved.whenCompleteSync(tasks) { _, problem ->
+                if (problem != null) log("pause construction $orderId", problem, cityId)
+                else if (!closed && edge != null && edge.matches(cities[cityId]?.construction)) blockedEdges[cityId] = edge
+            }
+        }.onFailure { log("pause construction $orderId", it, cityId) }
     }
 
     override fun close() {
+        blockedEdges.clear()
         legacyPlacementRetries.clear()
         queuedAdmissions.clear()
         placementAccess.values.forEach { it.progressRetry?.cancel() }

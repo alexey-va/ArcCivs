@@ -10,17 +10,17 @@ import java.util.concurrent.RejectedExecutionException
 import ru.arc.paper.api.ArcSchematicSnapshot
 
 private class PausedEarthworkSite(h: ServiceScenario, payment: CivConstructionPayment? = CivConstructionPayment(1),
-    batch: Int = 1, admin: Boolean = false) {
+    batch: Int = 1, admin: Boolean = false, reason: String = "world-changed") {
     private val original = h.incrementalPlacement().city
     private val order = requireNotNull(original.construction)
     private val route = (0..15).map { CivPosition(it, 64, 3) }
     private val approach = CivPlanBlock(CivPosition(1, 63, 3), "minecraft:air", "minecraft:dirt")
-    private val edge = CivPlanBlock(CivPosition(11, 63, 4), "minecraft:dirt", "minecraft:air")
+    private val edge = CivPlanBlock(CivPosition(13, 66, 0), "minecraft:dirt", "minecraft:air")
     val cells = listOf(edge)
     val plan = requireNotNull(h.store.loadPlan(order.id).join()).copy(adminPlacement = admin,
-        terrain = CivTerraformPlan(CivBox(CivPosition(0, 63, 3), CivPosition(15, 64, 4)), listOf(approach, edge),
+        terrain = CivTerraformPlan(CivBox(CivPosition(0, 63, 0), CivPosition(15, 66, 4)), listOf(approach, edge),
             route, 63, 1, 1, platformEdgeCells = setOf(edge.position)))
-    val paused = order.copy(phase = ConstructionPhase.PAUSED, failure = "world-changed", workDone = batch,
+    val paused = order.copy(phase = ConstructionPhase.PAUSED, failure = reason, workDone = batch,
         workRequired = 4, workCredit = 2, blocksRequired = 4, blocksPlaced = batch, preparationWorkplace = route[8],
         batches = CivConstructionBatches(4, 16, atomicPairs = true), payment = payment,
         cost = if (payment == null) CivsAutonomy.cost(plan.building.type, plan.building.level, order.materials) else order.cost)
@@ -58,6 +58,36 @@ class CivsPausedEdgeRecoveryTest : FunSpec({
         }
     }
 
+    for (clear in listOf(true, false)) test("boot proves an obstructed edge once before resuming, clear=$clear") {
+        serviceScenario(nativeGeometry = true) { h ->
+            val site = PausedEarthworkSite(h, reason = "platform-edge-obstructed")
+            val proof = CompletableFuture<Unit>()
+            var checks = 0
+            every { h.worldAdapter.checkPausedEarthwork(site.plan, h.owner, site.cells, 1) } answers { checks++; proof }
+            h.start()
+            h.tickUntil("inspect a paused edge") { checks == 1 }
+            h.saves.isEmpty() shouldBe true
+            if (clear) proof.complete(Unit) else proof.completeExceptionally(CivsRejection("platform-edge-obstructed",
+                mapOf("edge_obstacle" to "up-overhead-snow", "x" to "private-position", "world" to "private-world")))
+            if (clear) {
+                h.tickUntil("save verified recovery") { h.saves.isNotEmpty() }
+                h.saves.single().first.construction shouldBe site.paused.copy(phase = ConstructionPhase.READY_TO_PLACE, failure = null)
+            } else {
+                h.time += 10_000L
+                repeat(8) { h.tick() }
+                h.saves.isEmpty() shouldBe true
+                val snapshot = h.service.debugState("stalls", null, null)
+                val entry = (snapshot["entries"] as List<*>).single() as Map<*, *>
+                (entry["construction"] as Map<*, *>)["edge_obstacle"] shouldBe "up-overhead-snow"
+                snapshot.toString().contains("private-") shouldBe false
+            }
+            h.service.settlements().single().construction shouldBe site.paused
+            verify(exactly = 1) { h.worldAdapter.checkPausedEarthwork(site.plan, h.owner, site.cells, 1) }
+            verify(exactly = 0) { h.worldAdapter.applyTerraform(any(), any(), any(), any(), any(), any()) }
+            verify(exactly = 0) { h.store.saveInventoryTransaction(any()) }
+        }
+    }
+
     test("a paid resumed earthwork reaches native placement without repeating its debit") {
         serviceScenario(nativeGeometry = true) { h ->
             val site = PausedEarthworkSite(h)
@@ -79,6 +109,54 @@ class CivsPausedEdgeRecoveryTest : FunSpec({
             h.commit()
             h.tickUntil("resume native earthwork") { began }
             verify(exactly = 0) { h.store.saveInventoryTransaction(any()) }
+        }
+    }
+
+    test("an obstruction is published with the saved pause even if retention ran while saving") {
+        serviceScenario(nativeGeometry = true) { h ->
+            val site = PausedEarthworkSite(h, reason = "platform-edge-obstructed")
+            var began = false
+            val native = CompletableFuture<Unit>()
+            every { h.worldAdapter.checkPausedEarthwork(site.plan, h.owner, site.cells, 1) } returns
+                CompletableFuture.completedFuture(Unit)
+            every { h.worldAdapter.applyTerraform(site.plan, h.owner, site.cells, 1, any(), any()) } answers {
+                began = true
+                native
+            }
+            h.start()
+            h.tickUntil("save verified resume") { h.saves.size == 1 }
+            h.commit()
+            h.tickUntil("save active batch") { h.saves.size == 2 }
+            h.commit()
+            h.tickUntil("enter native batch") { began }
+            native.completeExceptionally(CivsRejection("platform-edge-obstructed",
+                mapOf("edge_obstacle" to "up-overhead-gravel")))
+            h.tickUntil("save new pause") { h.saves.size == 3 }
+            h.paper.performTicks(25)
+            h.commit()
+            h.tickUntil("publish new pause") { h.service.settlements().single().construction?.phase == ConstructionPhase.PAUSED }
+            val entry = (h.service.debugState("stalls", null, null)["entries"] as List<*>).single() as Map<*, *>
+            (entry["construction"] as Map<*, *>)["edge_obstacle"] shouldBe "up-overhead-gravel"
+        }
+    }
+
+    for ((name, payment) in payments) test("only a paid edge can find snow in place of its original soil, $name") {
+        serviceScenario(nativeGeometry = true) { h ->
+            val site = PausedEarthworkSite(h, payment, reason = "platform-edge-obstructed")
+            for (x in -1..2) for (z in -1..1) h.world.loadChunk(x, z)
+            CivsWorld(h.plugin, h.tasks, nanoTime = { 0L }) { listOf(site.city) }.use { world ->
+                val point = site.cells.single().position
+                val block = h.world.getBlockAt(point.x, point.y, point.z)
+                h.world.getBlockAt(point.x, point.y - 1, point.z).type = org.bukkit.Material.DIRT
+                val paid = payment == null || payment.reservedBatch == site.paused.workDone
+                for (state in listOf(org.bukkit.Material.DIRT, org.bukkit.Material.SNOW, org.bukkit.Material.SHORT_GRASS)) {
+                    block.type = state
+                    val proof = world.checkPausedEarthwork(site.plan, h.owner, site.cells, 1)
+                    h.tickUntil("native check") { proof.isDone }
+                    proof.isCompletedExceptionally shouldBe (!paid && state != org.bukkit.Material.DIRT)
+                    block.type shouldBe state
+                }
+            }
         }
     }
 

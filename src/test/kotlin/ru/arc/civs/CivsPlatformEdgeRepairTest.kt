@@ -419,6 +419,83 @@ class CivsPlatformEdgeRepairTest : FunSpec({
         }
     }
 
+    test("a signed cut removes exactly one snow layer with the soil and refuses a changed cover") {
+        edgeScenario(cut = true) { f ->
+            val snow = CivPosition(0, 74, 5)
+            val soil = snow.copy(y = 73)
+            f.put(soil, "minecraft:grass_block[snowy=true]")
+            f.put(snow, "minecraft:snow[layers=1]")
+            val preview = f.request()
+            val proof = preview["proof"] as String
+            f.put(snow, "minecraft:snow[layers=2]")
+            f.reason { f.request(proof) } shouldBe "platform-edge-tree"
+            f.written shouldBe emptyList()
+            f.put(snow, "minecraft:air")
+            f.reason { f.request(proof) } shouldBe "platform-edge-stale-preview"
+            f.written shouldBe emptyList()
+            f.put(snow, "minecraft:snow[layers=1]")
+            f.request(proof)["state"] shouldBe "committed"
+            val cut = f.written.single().worldChanges!!.filter { it.position.x == snow.x && it.position.z == snow.z }
+            cut.first() shouldBe CivPlanBlock(snow, "minecraft:snow[layers=1]", "minecraft:air")
+            cut[1].position shouldBe soil
+            f.block(snow) shouldBe "minecraft:air"
+            f.crossSection() shouldBe listOf(68, 69, 70, 71)
+            f.request()["state"] shouldBe "current"
+        }
+    }
+
+    test("a cover cut signs the first untouched cell and verifies it after storage and on cold replay") {
+        val snow = CivPosition(0, 74, 5)
+        val ceiling = snow.copy(y = 75)
+        edgeScenario(cut = true) { f ->
+            f.put(snow, "minecraft:snow[layers=1]")
+            val proof = f.request()["proof"] as String
+            f.put(ceiling, "minecraft:water[level=0]")
+            f.reason { f.request(proof) } shouldBe "platform-edge-tree"
+            f.written shouldBe emptyList()
+            f.put(ceiling, "minecraft:air")
+            f.journalWrite = CompletableFuture()
+            val pending = f.begin(proof)
+            f.paper.performTicks(25)
+            val tx = f.written.single()
+            val edge = requireNotNull(tx.platformEdge)
+            edge.witnesses.single { it.position == ceiling }.state shouldBe "minecraft:air"
+            val stripped = edge.copy(witnesses = edge.witnesses.filterNot { it.position == ceiling })
+            shouldThrow<IllegalArgumentException> { tx.copy(platformEdge = stripped).validated() }
+            f.put(ceiling, "minecraft:sand")
+            f.journalWrite!!.complete(tx)
+            f.reason { f.await(pending) } shouldBe "platform-edge-world-changed"
+            f.nativePersists.size shouldBe 0
+            f.block(snow) shouldBe "minecraft:snow[layers=1]"
+        }
+        edgeScenario(cut = true) { f ->
+            f.put(snow, "minecraft:snow[layers=1]")
+            f.recovered = listOf(f.transaction())
+            f.put(ceiling, "minecraft:water[level=0]")
+            f.await(f.journal.bootstrap())
+            f.journal.recover()
+            f.paper.performTicks(25)
+            f.journal.blockedCount shouldBe 1
+            f.nativePersists.size shouldBe 0
+            f.block(snow) shouldBe "minecraft:snow[layers=1]"
+            f.crossSection() shouldBe listOf(68, 73, 73, 73)
+        }
+    }
+
+    test("a cut cannot leave a snow layer hanging as a read-only witness") {
+        edgeScenario(cut = true) { f ->
+            val snow = CivPosition(0, 74, 5)
+            f.put(snow, "minecraft:air")
+            val tx = f.transaction()
+            val edge = requireNotNull(tx.platformEdge)
+            edge.witnesses.single { it.position == snow }.state shouldBe "minecraft:air"
+            val forged = edge.copy(witnesses = edge.witnesses.map {
+                if (it.position == snow) it.copy(state = "minecraft:snow[layers=1]") else it
+            })
+            shouldThrow<IllegalArgumentException> { tx.copy(platformEdge = forged).validated() }
+        }
+    }
+
     test("a later tree or a falling support cancels the entire cut") {
         edgeScenario(cut = true) { f ->
             val above = CivPosition(0, 74, 5)

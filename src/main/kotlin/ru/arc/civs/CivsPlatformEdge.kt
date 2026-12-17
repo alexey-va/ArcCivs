@@ -185,7 +185,17 @@ data class CivPlatformEdgeReceipt(
                 "platform-edge-profile")
             if (cut) {
                 val above = CivsPlatformEdge.cutRoot(group)
-                edgeRequire(above in changes || above in observed, "platform-edge-proof")
+                val removed = changes[above]
+                if (removed == null) {
+                    edgeRequire(observed[above]?.state?.let(CivsPlatformEdge::safeCeiling) == true, "platform-edge-proof")
+                } else {
+                    val ceiling = above.copy(y = above.y + 1)
+                    // Legacy grass receipts can lack a separate ceiling witness. Snow never can.
+                    if (removed.before == CivsPlatformEdge.THIN_SNOW || ceiling in observed) {
+                        edgeRequire(observed[ceiling]?.state?.let(CivsPlatformEdge::safeCeiling) == true, "platform-edge-proof")
+                        used += ceiling
+                    }
+                }
                 used += above
             } else {
                 val base = floor.copy(y = levels.first() - 1)
@@ -242,6 +252,7 @@ internal object CivsPlatformEdge {
         "minecraft:leaf_litter", "minecraft:pink_petals", "minecraft:bush")
     private val air = setOf("minecraft:air", "minecraft:cave_air", "minecraft:void_air")
     private val topsoil = setOf("minecraft:grass_block[snowy=false]", "minecraft:podzol[snowy=false]")
+    const val THIN_SNOW = "minecraft:snow[layers=1]"
     private const val DIRT = "minecraft:dirt"
     private const val AIR = "minecraft:air"
 
@@ -361,13 +372,20 @@ internal object CivsPlatformEdge {
     fun cutRoot(changes: List<CivPlanBlock>): CivPosition {
         val top = changes.filter { it.after == AIR && it.before.substringBefore('[') in soils }
             .maxByOrNull { it.position.y }?.position ?: throw CivsRejection("platform-edge-proof")
-        return top.copy(y = top.y + 1)
+        val root = top.copy(y = top.y + 1)
+        // Cover can only occupy the cell immediately above the old soil.
+        edgeRequire(changes.none { cutCover(it.before) && it.position != root }, "platform-edge-proof")
+        return root
     }
 
-    fun safeRoot(data: String): Boolean {
+    private fun cutCover(data: String) = data == THIN_SNOW || data.substringBefore('[') in cover
+
+    fun safeCeiling(data: String): Boolean {
         val type = data.substringBefore('[')
-        return type in air || type.endsWith("_leaves") || type in cover
+        return type in air || type.endsWith("_leaves") && "waterlogged=true" !in data
     }
+
+    fun safeRoot(data: String) = safeCeiling(data) || data.substringBefore('[') in cover
 
     fun fillable(data: String): Boolean = data in air || data.substringBefore('[') in cover
     fun stableSoil(data: String): Boolean = data.substringBefore('[').let { it in soils && it !in falling }
@@ -378,7 +396,8 @@ internal object CivsPlatformEdge {
         val dry = "waterlogged=true" !in cell.before
         return dry && if (cut) {
             if (dy == 0L) before in soils && before !in falling && cell.after in topsoil
-            else dy in 1L..MAX_CHANGE + 1L && (before in soils || before in cover) && cell.after == AIR
+            else dy in 1L..MAX_CHANGE + 1L && (before in soils || before in cover ||
+                dy >= 2 && cell.before == THIN_SNOW) && cell.after == AIR
         } else dy in (-MAX_CHANGE + 1).toLong()..0L && fillable(cell.before) &&
             (if (dy == 0L) cell.after in topsoil else cell.after == DIRT)
     }
@@ -520,9 +539,15 @@ internal object CivsPlatformEdge {
                 if (cut) {
                     val above = old.copy(y = old.y + 1)
                     val rooted = at(above)
-                    edgeRequire(rooted.dry && safeRoot(rooted.data) && (rooted.type !in cover || rooted.clear),
-                        "platform-edge-tree", above)
-                    if (rooted.type in cover) change(above, AIR, floor) else witnessed += above
+                    val remove = cutCover(rooted.data)
+                    if (remove) {
+                        edgeRequire(rooted.dry && rooted.clear, "platform-edge-tree", above)
+                        change(above, AIR, floor)
+                    }
+                    val ceiling = if (remove) above.copy(y = above.y + 1) else above
+                    val head = at(ceiling)
+                    edgeRequire(head.dry && safeCeiling(head.data), "platform-edge-tree", ceiling)
+                    witnessed += ceiling
                     requireStable(floor)
                     for (y in old.y downTo floor.y + 1) change(old.copy(y = y), AIR, floor)
                     change(floor, top, floor)

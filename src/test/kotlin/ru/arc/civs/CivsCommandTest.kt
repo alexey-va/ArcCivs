@@ -14,6 +14,55 @@ import org.bukkit.entity.Player
 import java.util.UUID
 
 class CivsCommandTest : FunSpec({
+    test("only the console may resolve an exact unique platform edge pair before preview and again on apply") {
+        val base = roadAdmissionCity()
+        val plot = base.buildings.last().copy(type = BuildingType.BUILDER_HUT)
+        val town = base.copy(name = "Auto2", buildings = listOf(plot))
+        var towns = listOf(town)
+        var active = true
+        val host = mockk<CivsUiHost> {
+            every { ready() } answers { active }
+            every { settlements() } answers { towns }
+        }
+        val calls = mutableListOf<Triple<UUID, UUID, String?>>()
+        val router = CivsCommand(host, mockk(), mockk(), mockk(relaxed = true), repairPlatformEdge = { city, building, window, proof ->
+            window shouldBe CivPlatformEdgeWindow(CivPlatformEdgeFace.WEST, 0, 5)
+            calls += Triple(city, building, proof)
+            java.util.concurrent.CompletableFuture()
+        })
+        val console = mockk<ConsoleCommandSender>(relaxed = true) { every { hasPermission(any<String>()) } returns true }
+        val player = mockk<Player>(relaxed = true) { every { hasPermission(any<String>()) } returns true }
+        val cmd = mockk<Command>()
+        val preview = arrayOf("repair-platform-edge", "preview", "name:Auto2", "type:BUILDER_HUT", "WEST", "0", "5")
+        val proof = "a".repeat(64)
+        val apply = (preview + proof).also { it[1] = "apply" }
+        fun run(args: Array<String>) = router.onCommand(console, cmd, "civs", args)
+        router.onCommand(player, cmd, "civs", preview)
+        every { console.hasPermission("arccivs.admin") } returns false
+        run(preview)
+        every { console.hasPermission("arccivs.admin") } returns true
+        active = false
+        run(preview)
+        active = true
+        run(apply.copyOf().also { it[it.lastIndex] = "invalid" })
+        verify(exactly = 0) { host.settlements() }
+        run(preview.copyOf().also { it[2] = "name:Auto" })
+        run(preview.copyOf().also { it[3] = "type:HOUSE" })
+        run(preview.copyOf().also { it[3] = plot.id.toString() })
+        calls shouldBe emptyList()
+        run(preview)
+        towns = listOf(town, town.copy(id = UUID.randomUUID()))
+        run(apply)
+        towns = listOf(town.copy(buildings = listOf(plot, plot.copy(id = UUID.randomUUID()))))
+        run(apply)
+        calls shouldBe listOf(Triple(town.id, plot.id, null))
+        towns = listOf(town)
+        run(apply)
+        towns = emptyList()
+        run(preview.copyOf().also { it[2] = town.id.toString(); it[3] = plot.id.toString() })
+        calls shouldBe listOf(Triple(town.id, plot.id, null), Triple(town.id, plot.id, proof), Triple(town.id, plot.id, null))
+    }
+
     test("village search cancellation is suggested only to console administrators during drain") {
         val args = arrayOf("village-search-c")
         CivsCommand.completions(true, true, args, console = true) shouldBe listOf("village-search-cancel")

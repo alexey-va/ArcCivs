@@ -321,7 +321,7 @@ internal abstract class CivsWorldScan<T>(
         val infill = !column.preserve && column.platformShoulderFrom == null && column.streetEdge == null &&
             column.bankCut == null && y <= column.groundY && foundationInfill(data.material, position, route)
         val safe = !column.retainsClearance && available && (infill || naturalTerraform(block)) && ownerCanModify(block, after) &&
-            (after == null || platformEdgeNeighborhood(block, after, inspectCutTop = false)) && try {
+            (after == null || edgeObstacle(block, after, inspectCutTop = false, route = route) == null) && try {
             checkTerrainOwnership(position); true
         } catch (_: CivsRejection) { false }
         return CivTerraformCell(position, data.asString, safe,
@@ -350,24 +350,41 @@ internal abstract class CivsWorldScan<T>(
         rejectAt("world-changed", block)
     }
 
-    /** Missing optional witnesses veto the shoulder without loading their chunks. */
-    protected fun platformEdgeNeighborhood(block: Block, after: Material, inspectCutTop: Boolean): Boolean {
-        val p = CivPosition(block.x, block.y, block.z)
+    protected class EdgeObstacle(val face: BlockFace, val material: Material?, val cause: String)
+
+    protected fun rejectEdge(block: Block, obstacle: EdgeObstacle, cover: Boolean = false): Nothing =
+        rejectAt("platform-edge-obstructed", block, mapOf("edge_obstacle" to
+            ((if (cover) "cover-" else "") + obstacle.face.name.lowercase() + "-" + obstacle.cause +
+                (obstacle.material?.let { "-" + it.name.lowercase() } ?: ""))))
+
+    /** Reuse the failing read for diagnostics. A missing witness never loads its chunk. */
+    protected fun edgeObstacle(block: Block, after: Material, inspectCutTop: Boolean,
+        route: List<CivPosition>): EdgeObstacle? {
         for (face in PLATFORM_EDGE_FACES) {
-            val at = CivPosition(p.x + face.modX, p.y + face.modY, p.z + face.modZ)
-            if (at.y !in world.minHeight until world.maxHeight || !world.isChunkLoaded(at.x shr 4, at.z shr 4)) return false
+            val at = CivPosition(block.x + face.modX, block.y + face.modY, block.z + face.modZ)
+            if (at.y !in world.minHeight until world.maxHeight || !world.isChunkLoaded(at.x shr 4, at.z shr 4))
+                return EdgeObstacle(face, null, "unavailable")
             val neighbor = read(at)
             val type = neighbor.type
             if (type.isAir) continue
             val data = neighbor.blockData
-            if (neighbor.isLiquid || (data as? Waterlogged)?.isWaterlogged == true || type in PLATFORM_EDGE_AQUATIC) return false
+            if (neighbor.isLiquid || (data as? Waterlogged)?.isWaterlogged == true || type in PLATFORM_EDGE_AQUATIC)
+                return EdgeObstacle(face, type, "wet")
             if (!after.isAir || face == BlockFace.DOWN) continue
             if (face == BlockFace.UP) {
                 if (inspectCutTop || type !in CivsTerrainPolicy.PLATFORM_EDGE_GROUND &&
-                    !CivsAutonomousTerraform.hallCover(data.asString)) return false
-            } else if (!type.isOccluding && data !is Chest && type !in PLATFORM_EDGE_GROUNDED_COVER) return false
+                    !CivsAutonomousTerraform.hallCover(data.asString)) return EdgeObstacle(face, type, "overhead")
+            } else if (!type.isOccluding && data !is Chest && type !in PLATFORM_EDGE_GROUNDED_COVER) {
+                // A dry tread on the retained grade does not attach to this cut. Never use it as
+                // support or replace it. The same block above the cut or off the route still vetoes it.
+                val road = type == Material.DIRT_PATH || civsRetainedRouteStep(data) && CivsRoadMaintenance.surface(data.asString)
+                if (!road) return EdgeObstacle(face, type, "side")
+                val onGrade = if (profiledRoute === route) roadFloors[civsTerrainKey(at.x, at.z)] == at
+                    else CivsAutonomousTerraform.roadProfileContains(route, at)
+                if (!onGrade) return EdgeObstacle(face, type, "off-grade")
+            }
         }
-        return true
+        return null
     }
 
     protected fun platformEdgeSupport(block: Block): Boolean {

@@ -193,7 +193,7 @@ class CivsWorld(
         canAdvance: () -> Boolean, onPlaced: (CivPlanBlock) -> Unit): CompletableFuture<Unit> =
         terrainBatch(plan, owner, batchBlocks, terrainStart, canAdvance, onPlaced)
 
-    /** At boot, prove the paused cursor still points to a naturally changed verge. No writes or receipts. */
+    /** At boot, prove a natural change or a cleared obstacle at the paused cursor. No writes or receipts. */
     internal fun checkPausedEarthwork(plan: CivPlacementPlan, owner: UUID, batchBlocks: List<CivPlanBlock>,
         terrainStart: Int): CompletableFuture<Unit> = terrainBatch(plan, owner, batchBlocks, terrainStart, null) {}
 
@@ -825,6 +825,7 @@ class CivsWorld(
         private var admitted = false
         private var blockedTick = Long.MIN_VALUE
         private var regrownPrefix = false
+        private var paidReplay = false
         private var retryCut = false
         private var changed = 0
         private var unchanged = 0
@@ -844,10 +845,12 @@ class CivsWorld(
                 else city.autonomy != null) &&
                 construction?.let { it.id == plan.id && it.buildingId == building.id &&
                     it.plannedBuilding == building && (if (canAdvance != null) it.phase == ConstructionPhase.PLACING
-                    else it.phase == ConstructionPhase.PAUSED && it.failure == "world-changed" &&
+                    else it.earthworkPause &&
                         city.autonomy?.paused == false && !plan.adminPlacement && !building.type.isInfrastructure &&
                         building.type != BuildingType.DECORATION && building.type != BuildingType.PLAN_BOARD)
                 } == true, "stale-construction")
+            // In a paused probe the exact batch may never have been reserved. Older saves were prepaid.
+            paidReplay = construction != null && construction.payment?.let { it.reservedBatch == construction.workDone } != false
         }
         override fun ready(): Boolean = blockedTick != tickSequence
         override fun step() {
@@ -885,12 +888,12 @@ class CivsWorld(
             var turfChanged = false
             val applied = if (cell.position in terraform.platformEdgeCells.orEmpty()) {
                 val current = block.blockData.asString
-                val done = edgeAlreadyApplied(block, current, cell, paid = true)
+                val done = edgeAlreadyApplied(block, current, cell, paid = paidReplay)
                 turfChanged = current != cell.before && current != cell.after
                 if (!done) {
-                    if (!platformEdgeNeighborhood(block, after.material, inspectCutTop = true)) {
-                        if (after.material.isAir && renewCutClearance(block, cell, after)) return
-                        rejectAt("platform-edge-obstructed", block)
+                    edgeObstacle(block, after.material, inspectCutTop = true, route = terraform.route)?.let { obstacle ->
+                        if (after.material.isAir && obstacle.face == BlockFace.UP && renewCutClearance(block, cell, after)) return
+                        rejectEdge(block, obstacle)
                     }
                     if ((block.type.isAir || !after.material.isAir && CivsAutonomousTerraform.hallCover(current)) &&
                         !platformEdgeSupport(block)) rejectAt("platform-edge-support", block)
@@ -905,7 +908,12 @@ class CivsWorld(
                     if (++index < cells.size) return
                 }
                 val current = block.blockData.asString
-                requireCivs(turfChanged || regrownPrefix && (applied || current == cell.before) ||
+                if (currentCity()?.construction?.failure == "platform-edge-obstructed") {
+                    // A vanished neighbour leaves the original source intact. Prove a pending signed edge,
+                    // never a completed prefix, a gate, or the next unrelated operation.
+                    requireCivs(!applied && cell.position in terraform.platformEdgeCells.orEmpty() &&
+                        (current == cell.before || turfChanged && !exactTerrainSource(cell, terraform.route)), "world-changed")
+                } else requireCivs(turfChanged || regrownPrefix && (applied || current == cell.before) ||
                     gateSource(cell, current, terraform.route), "world-changed")
                 return finish(Unit)
             }
@@ -930,9 +938,9 @@ class CivsWorld(
             if (previous.after != "minecraft:air" || previous.position != cut.position.copy(y = cut.position.y + 1) ||
                 previous.position !in terraform.platformEdgeCells.orEmpty() || previous.position == building.control) return false
             val top = read(previous.position)
-            if (!CivsAutonomousTerraform.hallCover(top.blockData.asString) ||
-                !platformEdgeNeighborhood(block, Material.AIR, inspectCutTop = false) ||
-                !platformEdgeNeighborhood(top, Material.AIR, inspectCutTop = true)) return false
+            if (!CivsAutonomousTerraform.hallCover(top.blockData.asString)) return false
+            edgeObstacle(block, Material.AIR, inspectCutTop = false, route = terraform.route)?.let { rejectEdge(block, it) }
+            edgeObstacle(top, Material.AIR, inspectCutTop = true, route = terraform.route)?.let { rejectEdge(top, it, cover = true) }
             checkTerrainTarget(previous, terraform)
             checkTerraformBlock(top, air, acceptedPlan = true)
             if (canAdvance == null) finish(Unit)

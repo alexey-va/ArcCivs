@@ -321,6 +321,11 @@ stair position still requires the original street surface.
 
 For existing artificial edges, the console can preview a single bounded repair
 with `civs repair-platform-edge preview <city> <building> <face> <first> <last> [join|contour]`.
+Use two UUIDs or an exact pair such as `name:Auto2 type:BUILDER_HUT`.
+Each selector must match exactly one record, including at apply time.
+The proof includes the original identifiers. A dry cut may remove a single
+snow layer directly on the recorded soil if the layer is still present,
+unoccupied and writable. Thicker snow or a changed surface stops the repair.
 Select a compass face and 4–24 contiguous coordinates along it. A steeper
 terminal join of 2 or 3 is available only for a deep cut. The default join is 1.
 For a completed hall, `contour` follows the same bands as a new foundation.
@@ -335,6 +340,18 @@ capture, current permissions, unchanged native witnesses and empty work space.
 The inventory journal persists the base settlement and repair intent before
 the first edit and verifies at most 128 writes in the affected region records
 before retiring the receipt. No background scan is scheduled by this operation.
+
+On startup, a paused `platform-edge-obstructed` order gets one read-only
+probe of the retained batch. Resume only if the next pending cut or fill
+belongs to that signed edge and passes the current world checks. A dry
+path or lower tread beside a cut must match its recorded route and height.
+The probe keeps the original payment and work cursor. The last obstructing
+face and material are available through `debug stalls` for that paused batch.
+
+During road projection, compare optional height changes with both the
+original walk and the last paid route, including linked owners. A proposal
+without a valid transition is counted in `refused_grades` and reserves no
+columns. Independent repairs and building access remain available.
 
 For ongoing QA run `python3 -B scripts/audit_settlement_terrain.py --layout layout.json --output findings.json scan.json`
 on a terrain layout and a player block scan from the same settlement and build.

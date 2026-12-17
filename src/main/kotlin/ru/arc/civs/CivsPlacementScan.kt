@@ -278,8 +278,8 @@ internal sealed class CivsPlacementScan<T>(
                     if (cell.position in plan.platformEdgeCells.orEmpty()) {
                         if (!edgeAlreadyApplied(block, current, cell)) {
                             val top = cell.position.copy(y = cell.position.y + 1)
-                            if (!platformEdgeNeighborhood(block, after.material, inspectCutTop = top !in plan.platformEdgeCells.orEmpty()))
-                                rejectAt("platform-edge-obstructed", block)
+                            edgeObstacle(block, after.material, inspectCutTop = top !in plan.platformEdgeCells.orEmpty(),
+                                route = plan.route)?.let { rejectEdge(block, it) }
                             val support = cell.position.copy(y = cell.position.y - 1)
                             if ((block.type.isAir || !after.material.isAir && CivsAutonomousTerraform.hallCover(current)) &&
                                 support !in plan.platformEdgeCells.orEmpty() && !platformEdgeSupport(block))

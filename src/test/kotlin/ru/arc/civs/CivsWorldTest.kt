@@ -1558,6 +1558,64 @@ class CivsWorldTest : FunSpec({
         }
     }
 
+    test("a signed cut leaves a completed path or dry tread on its own route intact at admission and replay") {
+        worldScenario(collisionWorld = true) { s ->
+            val route = (3 downTo -1).map { x -> CivPosition(x, if (x >= 2) 66 else 67, 2) }
+            val crusher = worldBuilding(worldBox(0, 0)).copy(type = BuildingType.CRUSHER, entrance = route.last())
+            val cut = CivPlanBlock(CivPosition(1, 66, 0), "minecraft:dirt", "minecraft:air")
+            val original = worldTerraformPlan(s, listOf(cut), crusher)
+            val terrain = original.terrain!!.copy(route = route, platformEdgeCells = setOf(cut.position))
+            val city = worldTerraformCity(s, original)
+            val proposal = city.copy(buildings = emptyList(), construction = null)
+            for (p in route) s.world.getBlockAt(p.x, p.y - 1, p.z).type = Material.DIRT
+            val soil = s.world.getBlockAt(1, 66, 0).also { it.type = Material.DIRT }
+            val side = s.world.getBlockAt(1, 66, 1)
+            s.world.getBlockAt(1, 65, 1).type = Material.DIRT
+            fun capture() = s.subject.captureAutonomousSite(city.id, city.owner, city.worldId, crusher,
+                listOf(worldCell(0, 64, "minecraft:stone")), terrain).also { s.scheduler.tick() }
+            val stair = "minecraft:oak_stairs[facing=west,half=bottom,shape=straight,waterlogged=false]"
+            s.cities[0] = proposal
+            for (state in listOf(stair.replace("false", "true"), stair.replace("bottom", "top"),
+                stair.replace("oak", "brick"), "minecraft:wall_torch", "minecraft:ladder")) {
+                side.setBlockData(Bukkit.createBlockData(state), false)
+                failureReason(capture()) shouldBe "platform-edge-obstructed"
+                soil.type shouldBe Material.DIRT
+            }
+            for (state in listOf(stair, "minecraft:dirt_path")) {
+                s.cities[0] = proposal
+                soil.type = Material.DIRT
+                side.setBlockData(Bukkit.createBlockData(state), false)
+                completed(capture()).terrain!!.blocks shouldBe listOf(cut)
+                side.type = Material.AIR
+                val accepted = completed(capture())
+                side.setBlockData(Bukkit.createBlockData(state), false)
+                val order = city.construction!!.copy(id = accepted.id)
+                s.cities[0] = city.copy(construction = order.copy(phase = ConstructionPhase.PAUSED,
+                    failure = "platform-edge-obstructed"))
+                val proof = s.subject.checkPausedEarthwork(accepted, city.owner, listOf(cut), 0)
+                s.scheduler.tick()
+                completed(proof) shouldBe Unit
+                soil.type shouldBe Material.DIRT
+                side.blockData.asString shouldBe state
+                s.cities[0] = city.copy(construction = order)
+                fun apply(plan: CivPlacementPlan) = s.subject.applyTerraform(plan, city.owner, listOf(cut), 0,
+                    { true }, {}).also { s.scheduler.tick() }
+                val wrongGrade = route.map { if (it.x == 1) it.copy(y = 66) else it }
+                failureReason(apply(accepted.copy(terrain = terrain.copy(route = wrongGrade)))) shouldBe "platform-edge-obstructed"
+                val above = s.world.getBlockAt(1, 67, 0)
+                above.setBlockData(Bukkit.createBlockData(state), false)
+                failureReason(apply(accepted)) shouldBe "platform-edge-obstructed"
+                above.blockData.asString shouldBe state
+                above.type = Material.AIR
+                soil.type shouldBe Material.DIRT
+                side.blockData.asString shouldBe state
+                completed(apply(accepted)) shouldBe Unit
+                soil.type shouldBe Material.AIR
+                side.blockData.asString shouldBe state
+            }
+        }
+    }
+
     test("terrain capture keeps exact originals and schematic before states use the terrain overlay") {
         worldScenario(collisionWorld = true) { s ->
             val building = worldBuilding(worldBox(0, 0))
@@ -1737,6 +1795,56 @@ class CivsWorldTest : FunSpec({
             failureReason(check()) shouldBe "world-changed"
             paid.type shouldBe Material.AIR
             block.type shouldBe Material.GRASS_BLOCK
+        }
+    }
+
+    test("a paused crusher checks its unblocked signed cut without clearing unsigned cover or the next cell") {
+        worldScenario(collisionWorld = true) { s ->
+            val cap = CivPlanBlock(CivPosition(1, 67, 0), "minecraft:short_grass", "minecraft:air")
+            val cut = CivPlanBlock(CivPosition(1, 66, 0), "minecraft:dirt", "minecraft:air")
+            val cells = listOf(cap, cut)
+            val crusher = worldBuilding(worldBox(0, 0)).copy(type = BuildingType.CRUSHER)
+            val original = worldTerraformPlan(s, cells, crusher)
+            val plan = original.copy(terrain = original.terrain!!.copy(platformEdgeCells = setOf(cap.position, cut.position)))
+            val city = worldTerraformCity(s, plan)
+            val paused = city.copy(construction = city.construction!!.copy(phase = ConstructionPhase.PAUSED,
+                failure = "platform-edge-obstructed"))
+            s.cities[0] = paused
+            val soil = s.world.getBlockAt(1, 66, 0)
+            val cover = s.world.getBlockAt(1, 67, 0)
+            val side = s.world.getBlockAt(1, 66, 1)
+            fun proof(source: CivPlacementPlan = plan) =
+                s.subject.checkPausedEarthwork(source, city.owner, listOf(cut), 1).also { s.scheduler.tick() }
+
+            soil.type = Material.DIRT
+            completed(proof()) shouldBe Unit
+            for (material in listOf(Material.SNOW, Material.SHORT_GRASS, Material.FERN)) {
+                cover.type = material
+                completed(proof()) shouldBe Unit
+                cover.type shouldBe material
+                val unsigned = plan.copy(terrain = original.terrain.copy(platformEdgeCells = setOf(cut.position)))
+                failureReason(proof(unsigned)) shouldBe "platform-edge-obstructed"
+                cover.type shouldBe material
+            }
+            cover.type = Material.GRAVEL
+            failureReason(proof()) shouldBe "platform-edge-obstructed"
+            cover.type shouldBe Material.GRAVEL
+            cover.type = Material.AIR
+            for (material in listOf(Material.WATER, Material.WALL_TORCH)) {
+                side.type = material
+                failureReason(proof()) shouldBe "platform-edge-obstructed"
+                side.type shouldBe material
+            }
+            side.type = Material.AIR
+            soil.type shouldBe Material.DIRT
+            soil.type = Material.BRICKS
+            failureReason(proof()) shouldBe "world-changed"
+            soil.type shouldBe Material.BRICKS
+            soil.type = Material.AIR
+            failureReason(proof()) shouldBe "world-changed"
+            soil.type = Material.DIRT
+            failureReason(proof(original)) shouldBe "world-changed"
+            s.cities.single() shouldBe paused
         }
     }
 
