@@ -53,6 +53,7 @@ internal object CivsStreetFinish {
             }
         }
         val lanes = linkedMapOf<Long, Lane>()
+        val flat = if (window.throughEntries == true) hashMapOf<Long, CivRoadUpkeep?>() else null
         for (job in CivsRoadCurb.streetJobs(network.jobs)) {
             if (job.after != CivsStreetStairs.PATH || job.route == null || job.stairRow != null || job.routeOverride != null ||
                 job.hall != null || job.junction != null || job.wallCleanup != null || job.forkPartner != null ||
@@ -67,6 +68,9 @@ internal object CivsStreetFinish {
             val capture = access.sharedRoadCaptures[job.source.id] ?: continue
             if (profiles[job.source.id]?.get(key) != p || key in blocked ||
                 access.reservedFortificationPorts.any { CivsAutonomousGeometry.horizontalContains(it, p) }) continue
+            // A flat target alone does not authorise a write. Its owner and the paid
+            // street are checked independently at a turn. Duplicate jobs are ambiguous.
+            if (flat != null && treads == null) flat[key] = if (key in flat) null else job
             val donor = donors[p]
             var refit = refits[capture.capture]
             var wings: List<CivPosition>? = null
@@ -95,6 +99,16 @@ internal object CivsStreetFinish {
                 if (k in blocked || wing?.floor != p || wing.owner != lane.bed || wing.bed != lane.bed ||
                     wing.treads != null || wing.refit != null) blocked += key
             }
+        }
+        if (flat != null) for (house in access.sharedRoadCaptures.values) {
+            if (house.source.type != BuildingType.HOUSE || house.capture !in refits) continue
+            val turn = CivsStreetPassage.prove(city, house, access, profiles, flat, plans) ?: continue
+            val key = civsTerrainKey(turn.centre.x, turn.centre.z)
+            if (key in lanes || turn.row.any { civsTerrainKey(it.x, it.z) in blocked }) continue
+            // Only admit the missing middle. Existing pages still decide whether
+            // either side can be paved. Otherwise both must already be paths.
+            lanes[key] = Lane(turn.centre, house.capture, turn.donor, refit = turn.proof,
+                wings = listOf(turn.row.first(), turn.row.last()))
         }
         val front = CivsAutonomousGeometry.frontage(hall)
         val x = exit.x + front.x * CivsTownStreets.CROSS

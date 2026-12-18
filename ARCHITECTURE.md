@@ -430,6 +430,19 @@ Finish that side first and preview the junction again. Earlier receipts
 omit `sharedEntries` and retain their page order. Recovery of a receipt
 with this flag requires 0.1.425 or later.
 
+Since 0.1.428 a fresh STREET page can distinguish a second house walking
+along the avenue from a second builder claiming the same ground. At a turn
+two to four blocks from a refitted house, require a single signed bed across
+the whole row. Each through route must keep the same five straight, level
+centreline positions in both the original and paid profiles. A grade change
+elsewhere may remain in effect. Bind all participating plans, buildings and
+routes to the preview. Exclude new work, occupied columns, stairs, water,
+gates and other doorways. Only the middle can gain eligibility. Keep both
+side lanes as witnesses unless the same transaction finishes them separately.
+This explicit repair adds no simulation scans and consumes no extra stock or
+currency before or after the change. Older pages omit `throughEntries` and
+keep their indices and proofs. Recover new receipts with 0.1.428 or later.
+
 Since 0.1.426 the builder clears rooted plants directly over a planned,
 level andesite sidewalk. The existing column scan has both plant halves.
 It checks the cover for removal, reserves room for the entire column and
@@ -503,9 +516,23 @@ acknowledges one group. Count `platform_edge_repaired` or, after recovery,
 On startup, a paused `platform-edge-obstructed` order gets one read-only
 probe of the retained batch. Resume only if the next pending cut or fill
 belongs to that signed edge and passes the current world checks. A dry
-path or lower tread beside a cut must match its recorded route and height.
+path or lower tread normally matches its recorded route and height.
 The probe keeps the original payment and work cursor. The last obstructing
 face and material are available through `debug stalls` for that paused batch.
+
+Since 0.1.428 a reserved bank cut followed immediately by signed turf may
+also run beside a different street. A dry path must stand on its own solid
+ground with air above. Its column must be outside the route and all planned
+work. Stairs and mismatched grades remain protected. Check all neighbours
+and the lower turf bed before continuing. Only an obstructed batch builds
+the temporary footprint, checking at most 128 plan entries per scan step.
+An isolated layer of snow over that soil, inside the accepted bounds and
+clear of other targets, can be removed with the usual permission checks.
+The source of the layer cannot be inferred. No other unplanned cover qualifies.
+Clear snow on a separate tick without advancing progress, then recheck the
+cut. Only finish the signed turf with a snow-free top if the space above
+is clear. The probe never writes, and replay uses the same reservation,
+stock and work count. No new player currency or additional materials apply.
 
 During road projection, compare optional height changes with both the
 original walk and the last paid route, including linked owners. A proposal

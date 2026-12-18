@@ -835,6 +835,10 @@ class CivsWorld(
         private var regrownPrefix = false
         private var paidReplay = false
         private var retryCut = false
+        private val protectedFloors: Set<CivPosition>
+        private var bank: CivsBankClearance? = null
+        private var turfProven = false
+        private var clearedSnowAt = -1
         private var changed = 0
         private var unchanged = 0
 
@@ -842,8 +846,8 @@ class CivsWorld(
             requireCivs(terraform.blocks.size in 1..CivsStore.MAX_PLAN_BLOCKS &&
                 plan.blocks.size.toLong() + terraform.blocks.size <= CivsStore.MAX_PLAN_BLOCKS &&
                 terrainStart >= 0 && terrainStart.toLong() + cells.size <= terraform.blocks.size, "invalid-plan")
-            val protected = civsValidatePaidGateFloors(plan)
-            requireCivs(cells.none { it.position in protected }, "invalid-plan")
+            protectedFloors = civsValidatePaidGateFloors(plan)
+            requireCivs(cells.none { it.position in protectedFloors }, "invalid-plan")
             requireTerrainRoute(terraform.route, building, allowManualFoundation = true)
         }
         override fun validateIdentity(city: Settlement?) {
@@ -870,6 +874,7 @@ class CivsWorld(
                 return
             }
             if (index == cells.size) return completeBatch()
+            if (bank?.advance() == false) return
             val checkingGate = paidGateCursor < paidGateFloors.size * 3
             // Check builder presence before the proof and again before the write, not on each proof cell.
             if (canAdvance != null && (!checkingGate || paidGateCursor == 0) && !canAdvance()) {
@@ -896,10 +901,21 @@ class CivsWorld(
             var turfChanged = false
             val applied = if (cell.position in terraform.platformEdgeCells.orEmpty()) {
                 val current = block.blockData.asString
-                val done = edgeAlreadyApplied(block, current, cell, paid = paidReplay)
+                val done = edgeAlreadyApplied(block, current, cell, paid = paidReplay) &&
+                    !exposedSnowyTurf(cell, current)
                 turfChanged = current != cell.before && current != cell.after
                 if (!done) {
+                    // This proof is valid only for this native step. Clearing snow yields a tick.
+                    turfProven = false
+                    if (index == clearedSnowAt && !paidTurfCut(block)) rejectAt("world-changed", block)
                     edgeObstacle(block, after.material, inspectCutTop = true, route = terraform.route)?.let { obstacle ->
+                        if (bank == null && (obstacle.material == Material.DIRT_PATH ||
+                            obstacle.face == BlockFace.UP && obstacle.material == Material.SNOW) &&
+                            paidTurfCut(block)) {
+                            bank = CivsBankClearance(plan, cells, protectedFloors)
+                            retryCut = true
+                            return
+                        }
                         if (after.material.isAir && obstacle.face == BlockFace.UP && renewCutClearance(block, cell, after)) return
                         rejectEdge(block, obstacle)
                     }
@@ -939,20 +955,100 @@ class CivsWorld(
             onPlaced(cell)
             if (index == cells.size) completeBatch()
         }
-        /** Only the preceding, signed edit directly above can be repeated. This also covers a
-         * batch boundary. Re-prove both positions and spend a tick without advancing the order. */
+        /** Native writes leave physics off. Finish the planned grass state after
+         * clearing the signed cell above it, including on the next paid slice. */
+        private fun exposedSnowyTurf(cell: CivPlanBlock, current: String): Boolean {
+            if (current != "minecraft:grass_block[snowy=true]" || cell.after != CivsEntrancePath.GRASS ||
+                !paidReplay || plan.adminPlacement || terraform.route.isEmpty()) return false
+            val prior = terraform.blocks.getOrNull(terrainStart + index - 1) ?: return false
+            return prior.after == "minecraft:air" && prior.position == cell.position.copy(y = cell.position.y + 1) &&
+                prior.position in terraform.platformEdgeCells.orEmpty() && read(prior.position).type == Material.AIR
+        }
+
+        /** The last cut and turf may straddle a batch boundary. */
+        private fun nextTurf(): CivPlanBlock? {
+            val next = terraform.blocks.getOrNull(terrainStart + index + 1) ?: return null
+            val p = cells[index].position
+            val q = next.position
+            if (next.after != CivsEntrancePath.GRASS || q.x != p.x || q.z != p.z || q.y != p.y - 1 ||
+                q !in terraform.platformEdgeCells.orEmpty() || q in protectedFloors ||
+                parse(next.before).material !in CivsTerrainPolicy.PLATFORM_EDGE_GROUND) return null
+            return next
+        }
+
+        /** After a restart a cleared snow layer leaves no trace. Reuse the ordinary
+         * downward read to guard the following turf even if the path has also gone. */
+        override fun checkCutBase(below: Block) {
+            if (!paidReplay || turfProven) return
+            val next = nextTurf() ?: return
+            if (below.y != next.position.y) return
+            if (below.type !in CivsTerrainPolicy.PLATFORM_EDGE_GROUND) rejectAt("world-changed", below)
+            edgeAlreadyApplied(below, below.blockData.asString, next)
+        }
+
+        /** A new exception requires the exact reserved cut and a sound turf bed. */
+        private fun paidTurfCut(block: Block): Boolean {
+            val cut = cells[index]
+            val p = cut.position
+            if (block.x != p.x || block.y != p.y || block.z != p.z) return false
+            if (turfProven) return true
+            if (cut.after != "minecraft:air" || !paidReplay || plan.adminPlacement || terraform.route.isEmpty() ||
+                building.type.isInfrastructure || building.type == BuildingType.DECORATION ||
+                building.type == BuildingType.PLAN_BOARD ||
+                CivsAutonomousGeometry.horizontalContains(building.bounds, p) ||
+                cut.before != "minecraft:dirt" && parse(cut.before).material != Material.GRASS_BLOCK ||
+                block.type != Material.DIRT && block.type != Material.GRASS_BLOCK &&
+                    block.blockData.asString != CivsPlatformEdge.THIN_SNOW) return false
+            val order = currentCity()?.construction ?: return false
+            if (order.payment?.reservedBatch != order.workDone || exactTerrainSource(cut, terraform.route) ||
+                !CivPerimeterCapture(plan.id, plan.capturedSha256 ?: return false).valid()) return false
+            val next = nextTurf() ?: return false
+            if (civsTerrainKey(p.x, p.z) in roadFloors(terraform.route)) return false
+            checkTerrainTarget(next, terraform)
+            val below = read(next.position)
+            if (below.type !in CivsTerrainPolicy.PLATFORM_EDGE_GROUND || !fullTerraformSupport(below)) return false
+            checkTerraformBlock(below, parse(next.after), acceptedPlan = true, route = terraform.route)
+            val state = below.blockData.asString
+            if (!edgeAlreadyApplied(below, state, next) || state == "minecraft:grass_block[snowy=true]")
+                edgeObstacle(below, Material.GRASS_BLOCK, inspectCutTop = true, route = terraform.route)
+                    ?.let { rejectEdge(below, it) }
+            turfProven = true
+            return true
+        }
+
+        override fun independentPath(cut: Block, side: CivPosition): Boolean {
+            val proof = bank ?: return false
+            val key = civsTerrainKey(side.x, side.z)
+            if (!proof.freeColumn(key) || key in roadFloors(terraform.route) ||
+                !paidTurfCut(cut)) return false
+            val above = side.copy(y = side.y + 1)
+            val below = side.copy(y = side.y - 1)
+            if (read(above).type != Material.AIR) return false
+            val support = read(below)
+            return support.type in CivsTerrainPolicy.PLATFORM_EDGE_GROUND && fullTerraformSupport(support)
+        }
+
+        /** Repeat a signed clearance or displace one thin layer above a paid turf
+         * cut. Prove both positions and spend a tick without advancing the order. */
         private fun renewCutClearance(block: Block, cut: CivPlanBlock, air: BlockData): Boolean {
-            val previous = terraform.blocks.getOrNull(terrainStart + index - 1) ?: return false
-            if (previous.after != "minecraft:air" || previous.position != cut.position.copy(y = cut.position.y + 1) ||
-                previous.position !in terraform.platformEdgeCells.orEmpty() || previous.position == building.control) return false
-            val top = read(previous.position)
+            val p = cut.position.copy(y = cut.position.y + 1)
+            if (p == building.control) return false
+            val previous = terraform.blocks.getOrNull(terrainStart + index - 1)?.takeIf {
+                it.after == "minecraft:air" && it.position == p && p in terraform.platformEdgeCells.orEmpty()
+            }
+            val top = read(p)
             if (!CivsAutonomousTerraform.hallCover(top.blockData.asString)) return false
+            if (previous == null && (bank?.freeTop(p) != true || !terraform.bounds.contains(p.x, p.y, p.z) ||
+                block.type != Material.DIRT && block.type != Material.GRASS_BLOCK || index == clearedSnowAt ||
+                top.blockData.asString != CivsPlatformEdge.THIN_SNOW || !paidTurfCut(block) ||
+                canAdvance == null && currentCity()?.construction?.failure != "platform-edge-obstructed")) return false
             edgeObstacle(block, Material.AIR, inspectCutTop = false, route = terraform.route)?.let { rejectEdge(block, it) }
             edgeObstacle(top, Material.AIR, inspectCutTop = true, route = terraform.route)?.let { rejectEdge(top, it, cover = true) }
-            checkTerrainTarget(previous, terraform)
-            checkTerraformBlock(top, air, acceptedPlan = true)
+            if (previous != null) checkTerrainTarget(previous, terraform)
+            checkTerraformBlock(top, air, acceptedPlan = previous != null)
             if (canAdvance == null) finish(Unit)
             else {
+                if (previous == null) clearedSnowAt = index
                 writeObservedBlock(top, air)
                 changed++
                 blockedTick = tickSequence

@@ -362,6 +362,11 @@ internal abstract class CivsWorldScan<T>(
             ((if (cover) "cover-" else "") + obstacle.face.name.lowercase() + "-" + obstacle.cause +
                 (obstacle.material?.let { "-" + it.name.lowercase() } ?: ""))))
 
+    /** A paid turf cut may independently prove a neighbouring street. Never
+     * accept an exception for capture, a different grade or a detached stair. */
+    protected open fun independentPath(cut: Block, side: CivPosition): Boolean = false
+    protected open fun checkCutBase(below: Block) = Unit
+
     /** Reuse the failing read for diagnostics. A missing witness never loads its chunk. */
     protected fun edgeObstacle(block: Block, after: Material, inspectCutTop: Boolean,
         route: List<CivPosition>): EdgeObstacle? {
@@ -371,6 +376,7 @@ internal abstract class CivsWorldScan<T>(
                 return EdgeObstacle(face, null, "unavailable")
             val neighbor = read(at)
             val type = neighbor.type
+            if (face == BlockFace.DOWN && after.isAir) checkCutBase(neighbor)
             if (type.isAir) continue
             val data = neighbor.blockData
             if (neighbor.isLiquid || (data as? Waterlogged)?.isWaterlogged == true || type in PLATFORM_EDGE_AQUATIC)
@@ -385,12 +391,13 @@ internal abstract class CivsWorldScan<T>(
                 // Rooted flowers beside another plant cannot be attached to its side.
                 if (CivsCurbPlants.grounded(data.asString) && CivsCurbPlants.grounded(block.blockData.asString)) continue
                 // A dry tread on the retained grade does not attach to this cut. Never use it as
-                // support or replace it. The same block above the cut or off the route still vetoes it.
+                // support or replace it. A block above the cut still vetoes it.
                 val road = type == Material.DIRT_PATH || civsRetainedRouteStep(data) && CivsRoadMaintenance.surface(data.asString)
                 if (!road) return EdgeObstacle(face, type, "side")
                 val onGrade = if (profiledRoute === route) roadFloors[civsTerrainKey(at.x, at.z)] == at
                     else CivsAutonomousTerraform.roadProfileContains(route, at)
-                if (!onGrade) return EdgeObstacle(face, type, "off-grade")
+                if (!onGrade && !(type == Material.DIRT_PATH && independentPath(block, at)))
+                    return EdgeObstacle(face, type, "off-grade")
             }
         }
         return null

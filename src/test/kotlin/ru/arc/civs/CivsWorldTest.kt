@@ -1879,6 +1879,226 @@ class CivsWorldTest : FunSpec({
         }
     }
 
+    test("paid final bank cuts next to another street recover a snowfall without touching the street or counting it twice") {
+        bankScenario { s ->
+            val cut = CivPlanBlock(CivPosition(1, 66, 0), "minecraft:dirt", "minecraft:air")
+            val turf = CivPlanBlock(CivPosition(1, 65, 0), "minecraft:dirt", CivsEntrancePath.GRASS)
+            val work = listOf(cut, turf)
+            val original = worldTerraformPlan(s, work, worldBuilding(worldBox(0, 0)).copy(type = BuildingType.CRUSHER))
+            val ground = requireNotNull(original.terrain)
+            val terrain = ground.copy(platformEdgeCells = work.mapTo(hashSetOf()) { it.position },
+                bounds = ground.bounds.copy(max = ground.bounds.max.copy(y = 67)))
+            val plan = original.copy(capturedSha256 = "e".repeat(64), terrain = terrain)
+            val city = worldTerraformCity(s, plan)
+            val order = requireNotNull(city.construction).copy(payment = CivConstructionPayment(reservedBatch = 0))
+            val active = city.copy(construction = order)
+            val paused = city.copy(construction = order.copy(phase = ConstructionPhase.PAUSED, failure = "platform-edge-obstructed"))
+            fun at(y: Int, z: Int = 0) = s.world.getBlockAt(1, y, z)
+            val road = at(66, 1)
+            val base = at(65, 1)
+            val soil = at(66)
+            val cap = at(65)
+            val top = at(67)
+            val events = mutableListOf<CivPlanBlock>()
+            fun probe(source: CivPlacementPlan = plan) =
+                s.subject.checkPausedEarthwork(source, city.owner, work, 0).also { s.scheduler.tick() }
+            fun run() = s.subject.applyTerraform(plan, city.owner, work, 0, { true }, events::add)
+            fun reset() {
+                s.cities[0] = paused
+                soil.type = Material.DIRT
+                cap.type = Material.DIRT
+                top.type = Material.SNOW
+                base.type = Material.DIRT
+                road.type = Material.DIRT_PATH
+                events.clear()
+            }
+
+            reset()
+            completed(probe()) shouldBe Unit
+            s.cities.single() shouldBe paused
+            top.type shouldBe Material.SNOW
+            soil.type shouldBe Material.DIRT
+            s.cities[0] = active
+            val live = run()
+            s.scheduler.tick()
+            top.type shouldBe Material.AIR
+            soil.type shouldBe Material.DIRT
+            events shouldBe emptyList()
+            s.scheduler.tick()
+            soil.type shouldBe Material.AIR
+            events shouldBe listOf(cut)
+            s.scheduler.tick()
+            completed(live) shouldBe Unit
+            events shouldBe work
+            cap.type shouldBe Material.GRASS_BLOCK
+            road.type shouldBe Material.DIRT_PATH
+            base.type shouldBe Material.DIRT
+
+            // The same reserved slice resumes after an interrupted write and a second snowfall.
+            events.clear()
+            s.cities[0] = paused
+            cap.setBlockData(Bukkit.createBlockData("minecraft:grass_block[snowy=true]"), false)
+            soil.type = Material.SNOW
+            completed(probe()) shouldBe Unit
+            soil.type shouldBe Material.SNOW
+            s.cities[0] = active
+            val replay = run()
+            repeat(2) { s.scheduler.tick() }
+            completed(replay) shouldBe Unit
+            events shouldBe work
+            soil.type shouldBe Material.AIR
+            road.type shouldBe Material.DIRT_PATH
+            cap.blockData.asString shouldBe CivsEntrancePath.GRASS
+
+            // A snowfall after the cut and before a later turf slice is still visible.
+            soil.type = Material.SNOW
+            cap.setBlockData(Bukkit.createBlockData("minecraft:grass_block[snowy=true]"), false)
+            val fresh = s.subject.applyTerraform(plan, city.owner, listOf(turf), 1, { true }, {})
+            s.scheduler.tick()
+            completed(fresh) shouldBe Unit
+            cap.blockData.asString shouldBe "minecraft:grass_block[snowy=true]"
+            soil.type shouldBe Material.SNOW
+
+            // All four sides and the support must pass even after one neighbour matched.
+            for ((target, bad) in listOf(top to Material.FERN, top to Material.GRAVEL, base to Material.AIR,
+                base to Material.WATER, cap to Material.AIR, cap to Material.BRICKS, road to Material.OAK_STAIRS,
+                at(66, -1) to Material.WALL_TORCH, at(67, 1) to Material.STONE,
+                at(68) to Material.DIRT, at(65, -1) to Material.WATER, s.world.getBlockAt(0, 66, 0) to Material.WATER)) {
+                reset()
+                target.type = bad
+                probe().isCompletedExceptionally shouldBe true
+                target.type shouldBe bad
+                soil.type shouldBe Material.DIRT
+                target.type = Material.AIR
+            }
+            reset()
+            top.setBlockData(Bukkit.createBlockData("minecraft:snow[layers=2]"), false)
+            probe().isCompletedExceptionally shouldBe true
+            top.blockData.asString shouldBe "minecraft:snow[layers=2]"
+            reset()
+            soil.type = Material.SNOW
+            probe().isCompletedExceptionally shouldBe true
+            top.type shouldBe Material.SNOW
+            soil.type shouldBe Material.SNOW
+            reset()
+            val over = CivPlanBlock(CivPosition(1, 67, 0), "minecraft:air", "minecraft:torch")
+            val under = CivPlanBlock(CivPosition(1, 64, 1), "minecraft:air", "minecraft:dirt")
+            for (bad in listOf(plan.copy(terrain = terrain.copy(platformEdgeCells = setOf(cut.position))),
+                plan.copy(terrain = terrain.copy(bounds = ground.bounds)), plan.copy(capturedSha256 = null),
+                plan.copy(blocks = plan.blocks + over), plan.copy(blocks = plan.blocks + under),
+                plan.copy(terrain = terrain.copy(blocks = work + under)),
+                plan.copy(terrain = terrain.copy(blocks = work + over)))) {
+                probe(bad).isCompletedExceptionally shouldBe true
+                top.type shouldBe Material.SNOW
+            }
+            s.cities[0] = paused.copy(construction = paused.construction!!.copy(payment = CivConstructionPayment()))
+            probe().isCompletedExceptionally shouldBe true
+            s.cities[0] = active
+            val interrupted = run()
+            s.scheduler.tick()
+            top.type shouldBe Material.AIR
+            base.type = Material.WATER
+            s.scheduler.tick()
+            failureReason(interrupted) shouldBe "platform-edge-obstructed"
+            soil.type shouldBe Material.DIRT
+            events shouldBe emptyList()
+            road.type shouldBe Material.DIRT_PATH
+            reset()
+            s.cities[0] = active
+            road.type = Material.AIR
+            val brokenTurf = run()
+            s.scheduler.tick()
+            top.type shouldBe Material.AIR
+            cap.type = Material.AIR
+            s.scheduler.tick()
+            failureReason(brokenTurf) shouldBe "world-changed"
+            soil.type shouldBe Material.DIRT
+            events shouldBe emptyList()
+
+            // A new scan has no in-memory clearance marker. The signed lower cell
+            // still has to be intact after a restart, even if the road disappeared.
+            cap.type = Material.BRICKS
+            val afterStop = run()
+            s.scheduler.tick()
+            failureReason(afterStop) shouldBe "world-changed"
+            soil.type shouldBe Material.DIRT
+            events shouldBe emptyList()
+
+            reset()
+            s.cities[0] = active
+            val justCut = s.subject.applyTerraform(plan, city.owner, listOf(cut), 0, { true }, events::add)
+            repeat(2) { s.scheduler.tick() }
+            completed(justCut) shouldBe Unit
+            events shouldBe listOf(cut)
+            cap.type shouldBe Material.DIRT
+            val justTurf = s.subject.applyTerraform(plan, city.owner, listOf(turf), 1, { true }, events::add)
+            s.scheduler.tick()
+            completed(justTurf) shouldBe Unit
+            events shouldBe work
+            cap.type shouldBe Material.GRASS_BLOCK
+        }
+    }
+
+    test("a partly landed ten-cell crusher batch restores four turf edges after snow and a fresh scan") {
+        bankScenario { s ->
+            val base = worldBuilding(worldBox(0, 0)).copy(type = BuildingType.CRUSHER,
+                bounds = worldBox(0, 0).copy(max = CivPosition(0, 64, 4)))
+            val cells = (0..4).flatMap { z ->
+                listOf(CivPlanBlock(CivPosition(1, 66, z), if (z <= 1) "minecraft:dirt" else CivsEntrancePath.GRASS, "minecraft:air"),
+                    CivPlanBlock(CivPosition(1, 65, z), if (z == 1) "minecraft:stone" else "minecraft:dirt", CivsEntrancePath.GRASS))
+            }
+            val original = worldTerraformPlan(s, cells, base)
+            val ground = requireNotNull(original.terrain)
+            val terrain = ground.copy(platformEdgeCells = cells.mapTo(hashSetOf()) { it.position },
+                bounds = ground.bounds.copy(max = ground.bounds.max.copy(y = 67)))
+            // A large, unrelated schematic makes the negative footprint span several scan steps.
+            val plan = original.copy(capturedSha256 = "f".repeat(64), terrain = terrain, blocks = (0..512).map {
+                CivPlanBlock(CivPosition(8 + it % 8, 64 + it / 64, it / 8 % 8), "minecraft:air", "minecraft:oak_planks")
+            })
+            val city = worldTerraformCity(s, plan)
+            val order = requireNotNull(city.construction).copy(workDone = 424, workRequired = 1019,
+                payment = CivConstructionPayment(reservedBatch = 424))
+            s.cities[0] = city.copy(construction = order.copy(phase = ConstructionPhase.PAUSED, failure = "platform-edge-obstructed"))
+            fun at(x: Int, y: Int, z: Int) = s.world.getBlockAt(x, y, z)
+            for (z in 0..4) {
+                at(1, 65, z).type = if (z <= 1) Material.GRASS_BLOCK else Material.DIRT
+                at(1, 66, z).type = when (z) { 0 -> Material.AIR; 1 -> Material.SNOW; else -> Material.GRASS_BLOCK }
+                if (z >= 2) at(1, 67, z).type = Material.SNOW
+                at(2, 65, z).type = if (z == 1) Material.STONE else Material.DIRT
+                at(2, 66, z).type = Material.DIRT_PATH
+            }
+            val late = plan.copy(blocks = plan.blocks + CivPlanBlock(CivPosition(2, 62, 1), "minecraft:air", "minecraft:stone"))
+            val conflict = s.subject.checkPausedEarthwork(late, city.owner, cells, 0)
+            repeat(3) { s.scheduler.tick() }
+            failureReason(conflict) shouldBe "platform-edge-obstructed"
+            at(1, 66, 1).type shouldBe Material.SNOW
+            val probe = s.subject.checkPausedEarthwork(plan, city.owner, cells, 0)
+            repeat(3) { s.scheduler.tick() }
+            completed(probe) shouldBe Unit
+            at(1, 66, 1).type shouldBe Material.SNOW
+            s.cities[0] = city.copy(construction = order)
+            val progress = mutableListOf<CivPlanBlock>()
+            fun run() = s.subject.applyTerraform(plan, city.owner, cells, 0, { true }, progress::add)
+            val live = run()
+            repeat(18) { s.scheduler.tick() }
+            completed(live) shouldBe Unit
+            progress shouldBe cells
+            progress.clear()
+            val replay = run()
+            repeat(12) { s.scheduler.tick() }
+            completed(replay) shouldBe Unit
+            progress shouldBe cells
+            for (z in 0..4) {
+                at(1, 65, z).type shouldBe Material.GRASS_BLOCK
+                at(1, 66, z).type shouldBe Material.AIR
+                at(1, 67, z).type shouldBe Material.AIR
+                at(2, 65, z).type shouldBe if (z == 1) Material.STONE else Material.DIRT
+                at(2, 66, z).type shouldBe Material.DIRT_PATH
+            }
+            s.cities.single().construction shouldBe order
+        }
+    }
+
     test("a cap returning after its paid cut is cleared before the next block without a second progress event") {
         worldScenario(collisionWorld = true) { s ->
             val top = CivPlanBlock(CivPosition(1, 67, 0), "minecraft:short_grass", "minecraft:air")
@@ -3922,6 +4142,11 @@ private class WorldScenario(val paper: MockBukkitTestRuntime, collisionWorld: Bo
 
 private fun worldScenario(collisionWorld: Boolean = false, action: (WorldScenario) -> Unit) = failOnUnsupportedMockBukkitOperation {
     MockBukkitTestRuntime.open().use { paper -> WorldScenario(paper, collisionWorld).use(action) }
+}
+
+/** Pinned MockBukkit needs the existing worksite parser for explicit snow layer counts. */
+private fun bankScenario(action: (WorldScenario) -> Unit) = failOnUnsupportedMockBukkitOperation {
+    MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use { WorldScenario(it, collisionWorld = true).use(action) }
 }
 
 /** Same root/barrel/soil heights as the captured native FORESTER column; all cuts have original natural canopy proof. */

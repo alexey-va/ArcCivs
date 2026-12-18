@@ -405,7 +405,8 @@ class CivsCommand(
                     slope = true.takeIf { slope }, landings = true.takeIf { face == CivPlatformEdgeFace.STREET },
                     sharedRoutes = true.takeIf { face == CivPlatformEdgeFace.STREET }, snow = true.takeIf { snow },
                     retainedOwners = true.takeIf { face == CivPlatformEdgeFace.STREET },
-                    sharedEntries = true.takeIf { face == CivPlatformEdgeFace.STREET })
+                    sharedEntries = true.takeIf { face == CivPlatformEdgeFace.STREET },
+                    throughEntries = true.takeIf { face == CivPlatformEdgeFace.STREET })
                 if (local) {
                     val counts = if (mode == "confirm") args[windowSize + 1].toInt() to args[windowSize + 2].toInt() else null
                     attempt = streetReview.begin(sender as ConsoleCommandSender, requireNotNull(number),

@@ -17,7 +17,9 @@ data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, 
     // Preserve the original order of every STREET page saved before refitted plots were eligible.
     val retainedOwners: Boolean? = null,
     // Preserve the exact lane order and digest of already signed refit-only pages.
-    val sharedEntries: Boolean? = null) {
+    val sharedEntries: Boolean? = null,
+    // Older pages omit shared junctions whose through street also serves other plots.
+    val throughEntries: Boolean? = null) {
     internal val roadBank: Boolean get() = slope == true
     internal val terrace: Boolean get() = streetCut == true
     internal val apron: Boolean get() = face == CivPlatformEdgeFace.APRON
@@ -85,6 +87,7 @@ data class CivPlatformEdgeWindow(val face: CivPlatformEdgeFace, val first: Int, 
     internal fun check(building: CivBuilding) {
         edgeRequire(landings == null || landings && finishStreet, "platform-edge-window")
         edgeRequire(sharedRoutes == null || sharedRoutes && landings == true && finishStreet, "platform-edge-window")
+        edgeRequire(throughEntries == null || throughEntries && sharedEntries == true, "platform-edge-window")
         edgeRequire(sharedEntries == null || sharedEntries && retainedOwners == true, "platform-edge-window")
         edgeRequire(retainedOwners == null || retainedOwners && sharedRoutes == true, "platform-edge-window")
         edgeRequire(snow == null || snow && sharedRoutes == true &&

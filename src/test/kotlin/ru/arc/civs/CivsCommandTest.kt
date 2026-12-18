@@ -217,7 +217,7 @@ class CivsCommandTest : FunSpec({
         run(street)
         run(pave)
         windows.size shouldBe 7
-        windows.takeLast(2) shouldBe List(2) { CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95, landings = true, sharedRoutes = true, retainedOwners = true, sharedEntries = true) }
+        windows.takeLast(2) shouldBe List(2) { CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 95, landings = true, sharedRoutes = true, retainedOwners = true, sharedEntries = true, throughEntries = true) }
         val slope = arrayOf("repair-platform-edge", "preview", "name:Auto2", "type:TOWN_HALL", "south", "32", "47", "slope")
         val cut = (slope + proof).also { it[1] = "apply" }
         router.onCommand(player, cmd, "civs", cut)
@@ -233,7 +233,7 @@ class CivsCommandTest : FunSpec({
         run((snow + proof).also { it[1] = "apply" })
         windows.size shouldBe 11
         windows.takeLast(2) shouldBe List(2) {
-            CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 63, landings = true, sharedRoutes = true, snow = true, retainedOwners = true, sharedEntries = true)
+            CivPlatformEdgeWindow(CivPlatformEdgeFace.STREET, 0, 63, landings = true, sharedRoutes = true, snow = true, retainedOwners = true, sharedEntries = true, throughEntries = true)
         }
         calls.takeLast(2) shouldBe listOf(Triple(town.id, plot.id, null), Triple(town.id, plot.id, proof))
     }
