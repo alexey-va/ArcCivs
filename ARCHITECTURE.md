@@ -325,6 +325,12 @@ Landings remain level where a complete stair row cannot be proved. The hall
 approach removes immediate reversals in walking routes before checking the
 shared junction. No background pass redraws a finished street.
 
+For an intact ordinary dirt path outside the building, the upkeep probe reads
+the surface material and checks all four blocks overhead. Clear air needs no
+block state strings. Any obstruction goes through the usual clearance checks
+with its exact state. Flights, shared gates, forks and forecourts keep their
+full checks. No probe result survives the call.
+
 An additional building may share a stair landing when its saved route proves
 the same approaches, direction and three walking lanes. A transverse turn or
 a missing capture blocks that work. Rebuild the same target from all current

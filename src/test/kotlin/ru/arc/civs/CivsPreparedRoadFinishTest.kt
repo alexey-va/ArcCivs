@@ -10,6 +10,47 @@ import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.util.UUID
 
 class CivsPreparedRoadFinishTest : FunSpec({
+    test("a clear path probes only its floor and headroom but grass and obstructions still change the result") {
+        val h = PreparedRoadFinishFixture()
+        MockBukkitTestRuntime.open().use { paper ->
+            val reads = mutableListOf<Int>()
+            val world = object : CivsWorksiteWorldFixture("road-probes") {
+                override fun getBlockAt(x: Int, y: Int, z: Int) = super.getBlockAt(x, y, z).also { reads += y }
+            }.also(paper.server::addWorld)
+            for (x in -1..1) for (z in -1..1) world.loadChunk(x, z)
+            val city = h.city.copy(worldId = world.uid)
+            val target = h.target.copy(worldId = world.uid)
+            val p = target.floor
+            val road = CivsRoadWorld(paper.createSimplePlugin("RoadProbes"), { listOf(city) },
+                { _, _, _ -> true }, { false })
+            var healthy = 0
+            fun probe() = road.captureRoadUpkeep(city, h.worker, target, null, emptySet(), null) { healthy++ }
+            val floor = world.getBlockAt(p.x, p.y, p.z)
+            val grass = world.getBlockAt(p.x, p.y + 1, p.z)
+            val high = world.getBlockAt(p.x, p.y + CivsRoadMaintenance.MAX_CLEARANCE, p.z)
+            floor.type = Material.DIRT_PATH
+            reads.clear()
+            probe() shouldBe null
+            healthy shouldBe 1
+            reads shouldBe (p.y..p.y + CivsRoadMaintenance.MAX_CLEARANCE).toList()
+
+            high.type = Material.OAK_PLANKS
+            probe() shouldBe null
+            healthy shouldBe 1
+            high.type = Material.AIR
+            grass.type = Material.SHORT_GRASS
+            requireNotNull(probe()).changes shouldBe listOf(
+                CivPlanBlock(p.copy(y = p.y + 1), "minecraft:short_grass", "minecraft:air"))
+            healthy shouldBe 1
+            grass.type shouldBe Material.SHORT_GRASS
+            grass.type = Material.AIR
+            floor.type = Material.COARSE_DIRT
+            requireNotNull(probe()).changes shouldBe listOf(
+                CivPlanBlock(p, "minecraft:coarse_dirt", "minecraft:dirt_path"))
+            healthy shouldBe 1
+        }
+    }
+
     test("a captured side lane can finish after the centre without another charge for the path") {
         val shoulder = CivPosition(1, 63, 1)
         val h = PreparedRoadFinishFixture(recorded = shoulder) { it == shoulder }

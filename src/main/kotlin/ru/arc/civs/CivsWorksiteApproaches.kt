@@ -477,7 +477,7 @@ internal class CivsWorksiteApproaches(
             if (shaft != null && (kotlin.math.abs(p.x.toLong() - shaft.x) > 1 ||
                     kotlin.math.abs(p.z.toLong() - shaft.z) > 1)) { nextPosition(); continue }
             if (!city.contains(p.x, p.z) || !citizenControlClear(city, p) || context.locked(city.worldId, p) ||
-                civsProtectedBuildings(city).any { (!allowOwn || it.id != building.id) && worksiteProtectedByBuilding(building, it, p, 1) })
+                civsAnyProtectedBuilding(city) { (!allowOwn || it.id != building.id) && worksiteProtectedByBuilding(building, it, p, 1) })
                 { nextPosition(); continue }
             if (context.spotChecksRemaining <= 0) return pending()
             context.spotChecksRemaining--

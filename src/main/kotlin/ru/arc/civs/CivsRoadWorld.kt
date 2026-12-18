@@ -139,6 +139,23 @@ internal class CivsRoadWorld(
             changes.any { it.position.y < p.y }, if (yard[p] == upkeep.after) yard else emptyMap())
     }
 
+    /** A plain path has no state properties. Scan its headroom once, materialising a
+     * clearance list only for an obstacle. Air is never copied into a repair receipt. */
+    private fun pathObstacles(world: World, p: CivPosition): List<String>? {
+        for (dy in 1..CivsRoadMaintenance.MAX_CLEARANCE) {
+            val first = world.getBlockAt(p.x, p.y + dy, p.z)
+            if (first.type.isAir) continue
+            return List(CivsRoadMaintenance.MAX_CLEARANCE) { index ->
+                when {
+                    index + 1 < dy -> "minecraft:air"
+                    index + 1 == dy -> first.blockData.asString
+                    else -> world.getBlockAt(p.x, p.y + index + 1, p.z).blockData.asString
+                }
+            }
+        }
+        return null
+    }
+
     /** Null vetoes the entire job. An empty list is a healthy lane, checked again before payment. */
     private fun captureColumn(city: Settlement, world: World, upkeep: CivRoadUpkeep,
         registerSurface: ((UUID, CivPosition) -> Unit)?, straight: Boolean): List<CivPlanBlock>? {
@@ -146,8 +163,15 @@ internal class CivsRoadWorld(
         if (straight && (!world.isChunkLoaded(p.x shr 4, p.z shr 4) ||
             p.y !in world.minHeight + 1 until world.maxHeight - CivsRoadMaintenance.MAX_CLEARANCE)) return null
         val block = world.getBlockAt(p.x, p.y, p.z)
-        val after = Bukkit.createBlockData(upkeep.after)
         val shared = CivsGateSharedApproaches.repair(city, upkeep)
+        // Only banks and stairs can need entrance bedding. Keep gates, forks, yards,
+        // custom earthwork and flights on the full foundation and permission checks.
+        val obstacles = if (!straight && upkeep.after == CivsStreetStairs.PATH && shared == null &&
+            upkeep.hall == null && upkeep.forkPartner == null && upkeep.wallCleanup == null &&
+            !upkeep.source.bounds.contains(p.x, p.y, p.z) && block.type == Material.DIRT_PATH)
+            pathObstacles(world, p) ?: return emptyList()
+        else null
+        val after = Bukkit.createBlockData(upkeep.after)
         val path = upkeep.route?.let { CivsEntrancePath.from(upkeep.source, it) }
             ?.takeIf { upkeep.routeOverride == null && upkeep.junction == null && it.surface(p, city.style) == upkeep.after }
         val hall = upkeep.hall?.let { CivsTownHallApproach.from(city, upkeep.source, it) }
@@ -217,7 +241,7 @@ internal class CivsRoadWorld(
             }
             foundation.reverse()
         }
-        val clearance = (1..if (forecourt || bank && hall == null) 2 else CivsRoadMaintenance.MAX_CLEARANCE).map { dy ->
+        val clearance = obstacles ?: (1..if (forecourt || bank && hall == null) 2 else CivsRoadMaintenance.MAX_CLEARANCE).map { dy ->
             world.getBlockAt(p.x, p.y + dy, p.z).blockData.asString
         }
         val cover = if (upkeep.forkPartner != null) {
@@ -226,7 +250,7 @@ internal class CivsRoadWorld(
         } else if (shared != null) {
             val changes = mutableListOf<CivPlanBlock>()
             for ((index, data) in clearance.withIndex()) {
-                if (data in setOf("minecraft:air", "minecraft:cave_air", "minecraft:void_air")) continue
+                if (CivsTownHallApproach.air(data)) continue
                 if (bank && data == "minecraft:snow[layers=1]") continue
                 if (bank || index >= 2 || data !in setOf("minecraft:snow[layers=1]", "minecraft:short_grass", "minecraft:fern")) return null
                 changes += CivPlanBlock(p.copy(y = p.y + index + 1), data, "minecraft:air")
@@ -245,7 +269,7 @@ internal class CivsRoadWorld(
             }
             changes
         } else if (bank || forecourt) {
-            if (clearance.any { it !in setOf("minecraft:air", "minecraft:cave_air", "minecraft:void_air") }) return null
+            if (clearance.any { !CivsTownHallApproach.air(it) }) return null
             emptyList()
         } else CivsRoadMaintenance.covers(p, clearance) ?: CivsRoadMaintenance.covers(p, clearance, pavement) ?: return null
         val changes = foundation + listOfNotNull(change) + cover

@@ -216,7 +216,7 @@ internal object CivsForestry {
     }
 
     fun blockedColumn(city: Settlement, x: Int, z: Int, paths: Set<Pair<Int, Int>>): Boolean =
-        !city.contains(x, z) || (x to z) in paths || civsProtectedBuildings(city).any {
+        !city.contains(x, z) || (x to z) in paths || civsAnyProtectedBuilding(city) {
             x in it.bounds.min.x..it.bounds.max.x && z in it.bounds.min.z..it.bounds.max.z || CivsWorksiteLayouts.isField(it, x, z)
         }
 

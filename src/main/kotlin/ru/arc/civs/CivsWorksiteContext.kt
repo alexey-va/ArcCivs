@@ -118,7 +118,7 @@ internal class CivsWorksiteContext(
         if (point.y !in world.minHeight until world.maxHeight) return denied("worksite-protected", "outside-world-height")
         if (!world.isChunkLoaded(point.x shr 4, point.z shr 4)) return denied("worksite-unloaded", "chunk-unloaded")
         if (point !in reserved && locked(city.worldId, point)) return denied("worksite-protected", "world-operation-locked")
-        if (!observeBuilding && civsProtectedBuildings(city).any { (!allowOwn || it.id != building.id) && worksiteProtectedByBuilding(building, it, point) })
+        if (!observeBuilding && civsAnyProtectedBuilding(city) { (!allowOwn || it.id != building.id) && worksiteProtectedByBuilding(building, it, point) })
             return denied("worksite-protected", "other-building")
         val block = world.getBlockAt(point.x, point.y, point.z)
         if (!observeBuilding && block.getState(false) is TileState) return denied("worksite-obstacle", "block-entity", block.type)

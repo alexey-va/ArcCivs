@@ -15,6 +15,27 @@ class CivsDeferredConstructionTest : FunSpec({
     beforeEach { root = Files.createTempDirectory("civs-deferred-") }
     afterEach { root.toFile().deleteRecursively() }
 
+    test("worksite probes visit built, active and parked footprints in order and stop at the first protected building") {
+        val active = capturedOrder(deferredSite(10))
+        val parked = capturedOrder(deferredSite(20))
+        val legacy = capturedOrder(deferredSite(30)).copy(plannedBuilding = null)
+        val base = deferredCity()
+        val city = base.copy(construction = active, deferredConstruction = listOf(legacy, parked))
+        val expected = base.buildings + requireNotNull(active.plannedBuilding) + requireNotNull(parked.plannedBuilding)
+        civsProtectedBuildings(city).toList() shouldBe expected
+        for (limit in 0..expected.size) {
+            val visited = mutableListOf<CivBuilding>()
+            civsAnyProtectedBuilding(city) {
+                visited += it
+                it == expected.getOrNull(limit)
+            } shouldBe (limit < expected.size)
+            visited shouldBe expected.take(limit + 1)
+        }
+        val point = requireNotNull(parked.plannedBuilding).anchor
+        CivsForestry.blockedColumn(city, point.x, point.z, emptySet()) shouldBe true
+        CivsForestry.blockedColumn(base, point.x, point.z, emptySet()) shouldBe false
+    }
+
     test("another queued site finishes while a paid batch, its capture and remaining work survive restart") {
         val first = deferredSite(8)
         val head = deferredSite(12)

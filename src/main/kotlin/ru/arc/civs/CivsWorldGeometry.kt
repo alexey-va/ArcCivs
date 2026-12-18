@@ -113,11 +113,21 @@ internal fun civsIntersectsCity(box: CivBox, city: Settlement): Boolean =
     box.min.x.toLong() <= city.center.x.toLong() + city.radius && box.max.x.toLong() >= city.center.x.toLong() - city.radius &&
         box.min.z.toLong() <= city.center.z.toLong() + city.radius && box.max.z.toLong() >= city.center.z.toLong() - city.radius
 
+private inline fun forEachProtectedBuilding(city: Settlement, visit: (CivBuilding) -> Unit) {
+    for (building in city.buildings) visit(building)
+    city.construction?.plannedBuilding?.let(visit)
+    val deferred = city.deferredConstruction ?: return
+    for (index in deferred.indices) deferred[index].plannedBuilding?.let(visit)
+}
+
 internal fun civsProtectedBuildings(city: Settlement): Sequence<CivBuilding> = sequence {
-    yieldAll(city.buildings)
-    city.construction?.plannedBuilding?.let { yield(it) }
-    val deferred = city.deferredConstruction ?: return@sequence
-    for (index in deferred.indices) deferred[index].plannedBuilding?.let { yield(it) }
+    forEachProtectedBuilding(city) { yield(it) }
+}
+
+/** Worksite probes need the first match for every block, without creating a sequence per read. */
+internal inline fun civsAnyProtectedBuilding(city: Settlement, predicate: (CivBuilding) -> Boolean): Boolean {
+    forEachProtectedBuilding(city) { if (predicate(it)) return true }
+    return false
 }
 
 /** Geometry caches retain the accepted outlines, independently of a builder's payment and work cursor. */

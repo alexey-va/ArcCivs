@@ -314,7 +314,7 @@ internal class CivsForestryWorksite(
                 search.remember(search.unsuitable, point); return null
             }
             val scan = ForestScan(building, CivsForestry.Scan(point, treeTimber, roots) { p ->
-                civsProtectedBuildings(city).any { protectedTreeCell(it, p) }
+                civsAnyProtectedBuilding(city) { protectedTreeCell(it, p) }
             }, roots)
             // A new native scan supersedes the batch and rays captured for an earlier tree at this root.
             approaches.workSpots.remove(worker.id)
@@ -391,10 +391,11 @@ internal class CivsForestryWorksite(
                 if (!forestBudget()) return blocked(worker, "searching-work")
                 val base = forestRead(city, building, world, column.copy(y = y))
                 search.y = y + 1
-                if (base?.type?.name?.let { it.endsWith("_SAPLING") || it.endsWith("_LOG") || it.endsWith("_WOOD") } == true)
+                val type = base?.type?.name ?: continue
+                if (type.endsWith("_SAPLING") || type.endsWith("_LOG") || type.endsWith("_WOOD"))
                     search.treeColumns += column
-                if (base?.blockData?.asString == CivsForestry.saplingState(sapling)) search.care += position(base)
-                if (base?.type?.name?.let(CivsForestry::supportedTimber) != true) continue
+                if (type == sapling && base.blockData.asString == CivsForestry.saplingState(sapling)) search.care += position(base)
+                if (!CivsForestry.supportedTimber(type)) continue
                 val below = forestRead(city, building, world, column.copy(y = y - 1))
                 if (!forestBudget()) { search.y = y; return blocked(worker, "searching-work") }
                 if (below?.type?.name !in CivsForestry.soils) continue
@@ -618,7 +619,7 @@ internal class CivsForestryWorksite(
             // Neighbouring village cells are observations, never mutation authority.
             // Keep native locks/Lands checks and do not mistake a building's timber for a tree.
             val villageColumn = pending.roots.none { it.x == point.x && it.z == point.z } &&
-                civsProtectedBuildings(city).any { point.x in it.bounds.min.x..it.bounds.max.x &&
+                civsAnyProtectedBuilding(city) { point.x in it.bounds.min.x..it.bounds.max.x &&
                     point.z in it.bounds.min.z..it.bounds.max.z }
             val block = read(city, building, world, point.copy(y = top), observeBuilding = villageColumn)
             val above = read(city, building, world, point.copy(y = top + 1), observeBuilding = villageColumn)
