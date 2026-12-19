@@ -255,6 +255,7 @@ open class ArcCivsPlugin : JavaPlugin() {
                 repairMineOpening = service::repairMineOpening,
                 repairAuthoredVegetation = service::repairAuthoredVegetation,
                 repairPlatformEdge = service::repairPlatformEdge,
+                operatorSnapshot = service::operatorSnapshot,
                 armNavigationCapture = { city, worker, cycle, goal ->
                     service.armNavigationDebug(city, worker, cycle, goal, navigationDebugFile::save).let { it.receipt() to it.completion }
                 })

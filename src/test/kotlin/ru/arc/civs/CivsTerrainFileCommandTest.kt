@@ -21,7 +21,7 @@ class CivsTerrainFileCommandTest : FunSpec({
         var captures = 0
         var saves = 0
         var state = "active"
-        val router = CivsCommand(mockk(), mockk(), mockk(), mockk(), hotloadStatus = { mapOf("state" to state) },
+        val router = CivsCommand(mockk(), mockk(), CivsText.fromYaml(civsLocaleSource()), mockk(), hotloadStatus = { mapOf("state" to state) },
             debugTerrainAt = { _, _, _ -> captures++; emptyMap() }, saveTerrainCapture = { saves++; CompletableFuture() })
         val valid = arrayOf("debug-terrain-file-at", UUID.randomUUID().toString(), UUID.randomUUID().toString(), "8", "64", "8")
         for ((sender, denied) in listOf(mockk<Player>(relaxed = true) to null, mockk<CommandSender>(relaxed = true) to null,
@@ -31,6 +31,10 @@ class CivsTerrainFileCommandTest : FunSpec({
             if (denied != null) every { sender.hasPermission(denied) } returns false
             every { sender.sendMessage(capture(messages)) } returns Unit
             router.onCommand(sender, mockk(), "civs", valid)
+            if (sender !is ConsoleCommandSender) {
+                messages shouldBe emptyList()
+                continue
+            }
             terrainFileReceipt(messages.single())["error"].asString shouldBe "not-authorized"
         }
         val messages = mutableListOf<String>()

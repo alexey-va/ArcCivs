@@ -30,7 +30,7 @@ internal object CivsDebug {
             ("ARCCIVS_DEBUG " + gson.toJson(linkedMapOf(
                 "schema" to 1, "system" to section, "generated_at_ms" to System.currentTimeMillis(),
                 "city" to city, "worker" to worker, "state" to state(section, city, worker)))).also { line ->
-                CivsDiagnostics.record(java.util.logging.Level.INFO, city, line)
+                if (args.isNotEmpty()) CivsDiagnostics.record(java.util.logging.Level.INFO, city, line)
             }
         }
     }

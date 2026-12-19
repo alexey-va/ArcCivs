@@ -280,7 +280,7 @@ class CivsNavigationDebugFileTest : FunSpec({
         var calls = 0
         val result = CompletableFuture<Map<String, Any?>>()
         val host = mockk<CivsUiHost> { every { ready() } answers { ready } }
-        val command = CivsCommand(host, mockk(), mockk(), tasks, hotloadStatus = { mapOf("state" to active) },
+        val command = CivsCommand(host, mockk(), CivsText.fromYaml(civsLocaleSource()), tasks, hotloadStatus = { mapOf("state" to active) },
             armNavigationCapture = { city, worker, cycle, goal ->
                 city shouldBe UUID(0, 1); worker shouldBe UUID(0, 2); cycle shouldBe 1692L
                 goal shouldBe CivPosition(12306, 89, 8312)
@@ -296,6 +296,10 @@ class CivsNavigationDebugFileTest : FunSpec({
             if (denied != null) every { sender.hasPermission(denied) } returns false
             every { sender.sendMessage(capture(messages)) } returns Unit
             command.onCommand(sender, mockk(), "civs", valid)
+            if (sender !is ConsoleCommandSender) {
+                messages shouldBe emptyList()
+                continue
+            }
             navigationFileReceipt(messages.single())["error"].asString shouldBe "not-authorized"
         }
         val messages = mutableListOf<String>()

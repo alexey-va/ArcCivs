@@ -1706,6 +1706,12 @@ class CivsService(
 
     internal fun debugTerrainAt(cityId: UUID, workerId: UUID, origin: CivPosition): Map<String, Any?> = diagnostics.debugTerrainAt(cityId, workerId, origin)
 
+    internal fun operatorSnapshot(): Map<String, Any?> = diagnostics.summary() + mapOf(
+        "maximum_cities" to settings.maximumCities, "maximum_npcs" to settings.maximumNpcs,
+        "max_navigation_jobs" to settings.navigation.maximumJobs, "native_budget_ms" to settings.navigation.nativeBudgetMillis,
+        "lab" to labBackend, "checkpoints" to checkpointDebug(),
+    )
+
     fun debugState(system: String, cityId: UUID?, workerId: UUID?): Map<String, Any?> = diagnostics.debugState(system, cityId, workerId)
 
     internal fun checkpointDebug(): Map<String, Any> = store.checkpointStats().let { stats -> mapOf(

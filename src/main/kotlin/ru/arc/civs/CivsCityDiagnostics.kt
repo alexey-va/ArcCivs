@@ -64,6 +64,25 @@ internal class CivsCityDiagnostics(
         return CivsTerrainDebug.capture(city, worker, citizens.residentFeet(workerId), worksites.plan(city, worker), authority.now(), origin)
     }
 
+    /** Only owner counters. Reading this path must not visit cities, workers or native entities. */
+    fun summary(): Map<String, Any?> {
+        authority.checkMain()
+        val ready = authority.ready()
+        val health = authority.health()
+        return linkedMapOf("version" to plugin.pluginMeta.version, "ready" to ready,
+            "loading" to records.loading, "closed" to records.closed,
+            "health" to mapOf("state" to health.state, "recovery_backlog" to health.recoveryBacklog,
+                "active_leases" to health.activeLeases, "dependencies" to health.dependencies),
+            "load_failure" to civsDebugCode(authority.unavailableReason()),
+            "cities_total" to records.cities.size.takeIf { ready }, "busy_cities" to records.busy.size,
+            "unhealthy_cities" to records.unhealthy.size, "active_npcs" to citizens.activeCount().takeIf { ready },
+            "pending_operations" to records.pendingOperations, "active_construction" to construction.activeCount,
+            "inventory_recovery_total" to inventoryJournal.pendingCount, "blocked_recovery_total" to inventoryJournal.blockedCount,
+            "previews" to placement.previewCount, "selections" to placement.selectionCount, "preview_loads" to placement.loadingCount,
+            "pending_founders" to buildingRequests.founderCount, "pending_confirmations" to buildingRequests.confirmationCount,
+            "pending_building_orders" to buildingRequests.orderCount, "geometry_generation" to records.geometryGeneration)
+    }
+
     /** Cached snapshots by default; explicit terrain alone captures a bounded loaded native neighbourhood. */
     fun debugState(system: String, cityId: UUID?, workerId: UUID?): Map<String, Any?> {
         check(Bukkit.isPrimaryThread())
@@ -153,16 +172,7 @@ internal class CivsCityDiagnostics(
                             "expires_at" to it.expiresAt, "killer" to it.killerName, "killer_type" to it.killerType, "cause" to it.cause)
                     })
             }
-            "overview" -> mapOf("version" to plugin.pluginMeta.version, "ready" to authority.ready(),
-                "loading" to records.loading, "closed" to records.closed,
-                "health" to mapOf("state" to authority.health().state, "recovery_backlog" to authority.health().recoveryBacklog,
-                    "active_leases" to authority.health().activeLeases, "dependencies" to authority.health().dependencies),
-                "load_failure" to records.loadFailure, "cities_total" to records.cities.size, "city_rows_truncated" to (total > selected.size),
-                "active_npcs" to citizens.activeCount(), "pending_operations" to records.pendingOperations,
-                "inventory_recovery_total" to inventoryJournal.pendingCount, "blocked_recovery_total" to inventoryJournal.blockedCount,
-                "previews" to placement.previewCount, "selections" to placement.selectionCount, "preview_loads" to placement.loadingCount,
-                "pending_founders" to buildingRequests.founderCount, "pending_confirmations" to buildingRequests.confirmationCount,
-                "pending_building_orders" to buildingRequests.orderCount, "geometry_generation" to records.geometryGeneration,
+            "overview" -> summary() + mapOf("city_rows_truncated" to (total > selected.size),
                 "cities" to selected.map { city -> mapOf("city" to city.id, "name" to city.name, "owner" to city.owner,
                     "world" to city.worldId, "revision" to city.revision, "workers" to city.workers.size,
                     "radius" to city.radius, "layout_half_width" to city.autonomy?.let { CivsSettlementLayout.frame(city).halfWidth },

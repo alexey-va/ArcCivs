@@ -5,6 +5,7 @@ import org.bukkit.command.Command
 import org.bukkit.command.CommandExecutor
 import org.bukkit.command.CommandSender
 import org.bukkit.command.ConsoleCommandSender
+import org.bukkit.command.RemoteConsoleCommandSender
 import org.bukkit.command.TabCompleter
 import org.bukkit.entity.Player
 import ru.arc.core.LifecycleTaskScope
@@ -59,10 +60,15 @@ class CivsCommand(
         CompletableFuture.failedFuture(CivsRejection("not-authorized")) },
     private val armNavigationCapture: (UUID, UUID, Long, CivPosition) -> Pair<Map<String, Any?>, CompletableFuture<Map<String, Any?>>> = { _, _, _, _ ->
         throw CivsRejection("navigation-file-unavailable") },
+    private val operatorSnapshot: () -> Map<String, Any?> = { mapOf("ready" to false) },
 ) : CommandExecutor, TabCompleter {
     private val streetReview = CivsStreetReview()
 
     override fun onCommand(sender: CommandSender, command: Command, label: String, args: Array<out String>): Boolean {
+        val route = args.firstOrNull()?.lowercase()
+        if (route == "debug" || route == "admin") return operatorCommand(sender, args, route == "debug")
+        if ((route?.startsWith("debug-") == true || route == "help" && args.getOrNull(1)?.startsWith("debug", true) == true)
+            && !localConsole(sender)) return denied(sender)
         if (args.firstOrNull() == "lab-growth") {
             val cityId = args.getOrNull(1)?.let { runCatching { UUID.fromString(it) }.getOrNull() }
             val action = args.getOrNull(2)
@@ -250,24 +256,9 @@ class CivsCommand(
                     ("state" to if (receipt["error"] == null) "captured" else "failed")))
             return true
         }
-        val debug = args.firstOrNull() == "debug"
-        val layoutExport = debug && args.getOrNull(1) == "layout"
-        if (!sender.hasPermission("arccivs.use") || debug && !debugAdmin(sender)) {
-            if (layoutExport) sender.sendMessage(CivsLayoutDebug.line(failure = CivsRejection("not-authorized")))
-            else sender.sendMessage(text.error(sender as? Player, "reason.not-authorized"))
-            return true
-        }
+        if (!sender.hasPermission("arccivs.use")) return denied(sender)
         if (hotloadStatus()["state"] != "active") {
             sender.sendMessage(text.error(sender as? Player, "reason.not-ready"))
-            return true
-        }
-        if (debug) {
-            if (layoutExport) {
-                CivsLayoutDebug.request(args.drop(2), debugLayout).whenCompleteSync(tasks) { receipt, failure ->
-                    sender.sendMessage(CivsLayoutDebug.line(receipt, failure))
-                }
-            }
-            else CivsDebug.lines(args.drop(1), debugState).forEach(sender::sendMessage)
             return true
         }
         if (args.firstOrNull() == "retry-construction") {
@@ -527,6 +518,10 @@ class CivsCommand(
         when {
             args.isEmpty() -> ui.open(player)
             args.contentEquals(arrayOf("villages")) -> ui.openVillages(player)
+            args.contentEquals(arrayOf("help")) && player.isOnline && player.hasPermission("arccivs.admin") -> {
+                player.sendMessage(text.info(player, "common.command-help"))
+                player.sendMessage(text.render(player, "admin.usage"))
+            }
             args.firstOrNull() == "autonomous" && player.hasPermission("arccivs.admin") -> {
                 if (args.size == 1) ui.openAutonomous(player)
                 else if (args.size >= 3) host.beginAutonomousSelection(player, args.drop(2).joinToString(" "), args[1])
@@ -563,17 +558,71 @@ class CivsCommand(
         return settlement.id to plot.id
     }
 
-    private fun debugAdmin(sender: CommandSender) =
-        (sender is Player || sender is ConsoleCommandSender) && sender.hasPermission("arccivs.admin")
+    private fun localConsole(sender: CommandSender) = sender is ConsoleCommandSender && sender !is RemoteConsoleCommandSender
+
+    private fun denied(sender: CommandSender): Boolean {
+        sender.sendMessage(text.error(sender as? Player, "reason.not-authorized"))
+        return true
+    }
+
+    private fun operatorCommand(sender: CommandSender, args: Array<out String>, debug: Boolean): Boolean {
+        val player = sender as? Player
+        if (!localConsole(sender) && (debug || player?.isOnline != true)) return denied(sender)
+        if (!sender.hasPermission("arccivs.use") || !sender.hasPermission("arccivs.admin")) return denied(sender)
+        val layout = args.getOrNull(1).equals("layout", true)
+        if (!debug && args.size > 1 && !layout) {
+            sender.sendMessage(text.info(player, "admin.usage"))
+            return true
+        }
+        val lifecycle = hotloadStatus()
+        val active = lifecycle["state"] == "active"
+        if (args.size == 1) {
+            val state = if (active) operatorSnapshot() else mapOf(
+                "version" to lifecycle["version"], "ready" to false, "hotload" to lifecycle["state"])
+            if (debug) sender.sendMessage(CivsDebug.lines(emptyList()) { _, _, _ -> state }.single())
+            else showAdmin(sender, player, state)
+        } else if (!active) {
+            sender.sendMessage(text.error(player, "reason.not-ready"))
+        } else if (layout) {
+            CivsLayoutDebug.request(args.drop(2), debugLayout).whenCompleteSync(tasks) { receipt, failure ->
+                if (debug) sender.sendMessage(CivsLayoutDebug.line(receipt, failure))
+                else if (player == null || player.isOnline) {
+                    if (failure == null) sender.sendMessage(text.success(player, "admin.layout-saved"))
+                    else sender.sendMessage(text.error(player, when (CivsDiagnostics.rejection(failure)?.reason) {
+                        "invalid-layout-arguments", "invalid-city-id" -> "admin.layout-usage"
+                        "city-not-found" -> "admin.city-missing"
+                        else -> "admin.layout-failed"
+                    }))
+                }
+            }
+        } else CivsDebug.lines(args.drop(1), debugState).forEach(sender::sendMessage)
+        return true
+    }
+
+    private fun showAdmin(sender: CommandSender, player: Player?, state: Map<String, Any?>) {
+        if (state["ready"] == true) {
+            sender.sendMessage(text.render(player, "admin.summary", "cities" to state["cities_total"],
+                "residents" to state["active_npcs"]))
+            val unhealthy = state["unhealthy_cities"] as? Int
+            if (unhealthy != null && unhealthy > 0) sender.sendMessage(text.warning(player, "admin.unhealthy", "count" to unhealthy))
+            if (player != null) {
+                sender.sendMessage(text.render(player, "admin.villages-hint"))
+                if (state["busy_cities"] == 0 && state["active_construction"] == 0 && state["preview_loads"] == 0)
+                    sender.sendMessage(text.render(player, "admin.reload-hint"))
+            } else sender.sendMessage(text.render(null, "admin.search-hint"))
+            sender.sendMessage(text.render(player, "admin.layout-usage"))
+        } else sender.sendMessage(text.warning(player, if (state["loading"] == true) "admin.loading" else "admin.unavailable"))
+        if (player == null && state["ready"] != true) sender.sendMessage(text.render(null, "admin.hotload-hint"))
+    }
 
     override fun onTabComplete(sender: CommandSender, command: Command, alias: String, args: Array<out String>): List<String> {
-        val admin = sender.hasPermission("arccivs.admin")
-        val debug = args.firstOrNull() == "debug"
-        if (debug && !debugAdmin(sender)) return emptyList()
-        val choices = completions(sender.hasPermission("arccivs.use"), admin, args, sender is ConsoleCommandSender)
-        if (hotloadStatus()["state"] != "active" && args.firstOrNull() != "hotload")
-            return choices.filter { it == "hotload" || it == "village-search-cancel" }
-        return if (args.size == 1 && "debug" in choices && !debugAdmin(sender)) choices - "debug" else choices
+        val console = localConsole(sender)
+        if (!console && (sender !is Player || !sender.isOnline || args.firstOrNull()?.startsWith("debug", true) == true))
+            return emptyList()
+        val choices = completions(sender.hasPermission("arccivs.use"), sender.hasPermission("arccivs.admin"), args, console)
+        if (choices.isEmpty() || args.firstOrNull() == "hotload" || hotloadStatus()["state"] == "active") return choices
+        if (args.size != 1) return emptyList()
+        return choices.filter { it in setOf("admin", "debug", "hotload", "village-search-cancel") }
     }
 
     companion object {
@@ -589,16 +638,29 @@ class CivsCommand(
                 return CivPlatformEdgeFace.entries.map { it.name.lowercase() }.filter { it.startsWith(args[4], true) }
             if (console && admin && args.size == 5 && args[0] == "found-villages")
                 return (0..CivsVillageSites.MAXIMUM_BATCH).map { it.toString() }.filter { it.startsWith(args[4]) }
-            if (admin && args.size == 2 && args[0] == "debug")
+            val debug = console && args.firstOrNull().equals("debug", true)
+            val manage = args.firstOrNull().equals("admin", true)
+            if (admin && manage && args.size == 2) return listOf("layout").filter { it.startsWith(args[1], true) }
+            if (admin && debug && args.size == 2)
                 return (listOf("all") + CivsDebug.systems + CivsDebug.explicitSystems + "layout")
                     .filter { it.startsWith(args[1], true) }
-            if (admin && args.size == 4 && args[0] == "debug" && args[1] == "layout")
+            if (admin && (debug || manage) && args.size == 4 && args[1].equals("layout", true))
                 return listOf("terrain").filter { it.startsWith(args[3], true) }
-            if (admin && args.size == 2 && args[0] == "autonomous")
+            if (!console && admin && args.size == 2 && args[0] == "autonomous")
                 return CivsBlueprints.STYLES.filter { it.startsWith(args[1], true) }
             if (args.size != 1) return emptyList()
-            return (listOf("preview", "villages") + if (admin) listOf("status", "debug", "reload", "autonomous", "give-resurrection-scroll") +
-                (if (console) listOf("hotload", "debug-terrain-at", "debug-terrain-file-at", "debug-settlement-file", "debug-navigation-file", "found-villages", "found-village-at", "village-search-status", "village-search-cancel", "refit-gate", "refit-warehouse", "infill-wall", "repair-platform-edge") else emptyList()) else emptyList()).filter { it.startsWith(args[0], true) }
+            val choices = buildList {
+                if (!console) addAll(listOf("preview", "villages"))
+                if (admin) {
+                    add("admin")
+                    add("status")
+                    if (console) addAll(listOf("debug", "hotload", "debug-terrain-at", "debug-terrain-file-at",
+                        "debug-settlement-file", "debug-navigation-file", "found-villages", "found-village-at",
+                        "village-search-status", "village-search-cancel", "refit-gate", "refit-warehouse", "infill-wall", "repair-platform-edge"))
+                    else addAll(listOf("reload", "autonomous", "give-resurrection-scroll"))
+                }
+            }
+            return choices.filter { it.startsWith(args[0], true) }
         }
 
         private fun settlementFileLine(path: Path? = null, failure: Throwable? = null): String =

@@ -6,9 +6,11 @@ import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import org.bukkit.command.BlockCommandSender
 import org.bukkit.command.Command
 import org.bukkit.command.CommandSender
 import org.bukkit.command.ConsoleCommandSender
+import org.bukkit.command.RemoteConsoleCommandSender
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.entity.Player
 import java.util.UUID
@@ -504,6 +506,10 @@ class CivsCommandTest : FunSpec({
             if (denied != null) every { sender.hasPermission(denied) } returns false
             every { sender.sendMessage(capture(messages)) } returns Unit
             router.onCommand(sender, mockk(), "civs", args) shouldBe true
+            if (sender !is ConsoleCommandSender) {
+                messages shouldBe emptyList()
+                continue
+            }
             messages.lastOrNull()?.startsWith("ARCCIVS_TERRAIN_CAPTURE ") shouldBe true
             val receipt = JsonParser.parseString(messages.last().removePrefix("ARCCIVS_TERRAIN_CAPTURE ")).asJsonObject
             receipt["state"].asString shouldBe "failed"
@@ -629,7 +635,7 @@ class CivsCommandTest : FunSpec({
         messages.map { JsonParser.parseString(it.removePrefix("ARCCIVS_HOTLOAD ")).asJsonObject["state"].asString } shouldBe
             listOf("preparing", "ready")
         JsonParser.parseString(messages.last().removePrefix("ARCCIVS_HOTLOAD ")).asJsonObject["version"].asString shouldBe "0.9.3"
-        router.onTabComplete(console, mockk(), "civs", arrayOf("")) shouldBe listOf("hotload", "village-search-cancel")
+        router.onTabComplete(console, mockk(), "civs", arrayOf("")) shouldBe listOf("admin", "debug", "hotload", "village-search-cancel")
         router.onTabComplete(console, mockk(), "civs", arrayOf("hotload", "")) shouldBe listOf("prepare", "status")
     }
 
@@ -639,7 +645,8 @@ class CivsCommandTest : FunSpec({
         val router = CivsCommand(mockk(), mockk(), text, mockk(), hotloadStatus = { mapOf("state" to "preparing") })
         for (args in listOf(emptyArray(), arrayOf("preview"), arrayOf("reload"), arrayOf("debug", "all")))
             router.onCommand(player, mockk(), "civs", args) shouldBe true
-        verify(exactly = 4) { text.error(player, "reason.not-ready") }
+        verify(exactly = 3) { text.error(player, "reason.not-ready") }
+        verify(exactly = 1) { text.error(player, "reason.not-authorized") }
         CivsCommand.completions(true, true, arrayOf("h"), console = false) shouldBe emptyList()
         CivsCommand.completions(true, true, arrayOf("h"), console = true) shouldBe listOf("hotload")
         CivsCommand.completions(true, false, arrayOf("hotload", ""), console = true) shouldBe emptyList()
@@ -797,31 +804,29 @@ class CivsCommandTest : FunSpec({
         messages.last().color() shouldBe CivsText.INFO
     }
 
-    test("console and administrator debug routes preserve the exact system city and worker filters") {
+    test("local console debug preserves the exact system city and worker filters") {
         val city = UUID.randomUUID()
         val worker = UUID.randomUUID()
-        val senders = listOf<CommandSender>(mockk<ConsoleCommandSender>(relaxed = true), mockk<Player>(relaxed = true))
-        for (sender in senders) {
-            val messages = mutableListOf<String>()
-            every { sender.hasPermission("arccivs.use") } returns true
-            every { sender.hasPermission("arccivs.admin") } returns true
-            every { sender.sendMessage(capture(messages)) } returns Unit
-            val requests = mutableListOf<Triple<String, UUID?, UUID?>>()
-            val router = CivsCommand(mockk(), mockk(), mockk(), mockk(), debugState = { system, cityId, workerId ->
-                requests += Triple(system, cityId, workerId)
-                mapOf("pending" to 3, "phase" to "working")
-            })
-            router.onCommand(sender, mockk(), "civs", arrayOf("debug", "citizens", city.toString(), worker.toString())) shouldBe true
-            requests shouldBe listOf(Triple("citizens", city, worker))
-            messages.single().startsWith("ARCCIVS_DEBUG ") shouldBe true
-            val payload = JsonParser.parseString(messages.single().removePrefix("ARCCIVS_DEBUG ")).asJsonObject
-            payload["schema"].asInt shouldBe 1
-            payload["system"].asString shouldBe "citizens"
-            payload["city"].asString shouldBe city.toString()
-            payload["worker"].asString shouldBe worker.toString()
-            payload.getAsJsonObject("state")["pending"].asInt shouldBe 3
-            payload.getAsJsonObject("state")["phase"].asString shouldBe "working"
-        }
+        val sender = mockk<ConsoleCommandSender>()
+        val messages = mutableListOf<String>()
+        every { sender.hasPermission("arccivs.use") } returns true
+        every { sender.hasPermission("arccivs.admin") } returns true
+        every { sender.sendMessage(capture(messages)) } returns Unit
+        val requests = mutableListOf<Triple<String, UUID?, UUID?>>()
+        val router = CivsCommand(mockk(), mockk(), mockk(), mockk(), debugState = { system, cityId, workerId ->
+            requests += Triple(system, cityId, workerId)
+            mapOf("pending" to 3, "phase" to "working")
+        })
+        router.onCommand(sender, mockk(), "civs", arrayOf("debug", "citizens", city.toString(), worker.toString())) shouldBe true
+        requests shouldBe listOf(Triple("citizens", city, worker))
+        messages.single().startsWith("ARCCIVS_DEBUG ") shouldBe true
+        val payload = JsonParser.parseString(messages.single().removePrefix("ARCCIVS_DEBUG ")).asJsonObject
+        payload["schema"].asInt shouldBe 1
+        payload["system"].asString shouldBe "citizens"
+        payload["city"].asString shouldBe city.toString()
+        payload["worker"].asString shouldBe worker.toString()
+        payload.getAsJsonObject("state")["pending"].asInt shouldBe 3
+        payload.getAsJsonObject("state")["phase"].asString shouldBe "working"
     }
 
     test("all debug emits one parseable console line for every supported system") {
@@ -861,33 +866,122 @@ class CivsCommandTest : FunSpec({
         } shouldBe systems
     }
 
-    test("debug without filters requests the overview from the console") {
-        val messages = mutableListOf<String>()
-        val sender = mockk<ConsoleCommandSender> {
-            every { hasPermission("arccivs.use") } returns true
-            every { hasPermission("arccivs.admin") } returns true
-            every { sendMessage(capture(messages)) } returns Unit
+    test("admin and bare console diagnostics read only live aggregate counters on both aliases") {
+        serviceScenario { h ->
+            val start = h.service.operatorSnapshot()
+            start["ready"] shouldBe false
+            start["cities_total"] shouldBe null
+            start["active_npcs"] shouldBe null
+            h.start()
+            every { h.citizens.activeCount() } returns 12
+            every { h.store.checkpointStats() } returns CivsCheckpointStats(1, emptyMap())
+            val router = CivsCommand(h.service, mockk(), CivsText.fromYaml(civsLocaleSource()), h.tasks,
+                debugState = { _, _, _ -> error("must not build a city catalog") },
+                operatorSnapshot = h.service::operatorSnapshot)
+            val player = h.paper.addPlayer("Supervisor").apply {
+                setLocale(java.util.Locale.forLanguageTag("ru"))
+                addAttachment(h.plugin, "arccivs.use", true)
+                addAttachment(h.plugin, "arccivs.testing", true)
+            }
+            val cmd = mockk<Command>()
+            router.onTabComplete(player, cmd, "civs", arrayOf("a")) shouldBe emptyList()
+            router.onCommand(player, cmd, "city", arrayOf("AdMiN"))
+            plainText(requireNotNull(player.nextComponentMessage())) shouldBe "У вас нет доступа к этому действию."
+            player.addAttachment(h.plugin, "arccivs.admin", true)
+            router.onTabComplete(player, cmd, "city", arrayOf("Adm")) shouldBe listOf("admin")
+            router.onTabComplete(player, cmd, "city", arrayOf("admin", "")) shouldBe listOf("layout")
+            router.onCommand(player, cmd, "city", arrayOf("ADMIN"))
+            List(4) { plainText(requireNotNull(player.nextComponentMessage())) } shouldBe listOf(
+                "Поселений 1 · активных жителей 12", "/civs autonomous — автономные деревни",
+                "/civs reload — перечитать данные городов", "/civs admin layout UUID [terrain] — экспорт плана")
+            val reports = mutableListOf<String>()
+            val summary = mutableListOf<net.kyori.adventure.text.Component>()
+            val sender = mockk<ConsoleCommandSender> {
+                every { hasPermission(any<String>()) } returns true
+                every { sendMessage(capture(reports)) } returns Unit
+                every { sendMessage(capture(summary)) } returns Unit
+            }
+            router.onCommand(sender, cmd, "civs", arrayOf("admin"))
+            summary.map(::plainText) shouldBe listOf("Поселений 1 · активных жителей 12",
+                "/civs village-search-status — ход поиска деревень", "/civs admin layout UUID [terrain] — экспорт плана")
+            router.onCommand(sender, cmd, "city", arrayOf("DeBuG")) shouldBe true
+            val line = reports.single()
+            line.startsWith("ARCCIVS_DEBUG ") shouldBe true
+            listOf(h.owner.toString(), h.city.id.toString(), h.city.name, "building_catalog", "Worker 1").none { it in line } shouldBe true
+            val payload = JsonParser.parseString(line.removePrefix("ARCCIVS_DEBUG ")).asJsonObject
+            payload["system"].asString shouldBe "overview"
+            val state = payload["state"].asJsonObject
+            state["version"].asString shouldBe h.plugin.pluginMeta.version
+            state["ready"].asBoolean shouldBe true
+            state["cities_total"].asInt shouldBe 1
+            state["active_npcs"].asInt shouldBe 12
+            state["maximum_npcs"].asInt shouldBe 48
+            state["checkpoints"].asJsonObject["dirty_cities"].asInt shouldBe 1
+            state["blocked_recovery_total"].asInt shouldBe 0
+            state["busy_cities"].asInt shouldBe 0
+            state["pending_building_orders"].asInt shouldBe 0
+            h.saves.isEmpty() shouldBe true
         }
-        val requests = mutableListOf<Triple<String, UUID?, UUID?>>()
-        val router = CivsCommand(mockk(), mockk(), mockk(), mockk(), debugState = { system, city, worker ->
-            requests += Triple(system, city, worker)
-            mapOf("ready" to true)
-        })
-        router.onCommand(sender, mockk(), "civs", arrayOf("debug")) shouldBe true
-        requests shouldBe listOf(Triple("overview", null, null))
-        messages.single().startsWith("ARCCIVS_DEBUG ") shouldBe true
-        val payload = JsonParser.parseString(messages.single().removePrefix("ARCCIVS_DEBUG ")).asJsonObject
-        payload["system"].asString shouldBe "overview"
-        payload.getAsJsonObject("state")["ready"].asBoolean shouldBe true
     }
 
-    test("stalls and counts are visible only to console and admin players including through aliases") {
+    test("stopped services expose lifecycle state without touching the old owners or suggesting their actions") {
+        val reports = mutableListOf<String>()
+        val summary = mutableListOf<net.kyori.adventure.text.Component>()
+        val router = CivsCommand(mockk(), mockk(), CivsText.fromYaml(civsLocaleSource()), mockk(),
+            hotloadStatus = { mapOf("state" to "preparing", "version" to "0.4.0", "failure" to "PRIVATE") },
+            operatorSnapshot = { error("stopped service") })
+        val sender = mockk<ConsoleCommandSender> {
+            every { hasPermission(any<String>()) } returns true
+            every { sendMessage(capture(reports)) } returns Unit
+            every { sendMessage(capture(summary)) } returns Unit
+        }
+        router.onCommand(sender, mockk(), "city", arrayOf("admin"))
+        summary.map(::plainText) shouldBe listOf("Управление поселениями недоступно.", "/civs hotload status — этап остановки")
+        router.onCommand(sender, mockk(), "civs", arrayOf("debug"))
+        val state = JsonParser.parseString(reports.single().removePrefix("ARCCIVS_DEBUG ")).asJsonObject["state"].asJsonObject
+        state["ready"].asBoolean shouldBe false
+        state["hotload"].asString shouldBe "preparing"
+        state.has("failure") shouldBe false
+        router.onTabComplete(sender, mockk(), "civs", arrayOf("debug", "")) shouldBe emptyList()
+        router.onTabComplete(sender, mockk(), "civs", arrayOf("admin", "")) shouldBe emptyList()
+    }
+
+    test("debug refuses OP, permission wildcard, RCON, command blocks and offline players before state access") {
+        val text = CivsText.fromYaml(civsLocaleSource())
+        val router = CivsCommand(mockk(), mockk(), text, mockk(),
+            hotloadStatus = { error("no lifecycle read") }, operatorSnapshot = { error("no aggregate read") },
+            debugState = { _, _, _ -> error("no section read") })
+        val online = mockk<Player>(relaxed = true) { every { isOnline } returns true }
+        for (sender in listOf<CommandSender>(online, mockk<Player>(relaxed = true), mockk<CommandSender>(relaxed = true),
+            mockk<BlockCommandSender>(relaxed = true), mockk<RemoteConsoleCommandSender>(relaxed = true))) {
+            every { sender.isOp } returns true
+            every { sender.hasPermission(any<String>()) } returns true
+            if (sender is Player) every { sender.locale() } returns java.util.Locale.forLanguageTag("ru")
+            val errors = mutableListOf<net.kyori.adventure.text.Component>()
+            every { sender.sendMessage(capture(errors)) } returns Unit
+            for (route in listOf("DeBuG", "debug all", "DEBUG layout bad", "debug-terrain-at", "debug-terrain-file-at",
+                "debug-navigation-file", "debug-settlement-file", "help debug", "admin debug")) {
+                val args = route.split(" ").toTypedArray()
+                router.onTabComplete(sender, mockk(), "city", args) shouldBe emptyList()
+                errors.clear()
+                router.onCommand(sender, mockk(), "city", args) shouldBe true
+                plainText(errors.single()).contains("debug", true) shouldBe false
+            }
+            if (sender !== online) {
+                router.onTabComplete(sender, mockk(), "civs", arrayOf("a")) shouldBe emptyList()
+                router.onCommand(sender, mockk(), "civs", arrayOf("admin")) shouldBe true
+                errors.last().color() shouldBe CivsText.ERROR
+            }
+        }
+    }
+
+    test("stalls and counts are visible only to local console administrators including through aliases") {
         for ((sender, admin) in listOf<Pair<CommandSender, Boolean>>(mockk<Player>(relaxed = true) to true,
             mockk<ConsoleCommandSender>(relaxed = true) to true, mockk<CommandSender>(relaxed = true) to true,
             mockk<Player>(relaxed = true) to false)) {
             every { sender.hasPermission("arccivs.use") } returns true
             every { sender.hasPermission("arccivs.admin") } returns admin
-            val allowed = admin && (sender is Player || sender is ConsoleCommandSender)
+            val allowed = admin && sender is ConsoleCommandSender
             val reports = mutableListOf<String>()
             every { sender.sendMessage(capture(reports)) } returns Unit
             var requests = 0
@@ -928,11 +1022,14 @@ class CivsCommandTest : FunSpec({
         }
     }
 
-    test("layout export is asynchronous and permission failures stay bounded and structured") {
+    test("admin layout keeps asynchronous player export with both permissions and no diagnostic receipt") {
         val city = UUID.randomUUID()
+        val text = CivsText.fromYaml(civsLocaleSource())
         for ((use, admin) in listOf(false to true, true to false, true to true)) {
-            val messages = mutableListOf<String>()
-            val player = mockk<Player>(relaxed = true) {
+            val messages = mutableListOf<net.kyori.adventure.text.Component>()
+            val player = mockk<Player> {
+                every { isOnline } returns true
+                every { locale() } returns java.util.Locale.forLanguageTag("ru")
                 every { hasPermission("arccivs.use") } returns use
                 every { hasPermission("arccivs.admin") } returns admin
                 every { sendMessage(capture(messages)) } returns Unit
@@ -941,26 +1038,24 @@ class CivsCommandTest : FunSpec({
             val tasks = ru.arc.core.LifecycleTaskScope(scheduler)
             val completion = java.util.concurrent.CompletableFuture<Map<String, Any?>>()
             val requests = mutableListOf<Pair<UUID, Boolean>>()
-            val router = CivsCommand(mockk(), mockk(), mockk(), tasks, debugLayout = { id, terrain ->
+            val router = CivsCommand(mockk(), mockk(), text, tasks, debugLayout = { id, terrain ->
                 requests += id to terrain
                 completion
             })
-            router.onCommand(player, mockk(), "civs", arrayOf("debug", "layout", city.toString(), "terrain")) shouldBe true
+            router.onCommand(player, mockk(), "city", arrayOf("ADMIN", "layout", city.toString(), "terrain")) shouldBe true
             if (use && admin) {
                 requests shouldBe listOf(city to true)
                 messages shouldBe emptyList()
                 completion.complete(mapOf("city" to city, "path" to "debug/layout/$city.json", "bytes" to 120))
                 scheduler.executeImmediate()
-                val receipt = JsonParser.parseString(messages.single().removePrefix("ARCCIVS_DEBUG ")).asJsonObject
-                receipt["status"].asString shouldBe "completed"
-                receipt["path"].asString shouldBe "debug/layout/$city.json"
-                receipt["bytes"].asInt shouldBe 120
+                plainText(messages.single()) shouldBe "План города сохранён на сервере."
+                router.onCommand(player, mockk(), "city", arrayOf("admin", "layout", "bad"))
+                scheduler.executeImmediate()
+                plainText(messages.last()) shouldBe "/civs admin layout UUID [terrain] — экспорт плана"
+                requests.size shouldBe 1
             } else {
                 requests shouldBe emptyList()
-                val denied = JsonParser.parseString(messages.single().removePrefix("ARCCIVS_DEBUG ")).asJsonObject
-                denied["system"].asString shouldBe "layout"
-                denied["status"].asString shouldBe "failed"
-                denied["error"].asString shouldBe "not-authorized"
+                plainText(messages.single()) shouldBe "У вас нет доступа к этому действию."
             }
             tasks.close()
         }
@@ -1005,16 +1100,19 @@ class CivsCommandTest : FunSpec({
         CivsCommand.completions(true, true, arrayOf("status", "")) shouldBe emptyList()
         CivsCommand.completions(true, true, arrayOf("unknown")) shouldBe emptyList()
         CivsCommand.completions(true, false, arrayOf("debug")) shouldBe emptyList()
-        CivsCommand.completions(true, true, arrayOf("debug", "Wo")) shouldBe listOf("worksites")
+        CivsCommand.completions(true, true, arrayOf("debug", "Wo")) shouldBe emptyList()
+        CivsCommand.completions(true, true, arrayOf("DeBuG", "Wo"), true) shouldBe listOf("worksites")
         CivsCommand.completions(true, true, arrayOf("debug", "all", "")) shouldBe emptyList()
-        CivsCommand.completions(true, true, arrayOf("debug", "lay")) shouldBe listOf("layout")
-        CivsCommand.completions(true, true, arrayOf("debug", "layout", UUID.randomUUID().toString(), "t")) shouldBe listOf("terrain")
+        CivsCommand.completions(true, true, arrayOf("admin", "lay")) shouldBe listOf("layout")
+        CivsCommand.completions(true, true, arrayOf("debug", "lay"), true) shouldBe listOf("layout")
+        CivsCommand.completions(true, true, arrayOf("debug", "layout", UUID.randomUUID().toString(), "t")) shouldBe emptyList()
+        CivsCommand.completions(true, true, arrayOf("admin", "layout", UUID.randomUUID().toString(), "t")) shouldBe listOf("terrain")
         CivsCommand.completions(true, false, arrayOf("debug", "layout", UUID.randomUUID().toString(), "t")) shouldBe emptyList()
         val systems = listOf("all", "overview", "autonomy", "citizens", "worksites", "supply", "storage", "chunks",
             "construction", "resources", "residents", "research", "industry", "route-cache", "stalls", "terrain", "roads", "counts", "layout")
         val router = CivsCommand(mockk(), mockk(), mockk(), mockk())
         for ((use, admin) in listOf(false to true, true to false, true to true)) {
-            val sender = mockk<Player> {
+            val sender = mockk<ConsoleCommandSender> {
                 every { hasPermission("arccivs.use") } returns use
                 every { hasPermission("arccivs.admin") } returns admin
             }

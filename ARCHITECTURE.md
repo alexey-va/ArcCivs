@@ -642,6 +642,20 @@ and active construction or inventory claims before each write. A blocked cell
 delays its repair while another construction project may proceed. The repair
 grants no items or builder credit. `autonomous_access_repaired` reports its counts.
 
+The `civs` and `city` command roots share one sender check. `admin` requires
+an online player or the local server console with both `arccivs.use` and
+`arccivs.admin`. The chat summary uses owner counters without visiting city
+records. The existing city management dialog remains accessible from the
+settlement menu. The explicit `admin layout <city UUID> [terrain]` export
+retains those permissions and returns a localized confirmation.
+
+Only the local server console with both permissions can use or complete
+`debug` and `debug-*`, including `debug layout` for lab scripts. The default
+`civs debug` response keeps the `ARCCIVS_DEBUG` overview envelope and reads
+aggregate counters and configured limits without collecting city rows,
+touching the world or appending history. Explicit `debug overview` keeps the
+detailed format. During shutdown only the lifecycle state is sampled.
+
 `civs debug counts` accepts no filters. Its state contains only integer
 totals for the first eight settlements, including autonomy stages, target
 types, construction phases, pending supply, residents and assignments.
@@ -649,7 +663,7 @@ Compare `sampled` with `total` before using it as a whole-server count.
 Absent counters are zero. Assignment does not prove a worker is moving.
 The query has no history, identity fields or free-text diagnostic values.
 
-`civs debug stalls [city UUID]` gives the console and admin players a bounded
+`civs debug stalls [city UUID]` gives the local console a bounded
 snapshot of progress, queue and road ownership. Without a filter it includes
 up to eight settlements with no names, coordinates or IDs. Compare the current
 phase with the last failed attempt and its recovery time. A successful plan

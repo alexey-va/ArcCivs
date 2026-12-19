@@ -20,7 +20,7 @@ class CivsSettlementFileCommandTest : FunSpec({
         var state = "active"
         var ready = true
         val host = mockk<CivsUiHost> { every { ready() } answers { ready } }
-        val command = CivsCommand(host, mockk(), mockk(), mockk(), hotloadStatus = { mapOf("state" to state) },
+        val command = CivsCommand(host, mockk(), CivsText.fromYaml(civsLocaleSource()), mockk(), hotloadStatus = { mapOf("state" to state) },
             saveSettlementCapture = { _, _ -> saves++; CompletableFuture() })
         val valid = arrayOf("debug-settlement-file", UUID(0, 1).toString())
         for ((sender, denied) in listOf(mockk<Player>(relaxed = true) to null, mockk<CommandSender>(relaxed = true) to null,
@@ -30,6 +30,10 @@ class CivsSettlementFileCommandTest : FunSpec({
             if (denied != null) every { sender.hasPermission(denied) } returns false
             every { sender.sendMessage(capture(messages)) } returns Unit
             command.onCommand(sender, mockk(), "civs", valid)
+            if (sender !is ConsoleCommandSender) {
+                messages shouldBe emptyList()
+                continue
+            }
             settlementFileReceipt(messages.single())["error"].asString shouldBe "not-authorized"
         }
         val messages = mutableListOf<String>()
