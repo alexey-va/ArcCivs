@@ -1,0 +1,13 @@
+server-id: civs-e2e
+mysql:
+  host: 127.0.0.1
+  port: 33319
+  database: civs_e2e
+  username: civs_e2e
+  password: civs-e2e
+  ssl-mode: DISABLED
+schematics-root: plugins/ArcCivs/schematics
+allowed-worlds: [civs_e2e]
+locale: en
+force-language: en
+use-client-locale: false

@@ -94,8 +94,15 @@ resume at the exact next target. Semantic one-pulse assertions use a fixed
 clock; production time and read budgets remain unchanged.
 
 Local test runs use one JVM at a time by default. CI selects
-`-PcivsTestForks=2`, bounded to one or two independent test JVMs. Each class
-still gets a fresh fork, and each fork keeps the existing 2 GB heap limit.
+`-PcivsTestForks=4`. Each class gets a fresh JVM with a 2 GB heap.
+CI resolves Paper API and MockBukkit for 26.3 in its JVM and integration tests.
+The separate Plugwright job uses real Paper 26.3 and disposable MySQL to check
+the native founding dialog, world selection, cancellation and preview cleanup.
+Its synthetic legacy town hall is a 3×3×3 Sponge v3 schematic with origin
+`(0, 0, 0)` and offset `(-1, 0, -3)`. The ground layer is stone, with one
+control marker at `(0, 1, -2)` and one oak plank at `(0, 1, -3)`. All other
+cells above ground are air. The test stops at the preview and verifies that the
+site is still unchanged after the player reconnects.
 
 ## Portable Auto2 planning and worksite suites
 

@@ -26,7 +26,7 @@ jobs:
           java-version: "25"
       - name: Verify arc-core consumer architecture
         uses: alexey-va/arc-core/.github/actions/verify-consumer@88e264532923ba07990e438846fff4889b6f2d3f
-      - uses: alexey-va/arc-core/.github/actions/paper-tests@23caee1ae832e64a171711da6befb4c108710fcc
+      - uses: alexey-va/arc-core/.github/actions/paper-tests@1346f3a75e6012700ad3a36161eace8e0fa41bad
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
       - name: Unit and disposable MySQL tests, production JAR
         run: |
@@ -66,3 +66,45 @@ jobs:
           name: ArcCivs-${{ github.sha }}
           path: ${{ steps.artifact.outputs.path }}
           if-no-files-found: error
+
+  paper-e2e:
+    name: Paper 26.3 · placement and cancellation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.0.46
+        env:
+          MYSQL_DATABASE: civs_e2e
+          MYSQL_USER: civs_e2e
+          MYSQL_PASSWORD: civs-e2e
+          MYSQL_ROOT_PASSWORD: civs-e2e-root
+        ports: ['33319:3306']
+        options: >-
+          --health-cmd="mysqladmin ping --silent"
+          --health-interval=5s --health-timeout=3s --health-retries=30
+    env:
+      TEST_TIMEOUT: '120000'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - uses: alexey-va/arc-core/.github/actions/paper-e2e@1346f3a75e6012700ad3a36161eace8e0fa41bad
+        with:
+          arc: 'false'
+      - name: Run founding and placement checks
+        shell: bash
+        run: bash "$PAPER_E2E_RUN" build/plugwright --shared-client plugwrightTest
+      - name: Retain Paper and Plugwright logs
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ArcCivs-paper-e2e-${{ github.sha }}
+          path: |
+            build/plugwright-e2e.log
+            build/plugwright/logs/
+            build/plugwright/crash-reports/
+          retention-days: 7

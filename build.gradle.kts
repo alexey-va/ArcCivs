@@ -1,6 +1,7 @@
 plugins {
     kotlin("jvm") version "2.3.0"
     id("com.gradleup.shadow") version "9.3.0"
+    id("io.github.drownek.plugwright") version "2.0.4"
 }
 group = "ru.ruscrafting"
 version = "0.1.431"
@@ -153,5 +154,29 @@ tasks.shadowJar {
     exclude("ru/arc/paper/scene/PaperSceneEntityInfoServiceProvider*.class")
     exclude("ru/arc/paper/schematics/**")
     exclude("org/bukkit/**", "io/papermc/**", "net/kyori/adventure/**", "org/slf4j/**")
+}
+
+plugwright {
+    minecraftVersion.set("26.3")
+    runDir.set(layout.buildDirectory.dir("plugwright"))
+    testsDir.set(layout.buildDirectory.dir("paper-client/e2e"))
+    downloadNode.set(true)
+    nodeVersion.set("22.14.0")
+    acceptEula.set(true)
+    jvmArgs.set(listOf("-Xms512M", "-Xmx2G", "-XX:ActiveProcessorCount=2"))
+    writeFiles {
+        for (plugin in listOf("ArcCore", "PacketEvents")) {
+            file("plugins/$plugin.jar", rootProject.file("build/paper-e2e/$plugin.jar"))
+        }
+        val fixtures = projectDir.resolve("src/test/e2e/fixtures")
+        file("server.properties", fixtures.resolve("server.properties"))
+        file("plugins/ArcCivs/config.yml", fixtures.resolve("config.yml"))
+        file("plugins/ArcCivs/schematics/civs/minecolonies/nordic/fundamentals/townhall1.schem",
+            fixtures.resolve("townhall1.schem"))
+    }
+}
+
+tasks.named<me.drownek.plugwright.PlugwrightTestTask>("plugwrightTest") {
+    serverJarPath.set(rootProject.file("build/paper-e2e/paper.jar").absolutePath)
 }
 tasks.assemble { dependsOn(tasks.shadowJar) }
