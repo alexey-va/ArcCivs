@@ -275,8 +275,7 @@ class CivsSettlementPlanTest : FunSpec({
         }
     }
 
-    test("private real terrain replay adopts the complete profile and a closed perimeter")
-        .config(enabled = System.getenv("CIVS_PLAN_BOARD_SCENARIO") != null) {
+    if (System.getenv("CIVS_PLAN_BOARD_SCENARIO") != null) test("private real terrain replay adopts the complete profile and a closed perimeter") {
         val path = requireNotNull(System.getenv("CIVS_PLAN_BOARD_SCENARIO"))
         val (_, snapshot) = readPlanBoardScenario(path)
         snapshot.plan!!.plots.size shouldBe 34

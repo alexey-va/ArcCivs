@@ -9,6 +9,7 @@ import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import org.bukkit.Bukkit
 import org.bukkit.Material
+import org.bukkit.Tag
 import org.bukkit.block.data.BlockData
 import org.bukkit.inventory.ItemStack
 import org.mockbukkit.mockbukkit.block.data.BlockDataMock
@@ -171,7 +172,7 @@ private fun withDiamondFallbackOutput(body: () -> Unit) {
 private fun mineFallbackFixture(automatic: Boolean, locked: (CivPosition) -> Boolean = { false }, hazard: Material = Material.WATER, settings: CivsWorksiteSettings = CivsWorksiteSettings(),
     pickaxe: String = "IRON_PICKAXE",
     body: (MockBukkitTestRuntime, CivsWorksiteWorldFixture, CivsWorksites, Settlement, CivBuilding, CivWorker, CivPosition) -> Unit) = failOnUnsupportedMockBukkitOperation {
-    MockBukkitTestRuntime.open(MineFallbackServerFixture()).use { paper ->
+    MockBukkitTestRuntime.open(CivsMineToolServerFixture()).use { paper ->
         val world = CivsWorksiteWorldFixture("mine-auto-fallback-$automatic").also(paper.server::addWorld)
         val plugin = paper.createSimplePlugin("MineAutoFallback")
         val mine = spatialBuilding("medievaloak", "miner", 1, CivPosition(0, 63, 0))
@@ -203,7 +204,7 @@ private fun mineFallbackFixture(automatic: Boolean, locked: (CivPosition) -> Boo
 
 // Pinned MockBukkit omits this API; its bundled incorrect_for_*_tool tags supply the vanilla tier rules.
 // Restrict the adapter to the four ordinary ore states used by the production generator.
-private class MineFallbackServerFixture : CivsWorksiteServerFixture() {
+internal class CivsMineToolServerFixture : CivsWorksiteServerFixture() {
     override fun createBlockData(data: String): BlockData {
         val material = when (data) {
             "minecraft:iron_ore" -> Material.IRON_ORE
@@ -216,10 +217,18 @@ private class MineFallbackServerFixture : CivsWorksiteServerFixture() {
     }
 
     private class OreData(material: Material) : BlockDataMock(material) {
-        override fun isPreferredTool(tool: ItemStack): Boolean = when (tool.type) {
-            Material.IRON_PICKAXE, Material.DIAMOND_PICKAXE, Material.NETHERITE_PICKAXE -> true
-            Material.STONE_PICKAXE, Material.COPPER_PICKAXE -> material == Material.IRON_ORE
-            else -> false
+        override fun isPreferredTool(tool: ItemStack): Boolean {
+            val incorrect = when (tool.type) {
+                Material.WOODEN_PICKAXE -> Tag.INCORRECT_FOR_WOODEN_TOOL
+                Material.STONE_PICKAXE -> Tag.INCORRECT_FOR_STONE_TOOL
+                Material.COPPER_PICKAXE -> Tag.INCORRECT_FOR_COPPER_TOOL
+                Material.IRON_PICKAXE -> Tag.INCORRECT_FOR_IRON_TOOL
+                Material.GOLDEN_PICKAXE -> Tag.INCORRECT_FOR_GOLD_TOOL
+                Material.DIAMOND_PICKAXE -> Tag.INCORRECT_FOR_DIAMOND_TOOL
+                Material.NETHERITE_PICKAXE -> Tag.INCORRECT_FOR_NETHERITE_TOOL
+                else -> return false
+            }
+            return Tag.MINEABLE_PICKAXE.isTagged(material) && !incorrect.isTagged(material)
         }
         override fun clone(): BlockDataMock = OreData(material)
     }

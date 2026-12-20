@@ -91,14 +91,19 @@ class CivsWallApproachCleanupTest : FunSpec({
         }
     }
 
-    val input = System.getenv("CIVS_WALL_CLEANUP_INPUT")
-    test("current Auto4 cleanup uses exact retained authored floor cells and exports a bounded native acceptance list").config(enabled = input != null) {
-        val geometry = System.getenv("CIVS_WALL_CLEANUP_GEOMETRY") ?: error("Missing building geometry")
-        val pavement = System.getenv("CIVS_WALL_CLEANUP_PAVEMENT") ?: error("Missing exact authored floor cells")
+    val replayInputs = listOf("CIVS_WALL_CLEANUP_INPUT", "CIVS_WALL_CLEANUP_GEOMETRY", "CIVS_WALL_CLEANUP_PAVEMENT")
+        .associateWith(System::getenv)
+    if (replayInputs.values.any { it != null }) test("current Auto4 cleanup uses exact retained authored floor cells and exports a bounded native acceptance list") {
+        fun source(name: String): Path = Path.of(requireNotNull(replayInputs.getValue(name)?.takeIf(String::isNotBlank)) {
+            "Missing required replay input $name"
+        })
+        val input = source("CIVS_WALL_CLEANUP_INPUT")
+        val geometry = source("CIVS_WALL_CLEANUP_GEOMETRY")
+        val pavement = source("CIVS_WALL_CLEANUP_PAVEMENT")
         val gson = Gson()
-        val captured = JsonParser.parseString(Files.readString(Path.of(requireNotNull(input)))).asJsonObject
-        val current = JsonParser.parseString(Files.readString(Path.of(geometry))).asJsonObject
-        val walls = JsonParser.parseString(Files.readString(Path.of(pavement))).asJsonObject.getAsJsonArray("walls")
+        val captured = JsonParser.parseString(Files.readString(input)).asJsonObject
+        val current = JsonParser.parseString(Files.readString(geometry)).asJsonObject
+        val walls = JsonParser.parseString(Files.readString(pavement)).asJsonObject.getAsJsonArray("walls")
             .associate { row -> row.asJsonObject.let { it["building"].asString to it } }
         val buildings = current.getAsJsonArray("buildings").map { gson.fromJson(it, CivBuilding::class.java) }
         val adopted = current["plan"]?.takeUnless { it.isJsonNull }?.let { gson.fromJson(it, CivSettlementPlan::class.java) }

@@ -4386,8 +4386,7 @@ class CivsUiTest : FunSpec({
         }
     }
 
-    test("export representative building and warehouse screens from actual presenter components")
-        .config(enabled = System.getenv("CIVS_UI_PREVIEW_OUT") != null) {
+    if (System.getenv("CIVS_UI_PREVIEW_OUT") != null) test("export representative building and warehouse screens from actual presenter components") {
         val directory = requireNotNull(System.getenv("CIVS_UI_PREVIEW_OUT"))
         withUi { h ->
             h.player.setLocale(Locale.forLanguageTag("ru-RU"))

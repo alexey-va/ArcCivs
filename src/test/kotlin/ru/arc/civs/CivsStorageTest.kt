@@ -1995,8 +1995,7 @@ class CivsStorageTest : FunSpec({
         world.isChunkLoaded(0, 0) shouldBe false
     }
 
-    // MockBukkit 4.116.3 does not implement Inventory.getHolder(false) for native container events.
-    test("sealing a receipt keeps unrelated containers open and interactive").config(enabled = false) {
+    test("sealing a receipt keeps unrelated containers open and interactive") {
         val touched = paper.addPlayer("TouchedViewer")
         val unrelated = paper.addPlayer("UnrelatedViewer")
         val touchedView = requireNotNull(touched.openInventory(barrel))
@@ -2021,8 +2020,7 @@ class CivsStorageTest : FunSpec({
         chest.getItem(0)!!.amount shouldBe 7
     }
 
-    // MockBukkit 4.116.3 does not implement Inventory.getHolder(false) for native container events.
-    for (debit in listOf(true, false)) test("background debit=$debit updates an open viewer and fences only its receipt until unlock").config(enabled = false) {
+    for (debit in listOf(true, false)) test("background debit=$debit updates an open viewer and fences only its receipt until unlock") {
         val viewer = paper.addPlayer("BackgroundViewer")
         val unrelated = paper.addPlayer("UnrelatedBackgroundViewer")
         val openView = requireNotNull(viewer.openInventory(barrel))
@@ -2110,8 +2108,7 @@ class CivsStorageTest : FunSpec({
         city.inventory!!.buildingMaterials shouldBe mapOf(hall.id.toString() to mapOf("PAPER" to 3L, "LEATHER" to 1L))
     }
 
-    // MockBukkit 4.116.3 does not implement Inventory.getHolder(false) for native container events.
-    test("locking closes viewers and blocks clicks and hopper moves until explicit unlock").config(enabled = false) {
+    test("locking closes viewers and blocks clicks and hopper moves until explicit unlock") {
         val player = paper.addPlayer("StorageViewer")
         player.teleport(Location(world, 0.5, 65.0, 0.5))
         val view = requireNotNull(player.openInventory(barrel))
@@ -2405,8 +2402,7 @@ class CivsStorageTest : FunSpec({
         shouldThrow<IllegalArgumentException> { forged.validated() }
     }
 
-    // Opening the player's inventory during a claim reaches MockBukkit's unsupported Inventory.getHolder(false).
-    test("place and break update cached containers without scanning and new sources wait for the next claim").config(enabled = false) {
+    test("place and break update cached containers without scanning and new sources wait for the next claim") {
         storage.updateCity(city)
         val id = UUID.randomUUID()
         storage.lock(city, id)

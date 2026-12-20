@@ -121,8 +121,7 @@ class CivsGateVariantsTest : FunSpec({
         shouldThrow<IllegalArgumentException> { value.validated(f.after, road) }
     }
 
-    test("actual native gate variants produce reviewable geometry and route deltas")
-        .config(enabled = System.getenv("CIVS_GATE_VARIANTS_INPUT") != null) {
+    if (System.getenv("CIVS_GATE_VARIANTS_INPUT") != null) test("actual native gate variants produce reviewable geometry and route deltas") {
             MockBukkitTestRuntime.open().use {
                 val gson = Gson()
                 val input = JsonParser.parseString(Files.readString(Path.of(System.getenv("CIVS_GATE_VARIANTS_INPUT")))).asJsonObject

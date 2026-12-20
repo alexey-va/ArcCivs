@@ -74,9 +74,7 @@ class CivsMineV4Test : FunSpec({
         old.builtStanding(old.bottom, old.steps.size + 1L) shouldBe false
     }
 
-    test("export the actual V4 geometry and approaches for offline spatial review").config(
-        enabled = System.getenv("CIVS_EXPORT_MINE_PREVIEWS") == "1",
-    ) {
+    if (System.getenv("CIVS_EXPORT_MINE_PREVIEWS") == "1") test("export the actual V4 geometry and approaches for offline spatial review") {
         val directory = Path.of("build", "mine-plan-v4-preview")
         Files.createDirectories(directory)
         val summaries = mutableListOf<Map<String, Any>>()

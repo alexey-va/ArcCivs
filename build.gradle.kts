@@ -58,6 +58,14 @@ tasks.withType<Test>().configureEach {
     forkEvery = 1
 }
 tasks.test {
+    // Mixed suites can also opt into a capture or export. Re-read the files even
+    // when the same path was used earlier, and keep private output out of caches.
+    val privateInputs = providers.environmentVariablesPrefixedBy("CIVS_").get().isNotEmpty()
+    inputs.property("civsPrivateInputs", privateInputs)
+    if (privateInputs) {
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf("Private replay or preview") { true }
+    }
     // Private-input tools stay compiled, but do not start empty test JVMs in CI.
     fun optionalReplay(testClass: String, vararg inputVariables: String, requireAllInputs: Boolean = true) {
         val inputs = inputVariables.associateWith { providers.environmentVariable(it).orNull }
@@ -68,8 +76,6 @@ tasks.test {
             require(missing.isEmpty()) {
                 "$testClass is missing replay inputs: ${missing.joinToString()}"
             }
-            // External captures can change in place without changing their environment paths.
-            outputs.upToDateWhen { false }
         }
     }
     val forest = arrayOf("CIVS_AUTO2_FOREST_CITY", "CIVS_AUTO2_FOREST_CITY_SHA256",

@@ -204,8 +204,7 @@ class CivsInfrastructureRebuildTest : FunSpec({
         }
     }
 
-    test("current lab captures rebuild their exact medievaloak gates without moving roads")
-        .config(enabled = System.getenv("CIVS_INFRASTRUCTURE_LIVE_INPUT") != null) {
+    if (System.getenv("CIVS_INFRASTRUCTURE_LIVE_INPUT") != null) test("current lab captures rebuild their exact medievaloak gates without moving roads") {
             MockBukkitTestRuntime.open().use {
                 val directory = Path.of(requireNotNull(System.getenv("CIVS_INFRASTRUCTURE_LIVE_INPUT")))
                 val gson = Gson()

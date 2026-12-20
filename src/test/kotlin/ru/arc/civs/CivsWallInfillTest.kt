@@ -96,11 +96,14 @@ class CivsWallInfillTest : FunSpec({
         })) == proof) shouldBe false
     }
 
-    test("the actual Gate13 seam is generated from surveyed ground without changing any accepted piece")
-        .config(enabled = System.getenv("CIVS_WALL_INFILL_CITY") != null) {
+    val infillInputs = listOf("CIVS_WALL_INFILL_CITY", "CIVS_WALL_INFILL_LAYOUT", "CIVS_WALL_INFILL_PLANS", "CIVS_WALL_INFILL_NATIVE")
+    if (infillInputs.any { System.getenv(it) != null }) test("the actual Gate13 seam is generated from surveyed ground without changing any accepted piece") {
             MockBukkitTestRuntime.open().use {
                 val gson = Gson()
-                fun document(name: String) = JsonParser.parseString(Files.readString(Path.of(requireNotNull(System.getenv(name))))).asJsonObject
+                fun document(name: String): com.google.gson.JsonObject {
+                    val path = requireNotNull(System.getenv(name)?.takeIf(String::isNotBlank)) { "Missing required replay input $name" }
+                    return JsonParser.parseString(Files.readString(Path.of(path))).asJsonObject
+                }
                 CivsWorksiteLayouts.installCatalog(CivBlueprintCatalog.parse(document("CIVS_GATE_VARIANTS_CATALOG")).worksiteLayouts)
                 try {
                     val city = gson.fromJson(document("CIVS_WALL_INFILL_CITY"), Settlement::class.java).let(CivsRules::validate)

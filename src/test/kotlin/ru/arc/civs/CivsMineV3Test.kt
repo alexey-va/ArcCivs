@@ -202,12 +202,9 @@ class CivsMineV3Test : FunSpec({
         }
     }
 
-    // Pinned MockBukkit omits BlockData.isPreferredTool. Keep this actual planner
-    // scenario explicit and unverified until supported Paper/native acceptance.
-    test("native stone-face planning and tool tiers - skipped because MockBukkit lacks BlockData.isPreferredTool")
-        .config(enabled = false) {
+    test("stone-face work applies two receipts, wears the tool and stops when the face is blocked") {
         failOnUnsupportedMockBukkitOperation {
-            MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use { paper ->
+            MockBukkitTestRuntime.open(CivsMineToolServerFixture()).use { paper ->
                 val ore = Bukkit.createBlockData("minecraft:iron_ore")
                 ore.isPreferredTool(ItemStack(Material.WOODEN_PICKAXE)) shouldBe false
                 ore.isPreferredTool(ItemStack(Material.STONE_PICKAXE)) shouldBe true
@@ -215,25 +212,30 @@ class CivsMineV3Test : FunSpec({
                 val plugin = paper.createSimplePlugin("MineV3Generator")
                 val tasks = LifecycleTaskScope(BukkitTaskScheduler(plugin))
                 try {
-                    val mine = spatialBuilding("medievaloak", "miner", 1, CivPosition(0, 63, 0))
+                    val mine = spatialBuilding("medievaloak", "miner", 1, CivPosition(0, 68, 0))
                     val geometry = requireNotNull(CivsMinePlan.forBuilding(mine))
-                    for (x in -3..3) for (z in -3..2) world.loadChunk(x, z)
+                    for (x in -3..3) for (z in -3..3) world.loadChunk(x, z)
+                    seedMineNaturalCover(world, mine)
                     for (step in geometry.steps) {
                         val p = CivsWorksiteLayouts.point(mine, step.point)
                         world.getBlockAt(p.x, p.y, p.z).blockData = Bukkit.createBlockData(step.after ?: "minecraft:air")
                     }
+                    // The excavation plan starts below the authored entrance ladder.
+                    val top = CivsWorksiteLayouts.point(mine, geometry.bottom)
+                    for (y in top.y..top.y + 3) world.getBlockAt(top.x, y, top.z).blockData =
+                        Bukkit.createBlockData("minecraft:ladder[facing=${geometry.facing},waterlogged=false]")
                     var city = spatialCity(world.uid, listOf(mine), spatialWorker(mine, "IRON_PICKAXE"))
                         .copy(minePlans = mapOf(mine.id.toString() to CivMinePlanState(CivsMinePlan.VERSION, geometry.steps.size.toLong())))
                     val face = CivsWorksiteLayouts.point(mine, requireNotNull(geometry.generator))
                     CivsStorage(plugin) { emptyArray() }.use { storage ->
                         CivsWorld(plugin, tasks) { listOf(city) }.use { access ->
-                            val runtime = CivsWorksites(plugin, access, { _, _ -> emptyMap() }, { _, _ -> false })
+                            val runtime = CivsWorksites(plugin, access, { _, _ -> emptyMap() }, { _, _ -> false }, nanoTime = { 0L })
                             fun next(): CivWorldWork {
                                 repeat(64) {
                                     runtime.pulse(listOf(city))
                                     runtime.plan(city, city.workers.single())?.let { return it }
                                 }
-                                error("Generator blocked: ${runtime.idleReason(city, city.workers.single())}")
+                                error("Generator blocked: ${runtime.debug(setOf(city.workers.single().id))}")
                             }
                             repeat(2) { cycle ->
                                 val worker = city.workers.single()
@@ -346,9 +348,7 @@ class CivsMineV3Test : FunSpec({
         }
     }
 
-    test("export the actual V3 plan for the private block-model preview").config(
-        enabled = System.getenv("CIVS_EXPORT_MINE_PREVIEWS") == "1",
-    ) {
+    if (System.getenv("CIVS_EXPORT_MINE_PREVIEWS") == "1") test("export the actual V3 plan for the private block-model preview") {
         val directory = Path.of("build", "mine-plan-preview")
         Files.createDirectories(directory)
         val summaries = mutableListOf<Map<String, Any>>()

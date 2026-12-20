@@ -325,9 +325,11 @@ class CivsBuildingControlsTest : FunSpec({
             CivsBuildingControls.authored(building.copy(type = type), room) shouldBe emptyList()
     }
 
-    val fixture = System.getenv("CIVS_CONTROL_TEMPLATE_FIXTURES")
-    test("audit every private ready functional template with the production planner")
-        .config(enabled = fixture != null) {
+    val controlInputs = listOf("CIVS_CONTROL_TEMPLATE_FIXTURES", "CIVS_CONTROL_CURRENT_SNAPSHOTS", "CIVS_CONTROL_CURRENT_OVERRIDE")
+    if (controlInputs.any { System.getenv(it) != null }) test("audit every private ready functional template with the production planner") {
+            val fixture = requireNotNull(System.getenv("CIVS_CONTROL_TEMPLATE_FIXTURES")?.takeIf(String::isNotBlank)) {
+                "Missing required replay input CIVS_CONTROL_TEMPLATE_FIXTURES"
+            }
             val results = mutableListOf<Map<String, Any?>>()
             val gson = Gson()
             val cities = linkedMapOf<UUID, Settlement>()
@@ -350,7 +352,7 @@ class CivsBuildingControlsTest : FunSpec({
                         else -> "source-unavailable"
                     })
             } }
-            val input = Files.newInputStream(Path.of(requireNotNull(fixture)))
+            val input = Files.newInputStream(Path.of(fixture))
             (if (fixture.endsWith(".gz")) GZIPInputStream(input) else input).bufferedReader().useLines { lines -> lines.filter(String::isNotBlank).forEach { line ->
                 val row = JsonParser.parseString(line).asJsonObject
                 val size = row.getAsJsonArray("size").map { it.asInt }

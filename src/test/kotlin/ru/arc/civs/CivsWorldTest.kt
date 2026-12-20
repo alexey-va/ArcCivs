@@ -3155,16 +3155,13 @@ class CivsWorldTest : FunSpec({
     }
 
     for (ground in listOf(63, 64))
-    test("native leaf litter ${if (ground == 63) "clears" else "fills"} through terrain overlay - MockBukkit lacks LeafLitter properties")
-        .config(enabled = false) {
-        worldScenario(collisionWorld = true) { s ->
+    test("leaf litter ${if (ground == 63) "clears" else "fills"} through terrain overlay") {
+        bankScenario { s ->
             val building = worldBuilding(CivBox(CivPosition(0, 64, 0), CivPosition(0, 66, 0)))
                 .copy(anchor = CivPosition(0, ground, 0), entrance = CivPosition(-1, ground + 1, 0))
             val position = CivPosition(0, 64, 0)
-            // MockBukkit 4.116.3 cannot parse LeafLitter's facing/segment_amount, including terrain-ledger replay.
-            // Keep this native scenario explicit; enabled material-admission and exact detached-planner cases cover their layers.
-            val litterData = Bukkit.createBlockData("minecraft:leaf_litter[facing=south,segment_amount=3]")
-            val litter = litterData.asString
+            val litter = "minecraft:leaf_litter[facing=south,segment_amount=3]"
+            val litterData = Bukkit.createBlockData(litter)
             s.world.getBlockAt(0, 63, 0).type = Material.DIRT
             s.world.getBlockAt(0, 64, 0).blockData = litterData
             val cityId = UUID.randomUUID()
@@ -4144,7 +4141,7 @@ private fun worldScenario(collisionWorld: Boolean = false, action: (WorldScenari
     MockBukkitTestRuntime.open().use { paper -> WorldScenario(paper, collisionWorld).use(action) }
 }
 
-/** Pinned MockBukkit needs the existing worksite parser for explicit snow layer counts. */
+/** The worksite fixture preserves the exact snow and leaf-litter states in terrain receipts. */
 private fun bankScenario(action: (WorldScenario) -> Unit) = failOnUnsupportedMockBukkitOperation {
     MockBukkitTestRuntime.open(CivsWorksiteServerFixture()).use { WorldScenario(it, collisionWorld = true).use(action) }
 }

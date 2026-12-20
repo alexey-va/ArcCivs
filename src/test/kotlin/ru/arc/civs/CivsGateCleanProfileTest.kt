@@ -118,11 +118,14 @@ class CivsGateCleanProfileTest : FunSpec({
         again.blocks.none { it.before != it.after } shouldBe true
     }
 
-    test("the four actual committed V2 captures need only seven panel removals and no route movement")
-        .config(enabled = System.getenv("CIVS_GATE_CLEAN_INPUT") != null) {
+    // Wall infill also reads the gate plans. Only this replay has a gate city.
+    if (System.getenv("CIVS_GATE_CLEAN_CITY") != null) test("the four actual committed V2 captures need only seven panel removals and no route movement") {
             MockBukkitTestRuntime.open().use {
                 val gson = Gson()
-                fun document(name: String) = JsonParser.parseString(Files.readString(Path.of(requireNotNull(System.getenv(name))))).asJsonObject
+                fun document(name: String): com.google.gson.JsonObject {
+                    val path = requireNotNull(System.getenv(name)?.takeIf(String::isNotBlank)) { "Missing required replay input $name" }
+                    return JsonParser.parseString(Files.readString(Path.of(path))).asJsonObject
+                }
                 CivsWorksiteLayouts.installCatalog(CivBlueprintCatalog.parse(document("CIVS_GATE_VARIANTS_CATALOG")).worksiteLayouts)
                 try {
                     val city = gson.fromJson(document("CIVS_GATE_CLEAN_CITY"), Settlement::class.java).let(CivsRules::validate)

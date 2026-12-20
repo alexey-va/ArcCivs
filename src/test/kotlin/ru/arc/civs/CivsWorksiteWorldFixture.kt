@@ -222,6 +222,8 @@ internal open class CivsWorksiteServerFixture : ServerMock() {
             data == "minecraft:cobblestone" -> Material.COBBLESTONE
             data == "minecraft:torch" -> Material.TORCH
             data == "minecraft:snow[layers=1]" || data == "minecraft:snow[layers=2]" -> Material.SNOW
+            // Terrain receipts need this exact serialized state, which MockBukkit cannot parse.
+            data == "minecraft:leaf_litter[facing=south,segment_amount=3]" -> Material.LEAF_LITTER
             data in CAPTURED_COBBLESTONE_WALL_STATES -> Material.COBBLESTONE_WALL
             data == CAPTURED_MOSSY_COBBLESTONE_WALL_STATE -> Material.MOSSY_COBBLESTONE_WALL
             data in CAPTURED_GLASS_PANE_STATES -> Material.GLASS_PANE
@@ -248,7 +250,8 @@ internal open class CivsWorksiteServerFixture : ServerMock() {
         override fun clone(): BlockDataMock = MineDataFixture(material, state)
         override fun rotate(rotation: StructureRotation) {
             if (rotation == StructureRotation.NONE) return
-            check(material !in setOf(Material.COBBLESTONE_WALL, Material.MOSSY_COBBLESTONE_WALL, Material.GLASS_PANE, Material.IRON_BARS, Material.GLOW_LICHEN)) {
+            check(material !in setOf(Material.COBBLESTONE_WALL, Material.MOSSY_COBBLESTONE_WALL, Material.GLASS_PANE,
+                Material.IRON_BARS, Material.GLOW_LICHEN, Material.LEAF_LITTER)) {
                 "Captured native directional fixture does not support rotation"
             }
             val faces = listOf("north", "east", "south", "west")
