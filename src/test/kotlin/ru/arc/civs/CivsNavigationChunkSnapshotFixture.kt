@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import net.kyori.adventure.key.Key
 import org.bukkit.Bukkit
 import org.bukkit.ChunkSnapshot
 import org.bukkit.Material
@@ -16,6 +17,8 @@ internal class CivsNavigationChunkSnapshotFixture(
     override fun getX() = chunkX
     override fun getZ() = chunkZ
     override fun getWorldName() = sourceWorld
+    @Suppress("NOTHING_TO_OVERRIDE") // Paper 26.3 added the world key to ChunkSnapshot.
+    override fun getWorldKey(): Key = Key.key("minecraft", sourceWorld)
     override fun getCaptureFullTime() = capturedAt
     override fun getBlockData(x: Int, y: Int, z: Int): BlockData {
         require(x in 0..15 && z in 0..15 && y in minimumY until maximumY)

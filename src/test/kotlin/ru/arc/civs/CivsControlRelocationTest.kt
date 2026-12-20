@@ -10,8 +10,10 @@ import net.kyori.adventure.text.Component
 import org.bukkit.Material
 import org.bukkit.block.Barrel
 import org.bukkit.block.Chest
+import org.bukkit.block.Container
 import org.bukkit.event.inventory.InventoryMoveItemEvent
 import org.bukkit.event.block.BlockBreakEvent
+import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.ItemStack
 import ru.arc.core.BukkitTaskScheduler
 import ru.arc.core.LifecycleTaskScope
@@ -796,19 +798,29 @@ class CivsControlRelocationTest : FunSpec({
         }
     }
 
-    // Pinned MockBukkit InventoryMock.getHolder(boolean) throws UnimplementedOperationException;
-    // BarrelInventoryMock inherits it. Keep native hopper insertion as a separate uncovered scenario.
-    test("pending retirement cancels native InventoryMove inserts - MockBukkit getHolder(boolean) unsupported").config(enabled = false) {
+    test("control relocation fences item transfers until the native retirement is acknowledged") {
         ControlRelocationFixture().use { h ->
+            fun inventoryAt(position: CivPosition): Inventory {
+                val holder = h.block(position).state as Container
+                return mockk { every { getHolder(false) } returns holder }
+            }
+            fun cancelled(source: Inventory, destination: Inventory): Boolean =
+                InventoryMoveItemEvent(source, ItemStack(Material.STONE), destination, true)
+                    .also(h.storage::onMove).isCancelled
+            val old = inventoryAt(h.old)
+            val receiver = inventoryAt(h.receiver)
+            cancelled(old, receiver) shouldBe false
             h.acceptIntent()
-            val late = InventoryMoveItemEvent(h.oldInventory, ItemStack(Material.STONE), h.receiverInventory, true)
-            h.storage.onMove(late)
-            late.isCancelled shouldBe true
-            h.installations.install(h.city.id, h.building.id)
-            val newInventory = (h.block(h.replacement).state as Barrel).inventory
-            val insert = InventoryMoveItemEvent(h.receiverInventory, ItemStack(Material.STONE), newInventory, true)
-            h.storage.onMove(insert)
-            insert.isCancelled shouldBe true
+            cancelled(old, receiver) shouldBe true
+            val installation = h.installations.install(h.city.id, h.building.id)
+            installation.isDone shouldBe false
+            val replacement = inventoryAt(h.replacement)
+            cancelled(receiver, replacement) shouldBe true
+            cancelled(replacement, receiver) shouldBe true
+            h.fence.complete(Unit)
+            installation.isDone shouldBe true
+            installation.join().pendingControls shouldBe emptyList()
+            cancelled(receiver, replacement) shouldBe false
         }
     }
 

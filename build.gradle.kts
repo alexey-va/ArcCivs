@@ -59,22 +59,52 @@ tasks.withType<Test>().configureEach {
 }
 tasks.test {
     // Private-input tools stay compiled, but do not start empty test JVMs in CI.
-    val optionalReplayInputs = mapOf(
-        "CivsActualCatalogSelectionTest" to "CIVS_ACTUAL_CATALOG_ROOT",
-        "CivsActualGeneratorPreviewTest" to "CIVS_ACTUAL_LAYOUT_FIXTURE",
-        "CivsActualTerrainConnectorReplayTest" to "CIVS_CONNECTOR_FIXTURE",
-        "CivsGateTerrainReplayTest" to "CIVS_GATE_REPLAY_INPUT",
-        "CivsRoadPassagePreviewTest" to "CIVS_ROAD_NATIVE_INPUT",
-        "CivsRoadJunctionNativeReplayTest" to "CIVS_JUNCTION_NATIVE_INPUT",
-        "CivsNativeGrowthPlanReplayTest" to "CIVS_NATIVE_GROWTH_INPUT",
-        "CivsNativeAuto1GrowthReplayTest" to "CIVS_AUTO1_GROWTH_INPUT",
-        "CivsNativePaidForesterApproachTest" to "CIVS_PAID_APPROACH_INPUT",
-    )
-    for ((testClass, inputVariable) in optionalReplayInputs) {
-        if (!providers.environmentVariable(inputVariable).isPresent) {
+    fun optionalReplay(testClass: String, vararg inputVariables: String, requireAllInputs: Boolean = true) {
+        val inputs = inputVariables.associateWith { providers.environmentVariable(it).orNull }
+        if (inputs.values.all { it == null }) {
             exclude("ru/arc/civs/$testClass.class")
+        } else {
+            val missing = inputs.filterValues { it.isNullOrBlank() && (requireAllInputs || it != null) }.keys
+            require(missing.isEmpty()) {
+                "$testClass is missing replay inputs: ${missing.joinToString()}"
+            }
+            // External captures can change in place without changing their environment paths.
+            outputs.upToDateWhen { false }
         }
     }
+    val forest = arrayOf("CIVS_AUTO2_FOREST_CITY", "CIVS_AUTO2_FOREST_CITY_SHA256",
+        "CIVS_AUTO2_FOREST_TERRAIN", "CIVS_AUTO2_FOREST_TERRAIN_SHA256")
+    val liveMine = arrayOf("CIVS_MINE_LIVE_STATE", "CIVS_MINE_LIVE_NATIVE", "CIVS_MINE_LIVE_NATIVE_SHA256")
+    val mineContinuation = listOf("CIVS_MINE_CONTINUATION_NATIVE", "CIVS_MINE_CONTINUATION_NATIVE_SHA256")
+    val currentMine = arrayOf("CIVS_MINE_CURRENT_STATE", "CIVS_MINE_CURRENT_NATIVE", "CIVS_MINE_CURRENT_NATIVE_SHA256") +
+        mineContinuation.takeIf { inputs -> inputs.any { providers.environmentVariable(it).isPresent } }.orEmpty()
+    optionalReplay("CivsActualCatalogSelectionTest", "CIVS_ACTUAL_CATALOG_ROOT")
+    optionalReplay("CivsActualGeneratorPreviewTest", "CIVS_ACTUAL_LAYOUT_FIXTURE")
+    optionalReplay("CivsActualTerrainConnectorReplayTest", "CIVS_CONNECTOR_FIXTURE")
+    optionalReplay("CivsAuto2ForestCaptureTest", *forest)
+    optionalReplay("CivsAuto2ObservedPlantingTest", *forest)
+    optionalReplay("CivsGateTerrainReplayTest", "CIVS_GATE_REPLAY_INPUT")
+    optionalReplay("CivsNativeAuto1GrowthReplayTest", "CIVS_AUTO1_GROWTH_INPUT")
+    optionalReplay("CivsNativeFlatSupportReplayTest", "CIVS_FLAT_SUPPORT_NATIVE_INPUT")
+    optionalReplay("CivsNativeGrowthPlanReplayTest", "CIVS_NATIVE_GROWTH_INPUT")
+    optionalReplay("CivsNativePaidForesterApproachTest", "CIVS_PAID_APPROACH_INPUT")
+    optionalReplay("CivsRoadApronNativeReplayTest", "CIVS_APRON_NATIVE_INPUT", "CIVS_APRON_LAYOUT_INPUT", "CIVS_APRON_REPLAY_OUT")
+    optionalReplay("CivsRoadJunctionNativeReplayTest", "CIVS_JUNCTION_NATIVE_INPUT")
+    optionalReplay("CivsRoadPassagePreviewTest", "CIVS_ROAD_NATIVE_INPUT")
+    optionalReplay("CivsTownHallNativeReplayTest", "CIVS_HALL_REPLAY_INPUT")
+    optionalReplay("CivsVillageCatalogLayoutTest", "CIVS_VILLAGE_CATALOG")
+    optionalReplay("scenarios/Auto2MineCoverScenarioTest", "CIVS_SCENARIO_MINE_STATE")
+    optionalReplay("scenarios/Auto2MineDescentScenarioTest", *liveMine)
+    optionalReplay("scenarios/Auto2MineLavaBoundaryScenarioTest", *currentMine)
+    optionalReplay("scenarios/Auto2MineUnavailableScenarioTest", *liveMine)
+    optionalReplay("scenarios/Auto2ResidentForestryScenarioTest", "CIVS_SCENARIO_CITY_STATE")
+    optionalReplay(
+        "scenarios/Auto2ResidentMiningScenarioTest",
+        "CIVS_SCENARIO_MINING_CITY_STATE",
+        "CIVS_SCENARIO_MINING_CURRENT_CITY_STATE",
+        requireAllInputs = false,
+    )
+    optionalReplay("scenarios/PrivateBlueprintScenarioTest", "CIVS_SCENARIO_SCHEMATICS_ROOT")
 }
 tasks.register<Test>("integrationTest") {
     description = "Runs disposable MySQL network-authority tests."

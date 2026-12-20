@@ -11,6 +11,7 @@ import org.bukkit.ExplosionResult
 import org.bukkit.Material
 import org.bukkit.TreeType
 import org.bukkit.World
+import org.bukkit.block.Block
 import org.bukkit.block.BlockFace
 import org.bukkit.block.Container
 import org.bukkit.block.DoubleChest
@@ -642,8 +643,7 @@ class CivsProtectionTest : FunSpec({
         }
     }
 
-    // MockBukkit 4.116.3 does not implement Inventory.getHolder(false) for native container events.
-    test("members can remodel finished buildings with drops and containers while strangers stay blocked").config(enabled = false) {
+    test("members can remodel finished buildings with drops and containers while strangers stay blocked") {
         protectionScenario { paper ->
             val world = paper.addSimpleWorld("settlement")
             val player = paper.addPlayer("Owner")
@@ -664,7 +664,15 @@ class CivsProtectionTest : FunSpec({
             val chest = world.getBlockAt(1, 64, 0).apply { type = Material.CHEST }
             val chestClick = paper.callEvent(PlayerInteractEvent(stranger, Action.RIGHT_CLICK_BLOCK, null, chest, BlockFace.NORTH, EquipmentSlot.HAND))
             chestClick.useInteractedBlock() shouldBe Event.Result.DENY
-            val inventory = (chest.state as Container).inventory
+            // Exercise the listener with Paper's live holder contract at the event boundary.
+            fun inventoryAt(block: Block): Inventory {
+                val container = block.state as Container
+                return mockk {
+                    every { getHolder(false) } returns container
+                    every { location } returns block.location
+                }
+            }
+            val inventory = inventoryAt(chest)
             for (actor in listOf(player, member, stranger)) {
                 val denied = actor == stranger
                 paper.callEvent(BlockBreakEvent(chest, actor)).isCancelled shouldBe denied
@@ -681,7 +689,7 @@ class CivsProtectionTest : FunSpec({
                 paper.callEvent(click).useItemInHand() shouldBe if (denied) Event.Result.DENY else before
             }
             val outside = world.getBlockAt(10, 64, 0).apply { type = Material.CHEST }
-            val outsideInventory = (outside.state as Container).inventory
+            val outsideInventory = inventoryAt(outside)
             paper.callEvent(InventoryMoveItemEvent(inventory, ItemStack(Material.STONE), outsideInventory, true)).isCancelled shouldBe true
             paper.callEvent(InventoryMoveItemEvent(outsideInventory, ItemStack(Material.STONE), inventory, true)).isCancelled shouldBe true
             paper.callEvent(InventoryPickupItemEvent(inventory, mockk())).isCancelled shouldBe true
