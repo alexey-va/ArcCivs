@@ -44,7 +44,7 @@ jobs:
           trap 'kill "$resource_sampler" 2>/dev/null || true; wait "$resource_sampler" 2>/dev/null || true' EXIT
           ./gradlew --init-script "$PAPER_TEST_INIT" --no-daemon --build-cache --continue --profile --max-workers=4 \
             '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process \
-            -PcivsTestForks=4 test integrationTest shadowJar
+            -PcivsTestForks=4 test integrationTest --rerun shadowJar
       - name: Retain unit and integration test reports
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
