@@ -119,21 +119,25 @@ class CivsBlueprints(
         if (type == BuildingType.PLAN_BOARD || !catalog.present) emptyList()
         else catalog.autonomousAlternatives(style, type).map { it.id }
 
-    internal fun townGrid(city: Settlement): CivTownGrid {
+    internal fun townGrid(city: Settlement): CivTownGrid = townGrid(city, null)
+
+    internal fun townGrid(city: Settlement, surface: CivTerrainSurface?): CivTownGrid {
         val hall = city.buildings.single()
         if (catalog.entry(hall.schematicId)?.type != BuildingType.TOWN_HALL) throw CivsRejection("blueprint-unavailable")
-        return CivsQuarterPacking.forTown(hall, city.style, catalog)
+        return CivsQuarterPacking.forTown(hall, city.style, catalog, surface)
     }
 
     /** Detached catalogue extents only. Already accepted sources never change. */
     internal fun workshopSource(city: Settlement, plan: CivSettlementPlan, type: BuildingType): String {
         val hall = city.buildings.single { it.type == BuildingType.TOWN_HALL }
-        val blocks = CivsTownBlocks(hall, requireNotNull(plan.grid))
+        val grid = requireNotNull(plan.grid)
+        val blocks = CivsTownBlocks(hall, grid)
+        val frame = if (grid.posad == null) null else blocks.frame(city.center, plan)
         val preferred = catalog.autonomous(city.style, type) ?: throw CivsRejection("blueprint-unavailable")
         val sources = sequenceOf(preferred) + catalog.autonomousAlternatives(city.style, type).asSequence()
         return sources.distinctBy { Triple(it.size[0], it.origin[2], it.origin[0]) }.firstOrNull {
             val size = CivsQuarterPacking.Size(it.size[0], it.origin[2], it.origin[0])
-            blocks.workshopLots(type, size, plan.plots).isNotEmpty()
+            blocks.workshopLots(type, size, plan.plots, frame).isNotEmpty()
         }?.id ?: throw CivsRejection("autonomy-no-site", mapOf("stage" to "workshop-frontage"))
     }
 

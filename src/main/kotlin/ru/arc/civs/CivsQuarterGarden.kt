@@ -16,9 +16,12 @@ internal object CivsQuarterGarden {
     private val entrance = CivPosition(0, 1, 0)
 
     // Keep every original 7+ plot. Even the shortest new strip (5 × 17) covers at least 84 blocks.
-    internal fun valid(width: Int, depth: Int, variant: Int) =
-        width in 5..48 && depth in 5..48 && width * depth <= 1200 && variant in 0..2 &&
+    internal fun valid(width: Int, depth: Int, variant: Int) = when (variant) {
+        CivsMarketRow.VARIANT -> width == CivsMarketRow.WIDTH && depth == CivsMarketRow.DEPTH
+        in 0..2 -> width in 5..48 && depth in 5..48 && width * depth <= 1200 &&
             (minOf(width, depth) >= 7 || maxOf(width, depth) >= 17)
+        else -> false
+    }
 
     fun template(width: Int, depth: Int, variant: Int): CivBuilding {
         require(valid(width, depth, variant))
@@ -70,6 +73,7 @@ internal object CivsQuarterGarden {
 
     fun blocks(width: Int, depth: Int, variant: Int): Map<CivPosition, String> {
         require(valid(width, depth, variant))
+        if (variant == CivsMarketRow.VARIANT) return CivsMarketRow.blocks()
         return buildMap(width * depth * 7) {
             // Lay out the promenade along the long axis. In a wide plot the gate joins it midway.
             val across = width > depth && width >= 15

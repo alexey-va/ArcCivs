@@ -206,6 +206,47 @@ class CivsVillageSiteScoringTest : FunSpec({
     }
 })
 
+private val villageGrid = CivTownGrid(listOf(-64, -20, 20, 64), listOf(-64, -22, 8, 59), emptyList())
+
+class CivsVillageOrientationTest : FunSpec({
+    val city = villageReference(UUID(0, 100)).copy(id = UUID(0, 1))
+    val hall = city.buildings.single()
+    val template = villageBlueprint(hall.schematicId, hall.id, city.worldId, CivPosition(0, 0, 0),
+        BuildingType.TOWN_HALL).building
+    val flat = villageSurface(city.center, 90)
+
+    test("on flat land a canonical site repeats its facing and different towns use all four directions") {
+        fun directions() = (1L..32L).map { id ->
+            CivsVillageOrientation.choose(city.copy(id = UUID(0, id)), template, flat, villageGrid)!!.rotation
+        }
+        val first = directions()
+        directions() shouldBe first
+        first.toSet() shouldBe setOf(0, 90, 180, 270)
+    }
+
+    test("each facing wins when only its seven future gate approaches avoid a bank") {
+        val gates = CivsTownBlocks(hall, villageGrid).frame(city.center).gates
+        gates.size shouldBe 7
+        val gate = gates.first { it.side == 1 && it.center.z > hall.entrance.z }.center
+        val vector = ArcSchematicPoint(gate.x - city.center.x, 0, gate.z - city.center.z)
+        for (clear in 0..3) {
+            val terrain = flat.copy(columns = flat.columns.toMutableMap().apply {
+                for (turn in 0..3) if (turn != clear) {
+                    val p = CivsBlueprintGeometry.rotate(vector, turn)
+                    put(civsTerrainKey(city.center.x + p.x, city.center.z + p.z), CivTerrainSurfaceColumn(77, true))
+                }
+            })
+            CivsVillageOrientation.choose(city, template, terrain, villageGrid)!!.rotation shouldBe clear * 90
+        }
+    }
+
+    test("an unloaded foundation column shared by all rotations leaves no eligible hall") {
+        val hole = civsTerrainKey(city.center.x - 1, city.center.z)
+        val terrain = flat.copy(columns = flat.columns + (hole to CivTerrainSurfaceColumn(63, false, loaded = false)))
+        CivsVillageOrientation.choose(city, template, terrain, villageGrid) shouldBe null
+    }
+})
+
 class CivsVillageSiteRejectionDetailsTest : FunSpec({
     test("validated type stage block and numeric counters survive while arbitrary strings and sample payloads are excluded") {
         val values = linkedMapOf("type" to "HOUSE", "stage" to "route-search", "block" to "OAK_LOG",
@@ -276,6 +317,8 @@ class CivsVillageSitesTest : FunSpec({
             admitted.owner shouldBe request.owner
             admitted.worldId shouldBe request.worldId
             admitted.buildings.single().phase shouldBe BuildingPhase.SITE
+            admitted.buildings.single().rotation shouldBe 0
+            verify(exactly = 0) { s.blueprints.townGrid(any()) }
             admitted.workers shouldBe emptyList()
             admitted.construction shouldBe null
             admitted.inventory!!.materials shouldBe mapOf("OAK_LOG" to 96L, "COBBLESTONE" to 96L, "BREAD" to 24L)
@@ -378,6 +421,42 @@ class CivsVillageSitesTest : FunSpec({
             admitted.construction shouldBe null
             admitted.inventory!!.materials shouldBe mapOf("OAK_LOG" to 96L, "COBBLESTONE" to 96L, "BREAD" to 24L)
             verify(exactly = 0) { CivsSettlementPlans.prepare(any(), any(), any(), any(), any(), any(), any()) }
+            s.registry.activeLeaseCount shouldBe 0
+        }
+    }
+
+    test("an off-centre marker keeps the surveyed chunks and the selected front through height retry and founding") {
+        villageScenario { s ->
+            s.requireLeasedSurvey = true
+            s.hallControlX = 1
+            s.fullSurface = { city ->
+                val flat = villageSurface(city.center, 127)
+                flat.copy(columns = flat.columns.toMutableMap().apply {
+                    // Only the westward lead from the door to the court has three dry lanes.
+                    for (lane in -3..3) for ((x, z) in listOf(lane to 7, lane to -7, 7 to lane)) {
+                        put(civsTerrainKey(city.center.x + x, city.center.z + z), CivTerrainSurfaceColumn(63, false))
+                    }
+                })
+            }
+            s.siteProof = { proof ->
+                if (s.siteProofs.size == 1) proof.refusedOre() else CompletableFuture.completedFuture(proof.plan())
+            }
+            val result = s.subject.search(s.reference, 1, "Turn-", style = "nordic")
+            s.until { result.isDone }
+            result.join().complete shouldBe true
+            val surveyed = s.fullCities.single()
+            val (base, raised) = s.siteProofs
+            base.building.rotation shouldBe 90
+            base.building.control shouldBe surveyed.center
+            base.building.anchor shouldBe surveyed.center.copy(y = surveyed.center.y - 1, z = surveyed.center.z - 1)
+            raised.building shouldBe CivsAutonomousGeometry.atHeight(base.building, base.building.anchor.y + 4)
+            val saved = s.admissions.single()
+            saved.blueprint.building shouldBe raised.building
+            saved.city.buildings.single() shouldBe raised.building.copy(phase = BuildingPhase.SITE)
+            saved.city.center shouldBe surveyed.center.copy(y = surveyed.center.y + 4)
+            result.join().created.single().center shouldBe saved.city.center
+            CivsChunkArea.of(saved.city) shouldBe CivsChunkArea.of(surveyed)
+            verify(exactly = 1) { s.blueprints.townGrid(any()) }
             s.registry.activeLeaseCount shouldBe 0
         }
     }
@@ -1651,12 +1730,15 @@ private fun villageReference(world: UUID): Settlement {
 }
 
 private fun villageBlueprint(source: String, id: UUID, world: UUID, anchor: CivPosition,
-    type: BuildingType): CivBlueprint {
+    type: BuildingType, rotation: Int = 0, controlX: Int = 0): CivBlueprint {
     val bounds = CivBox(anchor.copy(x = anchor.x - 1, z = anchor.z - 1),
         anchor.copy(x = anchor.x + 1, y = anchor.y + 2, z = anchor.z + 1))
-    val control = anchor.copy(y = anchor.y + 1)
-    val building = CivBuilding(id, type, 1, anchor, 0, source, bounds,
-        anchor.copy(y = anchor.y + 1, z = anchor.z + 2), BuildingPhase.CONSTRUCTING, control)
+    fun point(x: Int, z: Int) = CivsBlueprintGeometry.rotate(ArcSchematicPoint(x, 1, z), rotation / 90).let {
+        CivPosition(anchor.x + it.x, anchor.y + it.y, anchor.z + it.z)
+    }
+    val control = point(controlX, 0)
+    val building = CivBuilding(id, type, 1, anchor, rotation, source, bounds,
+        point(0, 2), BuildingPhase.CONSTRUCTING, control)
     val cells = buildList {
         for (x in bounds.min.x..bounds.max.x) for (y in bounds.min.y..bounds.max.y) for (z in bounds.min.z..bounds.max.z) {
             val data = if (CivPosition(x, y, z) == control) "minecraft:structure_void" else "minecraft:air"
@@ -1731,6 +1813,7 @@ private class VillageScenario(paper: MockBukkitTestRuntime) : AutoCloseable {
     private val immediateChunk by lazy { mockk<Chunk>() }
     var holdLoads = false
     var requireLeasedSurvey = false
+    var hallControlX = 0
     var chunksReady = true
     var bootstrapAllowed = true
     var bootstrapDenied: String? = null
@@ -1773,10 +1856,12 @@ private class VillageScenario(paper: MockBukkitTestRuntime) : AutoCloseable {
             else "civs/v2/${firstArg<String>()}/${arg<BuildingType>(1).name.lowercase()}/fixture/level1"
         }
         every { blueprints.maximumLevel(any()) } returns 1
+        every { blueprints.townGrid(any()) } returns villageGrid
         every { blueprints.prepareEntry(any(), any(), any(), any(), any(), any()) } answers {
             val source = firstArg<String>()
+            val type = BuildingType.valueOf(source.split('/')[3].uppercase())
             CompletableFuture.completedFuture(villageBlueprint(source, arg(1), arg(2), arg(3),
-                BuildingType.valueOf(source.split('/')[3].uppercase())))
+                type, arg(5), if (type == BuildingType.TOWN_HALL) hallControlX else 0))
         }
         every { blueprints.prepare(any(), any(), any(), any(), any(), any(), any(), any(), any()) } answers {
             CompletableFuture.completedFuture(villageBlueprint(CivsPlanBoardBlueprint.SCHEMATIC_ID,

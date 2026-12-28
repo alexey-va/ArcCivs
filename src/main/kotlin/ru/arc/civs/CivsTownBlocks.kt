@@ -19,7 +19,9 @@ internal class CivsTownBlocks(private val hall: CivBuilding, private val grid: C
             q.copy(x = maxOf(p.x, q.x), z = maxOf(p.z, q.z)))
     }
 
-    fun frame(origin: CivPosition, adopted: CivSettlementPlan? = null): CivSettlementFrame {
+    private val network by lazy(LazyThreadSafetyMode.NONE) { grid.posad?.let(::CivsPosadStreets) }
+
+    fun frame(origin: CivPosition, adopted: CivSettlementPlan? = null, surface: CivTerrainSurface? = null): CivSettlementFrame {
         val west = xs.first() - 4
         val east = xs.last() + 4
         val north = zs.first() - 4
@@ -44,7 +46,7 @@ internal class CivsTownBlocks(private val hall: CivBuilding, private val grid: C
         side(2, south, listOf(xs[1], xs[2]))
         side(3, west, listOf(zs[1], cross))
         side(0, north, listOf(CivsGridStreets.northGate(grid)))
-        val streets = buildList {
+        val streets = grid.posad?.map { CivSettlementStreet(point(it.x, it.z), point(it.endX, it.endZ)) } ?: buildList {
             add(CivSettlementStreet(point(west, cross), point(east, cross)))
             add(CivSettlementStreet(point(xs[1], cross), point(xs[1], south)))
             for (v in zs) if (v != cross) add(CivSettlementStreet(point(xs.first(), v), point(xs.last(), v)))
@@ -54,8 +56,10 @@ internal class CivsTownBlocks(private val hall: CivBuilding, private val grid: C
             CivSettlementGate(requireNotNull(adopted.gateSides)[i], CivPosition((passage.min.x + passage.max.x) / 2,
                 exit.y, (passage.min.z + passage.max.z) / 2), passage)
         }
+        val contour = adopted?.walls ?: if (grid.posad != null && surface != null)
+            CivsPosadWall.plan(hall, grid, surface, requireNotNull(network).cells) else null
         return CivSettlementFrame(origin, hall.rotation, CivsQuarterPacking.HALF, box(west, north, east, south),
-            box(-7, 1, 7, cross + 2), passages, adopted?.walls ?: walls, streets)
+            box(-7, 1, 7, cross + 2), passages, contour ?: walls, streets, posad = grid.posad != null)
     }
 
     private val gateAxes by lazy(LazyThreadSafetyMode.NONE) {
@@ -96,7 +100,8 @@ internal class CivsTownBlocks(private val hall: CivBuilding, private val grid: C
         val result = CivsBlockGrade(surface) { route ->
             gateAxes.firstNotNullOfOrNull { (center, alongX) -> CivsGateCrossing.find(route, center, alongX) }
         }
-        for (x in xs) for (z in zs) result.landing(point(x, z))
+        if (grid.posad == null) for (x in xs) for (z in zs) result.landing(point(x, z))
+        else network?.junctions { x, z -> result.landing(point(x, z)) }
         courtLandings(result, court)
         val heights = IntArray(9)
         for (p in grid.lots) {
@@ -115,8 +120,8 @@ internal class CivsTownBlocks(private val hall: CivBuilding, private val grid: C
                     }
                 }
             }
-            val u = if (p.turn % 2 == 0) x else xs[p.district % 3 + if (p.turn == 3) 1 else 0]
-            val v = if (p.turn % 2 != 0) z else zs[p.district / 3 + if (p.turn == 0) 1 else 0]
+            val u = if (grid.posad != null) link.viaX else if (p.turn % 2 == 0) x else xs[p.district % 3 + if (p.turn == 3) 1 else 0]
+            val v = if (grid.posad != null) link.viaZ else if (p.turn % 2 != 0) z else zs[p.district / 3 + if (p.turn == 0) 1 else 0]
             val entry = point(u, v)
             // A low rear corner of an unsurveyed home must not sink both doorways into a hillside.
             // Keep the original cap unless both verges rise. At most four samples may need two blocks of fill.
@@ -134,7 +139,7 @@ internal class CivsTownBlocks(private val hall: CivBuilding, private val grid: C
                     java.util.Arrays.sort(heights)
                     if (!hut || minOf(bank, heights[4]) >= lowest + 3) {
                         ceiling = minOf(bank, heights[4], lowest + 2)
-                        if (hut) founding?.invoke()
+                        if (hut) founding.invoke()
                     }
                 }
             }
@@ -168,8 +173,17 @@ internal class CivsTownBlocks(private val hall: CivBuilding, private val grid: C
         return plots.none { CivsAutonomousGeometry.overlaps(area, it.envelope, 2) }
     }
 
-    fun workshopLots(type: BuildingType, size: CivsQuarterPacking.Size, plots: List<CivSettlementPlot>) =
-        CivsQuarterPacking.openFrontages(grid, type, size).filter { available(it, plots) }
+    fun workshopLots(type: BuildingType, size: CivsQuarterPacking.Size, plots: List<CivSettlementPlot>,
+        frame: CivSettlementFrame? = null) =
+        (if (grid.posad != null) CivsPosad.workshops(hall, grid, type, size)
+            else CivsQuarterPacking.openFrontages(grid, type, size)).filter { lot ->
+            if (!available(lot, plots)) return@filter false
+            if (frame == null) return@filter true
+            val area = box(lot.minX, lot.minZ, lot.maxX, lot.maxZ)
+            civsTerrainKey(area.min.x, area.min.z) in frame.interior &&
+                frame.wallObstacles.none { CivsAutonomousGeometry.overlaps(area, it, 2) } &&
+                frame.gates.none { CivsAutonomousGeometry.overlaps(area, it.passage, 2) }
+        }
 
     fun address(lot: CivTownLot, building: CivBuilding): Address {
         val door = CivsGridStreets.frontage(grid, lot, -building.bounds.min.x)
@@ -249,13 +263,14 @@ internal class CivsTownBlocks(private val hall: CivBuilding, private val grid: C
         val u = x + when (turn) { 1 -> -distance; 3 -> distance; else -> 0 }
         val v = z + when (turn) { 0 -> distance; 2 -> -distance; else -> 0 }
         val alongX = if (exterior) target.type != BuildingType.FARM else turn % 2 == 0
-        if (if (alongX) v !in zs else u !in xs) return emptySequence()
+        if (grid.posad == null && (if (alongX) v !in zs else u !in xs)) return emptySequence()
         return walks(Address(target.entrance, target.rotation / 90, CivsGridStreets.Door(x, z, u, v, alongX), -1))
     }
 
-    // Only the sides of the containing rectangle and the two perpendicular doorways.
+    // A journalled street graph takes precedence over the original rectangle routes.
     fun walks(address: Address): Sequence<List<CivPosition>> {
         val d = address.door
+        network?.let { return it.walks(d, ::point) }
         val u = d.u
         val v = d.v
         val preferred = grid.links.firstOrNull { it.x == d.x && it.z == d.z }

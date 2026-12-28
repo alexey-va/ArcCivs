@@ -78,7 +78,7 @@ internal object CivsSettlementPlans {
 
     fun detached(plan: CivSettlementPlan?): CivSettlementPlan? = runCatching { plan?.copy(
         grid = plan.grid?.let { it.copy(x = it.x.toList(), z = it.z.toList(), lots = it.lots.toList(),
-                links = it.links.toList(), parks = it.parks.toList()) },
+                links = it.links.toList(), parks = it.parks.toList(), posad = it.posad?.toList()) },
         plots = plan.plots.map { it.copy(building = it.building.copy(transit = it.building.transit?.toList()),
             fortification = it.fortification?.let(::detachedFortification)) },
         routes = plan.routes.mapValues { it.value.toList() }, walls = plan.walls.toList(), gates = plan.gates.toList(), gateSides = plan.gateSides?.toList(),
@@ -951,7 +951,7 @@ internal object CivsSettlementPlans {
             profile.size in 2 until CivsAutonomy.completeProfile.size
         val grid = adopted?.grid ?: newGrid
         val blocks = grid?.let { CivsTownBlocks(city.buildings.first { b -> b.type == BuildingType.TOWN_HALL }, it) }
-        val frame = (blocks?.frame(city.center, adopted) ?: candidateFrame ?: CivsSettlementLayout.frame(frameCity,
+        val frame = (blocks?.frame(city.center, adopted, surface) ?: candidateFrame ?: CivsSettlementLayout.frame(frameCity,
             halfWidth ?: city.autonomy?.layoutHalfWidth, hallGarden = foundingGarden))
             .let { if (count > 0) it.copy(fortified = true) else it }
         val expanding = frame.halfWidth > CivsSettlementLayout.frame(city).halfWidth

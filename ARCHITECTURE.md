@@ -1402,20 +1402,38 @@ with its reading point ten blocks from the door. Through traffic uses a side
 avenue. The full width of a road must clear each reserved garden. If either
 side or the builder cannot fit, refuse the new grid at that location.
 
-The founding survey of a physical catalogue village fixes four axes in
-each direction, forming nine rectangular districts. Opposite residential
-frontages normally hold four or six houses. Neighbours share the same street.
-The catalogue supplies maximum upgrade footprints and the residential family.
-Each approved route uses the axes, the hall approach and a perpendicular
-doorway. Exterior workplaces continue through a gate. Only a paid construction
-order can open a street. A grade conflict may change its height or choose
-another side of the same grid. A fixed SITE without a safe alternative waits.
-The journal retains the axes, notional lots, expected connections and available
-garden plots. Older plans without these fields retain their original solver.
+Automatic scouting ranks four rotations of the same hall around its fixed
+control point. It checks the hall, the walk to the square and the seven
+gate aprons on the detached survey. A manually oriented hall, a bootstrap
+and a repeated foundation check keep their selected rotation.
 
-Spare street-facing land is divided into up to two planted plots per district
-and sixteen per town, leaving service margins around future upgrades. Each is
-84–1200 square blocks and has a deterministic, versioned schematic. Long strips
+The first development order of a physical V2 catalogue town uses the
+catalogue's upgrade envelopes and its proven exterior delivery distances.
+CivsPosad tries up to 32 arrangements of streets radiating from the square.
+A blocked avenue can bend around an obstruction, while a short residential
+branch can stop before it. Each door faces a street across a two-step apron.
+The score accounts for level changes, fill at the court and walk distance.
+A large catalogue can instead retain the packed rows, trim streets to the
+last doors and place the first depot on a flank beyond the hall's reach.
+If neither arrangement fits, the original district planner remains available.
+
+CivsPosadWall traces a bounded contour between consecutive gates around
+the reserved plots and approaches. The ordinary infrastructure checks also
+apply to the rectangular fallback. The journal stores the exact axes, lanes,
+lots, passages and wall strips. The height field and the route search are
+transient. Accepted orders and paid floors take precedence on reload. Only a
+paid construction order can open a street. Plans without posad lanes retain
+their previous solver, blueprint identities and infrastructure geometry.
+
+The posad may reserve one 15 × 9 decorative market on the main avenue or
+another serving street. Its two stalls share a clear walk. It uses variant 3
+of the quarter garden at that exact size and the existing payment and recovery
+path. It creates no jobs, inventory or trade offers.
+
+Spare street-facing land can host up to four additional planted plots in a
+posad. The prior district grid retains its limits of two per district and
+sixteen per town. Each plot keeps upgrade margins, covers 84–1200 square
+blocks and has a deterministic, versioned schematic. Long strips
 may be five or six blocks wide. The detached planner considers one new garden
 alongside an ordinary growth order once the board, hall gardens and a serving
 street exist. Its entrance can add only the two final steps. A new garden may

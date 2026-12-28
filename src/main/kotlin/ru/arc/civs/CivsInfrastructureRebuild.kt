@@ -1,5 +1,6 @@
 package ru.arc.civs
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import java.util.UUID
 import kotlin.math.abs
 
@@ -8,8 +9,8 @@ internal object CivsInfrastructureRebuild {
     const val PREFIX = "civs/infrastructure/v5/"
     private const val PREVIOUS_PREFIX = "civs/infrastructure/v4/"
 
-    fun stage(city: Settlement): Int = if (CivsSettlementPlans.current(city)?.plots?.any { it.fortification != null } == true)
-        3 else city.level().coerceIn(1, 3)
+    fun stage(city: Settlement, plan: CivSettlementPlan? = CivsSettlementPlans.current(city)): Int =
+        if (plan?.plots?.any { it.fortification != null } == true) 3 else city.level().coerceIn(1, 3)
     fun version(building: CivBuilding): Int = when {
         building.schematicId.startsWith(PREFIX) -> 5
         building.schematicId.startsWith(PREVIOUS_PREFIX) -> 4
@@ -117,6 +118,17 @@ internal object CivsInfrastructureRebuild {
         }
     }
 
+    /** A cut between orders is not an exposed face. Use the same surrounding strips at planning and refit. */
+    class Outline(strips: List<CivBox>, foundations: Set<Long> = emptySet()) {
+        private val occupied = LongOpenHashSet(foundations).apply {
+            for (edge in strips) for (x in edge.min.x..edge.max.x) for (z in edge.min.z..edge.max.z)
+                add(civsTerrainKey(x, z))
+        }
+
+        fun edge(x: Int, z: Int): Boolean = civsTerrainKey(x - 1, z) !in occupied || civsTerrainKey(x + 1, z) !in occupied ||
+            civsTerrainKey(x, z - 1) !in occupied || civsTerrainKey(x, z + 1) !in occupied
+    }
+
     /** Gate columns reserve only the actual piers; every paid through-route is kept at its original grade. */
     fun validTransit(building: CivBuilding): Boolean {
         if (building.type != BuildingType.GATE || stage(building) == 0) return false
@@ -175,7 +187,7 @@ internal object CivsInfrastructureRebuild {
         }
     }
 
-    private fun stairs(material: String, facing: String, half: String = "bottom") =
+    internal fun stairs(material: String, facing: String, half: String = "bottom") =
         "minecraft:${material}_stairs[facing=$facing,half=$half,shape=straight,waterlogged=false]"
 
     private fun facing(alongX: Boolean, positive: Boolean) = when {
@@ -185,7 +197,7 @@ internal object CivsInfrastructureRebuild {
 
     fun wallColumn(style: String, stage: Int, x: Int, ground: Int, z: Int, alongX: Boolean,
         middle: Int, top: Int, outerEdge: Boolean = if (alongX) z != middle else x != middle,
-        join: Boolean = false): List<CivSettlementBlock> {
+        join: Boolean = false, posad: Boolean = false): List<CivSettlementBlock> {
         val wood = CivsSettlementLayout.wood(style)
         val across = if (alongX) z else x
         val barrier = across == middle || join
@@ -218,6 +230,8 @@ internal object CivsInfrastructureRebuild {
                 stage == 2 && barrier && dy == 3 -> "minecraft:${wood}_log[axis=${if (alongX) "x" else "z"}]"
                 stage == 2 && shoulder && post && dy == 3 -> stairs(wood, facing(!alongX, across < middle))
                 stage == 2 && barrier && dy == 4 -> "minecraft:${wood}_slab[type=bottom,waterlogged=false]"
+                stage == 3 && posad -> CivsPosadMasonry.wall(stone, axis, dy, shoulder, outerEdge,
+                    facing(!alongX, across < middle))
                 // Keep both barrier cubes and the high wall walk solid. The relief lives on the two faces.
                 stage == 3 && shoulder && post && dy == walk -> "minecraft:${wood}_log[axis=${if (alongX) "z" else "x"}]"
                 stage == 3 && shoulder && dy == walk ->
@@ -233,7 +247,7 @@ internal object CivsInfrastructureRebuild {
     }
 
     fun gate(piece: CivSettlementPiece, style: String, stage: Int, alongX: Boolean,
-        witnesses: Collection<CivPosition>): CivSettlementPiece {
+        witnesses: Collection<CivPosition>, posad: Boolean = false): CivSettlementPiece {
         val box = piece.bounds
         val width = if (alongX) box.max.x - box.min.x + 1 else box.max.z - box.min.z + 1
         val depth = if (alongX) box.max.z - box.min.z + 1 else box.max.x - box.min.x + 1
@@ -247,6 +261,16 @@ internal object CivsInfrastructureRebuild {
         val open = openColumns(box, alongX)
         val posts = (0 until width).flatMap { across -> (0 until depth).map { d -> at(across, 0, d) } }
             .mapTo(linkedSetOf()) { it.x to it.z } - open
+        if (posad && feet.size < width * depth) {
+            // On an uphill approach the upper plinth can be level with the lower passage's feet.
+            // A posad gate owns the dry floor under each pier, so never infer its base from the arch material.
+            val floors = piece.floorGrades()
+            for ((x, z) in posts) {
+                val floor = floors[civsTerrainKey(x, z)] ?: throw CivsRejection("gate-refit-unsupported")
+                requireGate(source[CivPosition(x, floor, z)] == "minecraft:cobblestone")
+                feet[x to z] = CivPosition(x, floor + 1, z)
+            }
+        }
         val full = (0 until width).flatMap { across -> (0 until depth).map { d ->
             val column = at(across, 0, d)
             feet[column.x to column.z] ?: source.entries.filter { (p, state) ->
@@ -255,6 +279,7 @@ internal object CivsInfrastructureRebuild {
             }.minByOrNull { it.key.y }?.key ?: throw CivsRejection("gate-refit-unsupported")
         } }
         val ground = full.maxOf { it.y } - 1
+        requireGate(!posad || width == 5 && depth == 5 && box.max.y == ground + CivsPosadMasonry.GATE_TOP)
         val beam = ground + 4
         requireGate(beam + 1 <= box.max.y && full.all { it.y >= box.min.y + 1 })
         val wood = CivsSettlementLayout.wood(style)
@@ -266,7 +291,7 @@ internal object CivsInfrastructureRebuild {
                 else if (abs((if (alongX) p.x else p.z) - (if (alongX) (box.min.x + box.max.x) / 2
                     else (box.min.z + box.max.z) / 2)) == (if (width >= 5) 2 else 1)) "minecraft:${wood}_log[axis=y]"
                 else "minecraft:${wood}_planks"
-        val fortified = stage == 3 && box.max.y >= ground + 9
+        val fortified = !posad && stage == 3 && box.max.y >= ground + 9
         requireGate(depth <= 5 || fortified)
         val roofDepth = if (fortified || depth == 3) 0 until depth else 1 until depth - 1
         val beamLog = "minecraft:${wood}_log[axis=${if (alongX) "x" else "z"}]"
@@ -305,6 +330,7 @@ internal object CivsInfrastructureRebuild {
                 if (stage == 3 && jamb) cells[at(a, beam - 1, inner)] = "minecraft:${wood}_log[axis=y]"
             }
         }
+        if (posad && stage == 3) CivsPosadMasonry.tower(cells, at(2, ground, 2), stone, wood)
         val transit = full.filterNot { (it.x to it.z) in posts }
         requireGate(witnesses.all { p -> transit.any { it == p } }, "gate-refit-route-conflict")
         return piece.copy(blocks = cells.entries.sortedWith(compareBy({ it.key.y }, { it.key.z }, { it.key.x }))
@@ -318,22 +344,30 @@ internal object CivsInfrastructureRebuild {
         requireGate(needsRefit(city, old) && source.id == CivsGateRefit.retainedPlanId(old) &&
             source.cityId == city.id && source.worldId == city.worldId && !source.adminPlacement &&
             source.building.copy(phase = BuildingPhase.ACTIVE) == old && source.capturedSha256 != null)
-        val stage = maxOf(stage(city), stage(old))
+        val plan = CivsSettlementPlans.current(city)
+        val stage = maxOf(stage(city, plan), stage(old))
         val targetType = if (survivor == null) old.type else BuildingType.WALL
         val paidGateFloors = source.terrain?.paidGateFloors.orEmpty()
         requireGate(survivor == null || paidGateFloors.isEmpty(), "gate-refit-route-conflict")
         val capture = captureId(source.id, stage, survivor?.id)
+        val posad = plan?.takeIf { it.grid?.posad != null && version(old) == 5 }
         val paidWater = source.terrain?.waterFloors().orEmpty()
         var piece = CivSettlementPiece(old.id, old.type, old.bounds, old.entrance,
             source.blocks.map { CivSettlementBlock(it.position, it.after) }, old.transit.orEmpty())
         if (old.type == BuildingType.GATE && survivor == null) {
             val axis = axis(old)
-            piece = gate(piece, city.style, stage, axis, witnesses)
+            piece = gate(piece, city.style, stage, axis, witnesses, posad != null)
         } else {
-            val alongX = if (old.type == BuildingType.GATE) axis(old) else wallAxis(city, old)
+            // A short final order may be only one column long. Keep the parent strip's axis and corner joins.
+            val strip = posad?.walls?.firstOrNull {
+                CivsAutonomousGeometry.horizontalContains(it, old.bounds.min) &&
+                    CivsAutonomousGeometry.horizontalContains(it, old.bounds.max)
+            }
+            val alongX = if (old.type == BuildingType.GATE) axis(old) else wallAxis(city, strip ?: old.bounds)
+            val outline = if (strip == null) null else Outline(posad.walls + posad.gates)
             val middle = if (alongX) (old.bounds.min.z + old.bounds.max.z) / 2 else (old.bounds.min.x + old.bounds.max.x) / 2
             val water = paidWater.associateBy { it.x to it.z }
-            val joins = wallJoins(city.buildings.filter { it.type == BuildingType.WALL }.map { it.bounds })
+            val joins = wallJoins(posad?.walls ?: city.buildings.filter { it.type == BuildingType.WALL }.map { it.bounds })
             val cells = source.blocks.associate { it.position to it.after }.toMutableMap()
             for ((column, authored) in source.blocks.groupBy { it.position.x to it.position.z }) {
                 val waterFloor = water[column]
@@ -348,11 +382,12 @@ internal object CivsInfrastructureRebuild {
                     authored.filter { it.position.y > floor }.forEach { cells[it.position] = "minecraft:air" }
                     continue
                 }
-                val edge = if (old.type == BuildingType.GATE)
+                val edge = outline?.edge(column.first, column.second) ?: if (old.type == BuildingType.GATE)
                     abs((if (alongX) column.second else column.first) - middle) == innerHalfDepth
                     else if (alongX) column.second in setOf(old.bounds.min.z, old.bounds.max.z)
                     else column.first in setOf(old.bounds.min.x, old.bounds.max.x)
-                wallColumn(city.style, stage, column.first, floor, column.second, alongX, middle, top, edge, column in joins)
+                wallColumn(city.style, stage, column.first, floor, column.second, alongX, middle, top, edge, column in joins,
+                    posad = strip != null)
                     .filter { old.type != BuildingType.WALL || waterFloor == null || it.position.y > floor }
                     .forEach { cells[it.position] = it.after }
             }

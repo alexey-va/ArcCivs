@@ -106,6 +106,11 @@ internal fun civsPlanBoardLayoutKey(city: Settlement): String {
             number(grid.links.size)
             for (p in grid.links) { number(p.x); number(p.z); number(p.viaX); number(p.viaZ) }
             lots(grid.parks)
+            grid.posad?.let { lanes ->
+                field("posad"); number(lanes.size)
+                for (s in lanes) { number(s.x); number(s.z); number(s.endX); number(s.endZ) }
+                number(grid.parks.indexOfFirst { it.market == true })
+            }
         }
         plan.plots.forEach { building(it.building); field(it.envelope) }
         plan.routes.toSortedMap().forEach { (id, route) -> field(id); route.forEach(::field) }

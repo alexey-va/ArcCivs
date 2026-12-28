@@ -6,7 +6,7 @@ import kotlin.math.abs
  * The built plots and their signed receipts remain authoritative. */
 data class CivTownGrid(val x: List<Int>, val z: List<Int>, val lots: List<CivTownLot>,
     val links: List<CivTownLink> = emptyList(), val houseSource: String? = null,
-    val parks: List<CivTownLot> = emptyList()) {
+    val parks: List<CivTownLot> = emptyList(), val posad: List<CivPosadLane>? = null) {
 
     /** Limits for an untrusted, possibly incomplete journal. All coordinates
      * are local to the hall door. Old towns have no grid at all. */
@@ -19,23 +19,50 @@ data class CivTownGrid(val x: List<Int>, val z: List<Int>, val lots: List<CivTow
         require(axes(x) && axes(z) && x[1] < 0 && x[2] > 0 && z[1] < 0 && z[2] == CivsTownStreets.CROSS)
         require(lots.size in 1..CivsRules.MAX_BUILDINGS && parks.size <= CivsTownGreen.LIMIT &&
             links.size <= lots.size + 7 && (houseSource == null || houseSource.length <= 384 && houseSource.startsWith("civs/v2/")))
-        for (link in links) require(link.x in -96..96 && link.z in -96..96 &&
+        if (posad != null) {
+            require(posad.size in 2..40 && links.size == lots.size)
+            for (s in posad) require(s.x in x.first()..x.last() && s.endX in x.first()..x.last() &&
+                s.z in z.first()..z.last() && s.endZ in z.first()..z.last() &&
+                (s.x == s.endX) != (s.z == s.endZ))
+            require(parks.count { it.market == true } <= 1)
+            validateStreets(posad)
+        } else for (link in links) require(link.x in -96..96 && link.z in -96..96 &&
             link.viaZ in z && (link.viaX in x || link.viaZ == CivsTownStreets.CROSS && link.viaX == link.x))
         for (i in 0 until lots.size + parks.size) {
             val garden = i >= lots.size
             val lot = if (garden) parks[i - lots.size] else lots[i]
             val id = lot.district
-            require(id in 0..8 && lot.turn in 0..3 &&
-                lot.minX >= x[id % 3] + 3 && lot.maxX <= x[id % 3 + 1] - 3 && lot.minX <= lot.maxX &&
-                lot.minZ >= z[id / 3] + 3 && lot.maxZ <= z[id / 3 + 1] - 3 && lot.minZ <= lot.maxZ)
+            require(id in 0..8 && lot.turn in 0..3 && lot.minX <= lot.maxX && lot.minZ <= lot.maxZ)
+            if (posad == null) require(lot.minX >= x[id % 3] + 3 && lot.maxX <= x[id % 3 + 1] - 3 &&
+                lot.minZ >= z[id / 3] + 3 && lot.maxZ <= z[id / 3 + 1] - 3)
+            else {
+                require(lot.minX >= x.first() + 2 && lot.maxX <= x.last() - 2 &&
+                    lot.minZ >= z.first() + 2 && lot.maxZ <= z.last() - 2)
+                if (!garden) {
+                    val door = links[i]
+                    val left = when (lot.turn) {
+                        0 -> door.x - lot.minX
+                        1 -> door.z - lot.minZ
+                        2 -> lot.maxX - door.x
+                        else -> lot.maxZ - door.z
+                    }
+                    val span = if (lot.turn % 2 == 0) lot.maxX - lot.minX else lot.maxZ - lot.minZ
+                    require(left in 0..span)
+                    val d = CivsGridStreets.frontage(this, lot, left)
+                    require(door.x == d.x && door.z == d.z && door.viaX == d.u && door.viaZ == d.v)
+                }
+            }
+            if (lot.market == true) require(posad != null && garden &&
+                lot.maxX - lot.minX + 1 == (if (lot.turn % 2 == 0) CivsMarketRow.WIDTH else CivsMarketRow.DEPTH) &&
+                lot.maxZ - lot.minZ + 1 == (if (lot.turn % 2 == 0) CivsMarketRow.DEPTH else CivsMarketRow.WIDTH))
             if (garden) require(lot.type == BuildingType.DECORATION &&
                 CivsQuarterGarden.valid(lot.maxX - lot.minX + 1, lot.maxZ - lot.minZ + 1, 0))
-            else require(id != 4 && lot.type in CivsAutonomy.plotTypes)
+            else require((posad != null || id != 4) && lot.type in CivsAutonomy.plotTypes)
         }
     }
 }
 data class CivTownLot(val type: BuildingType, val district: Int, val minX: Int, val minZ: Int,
-    val maxX: Int, val maxZ: Int, val turn: Int)
+    val maxX: Int, val maxZ: Int, val turn: Int, val market: Boolean? = null)
 
 internal object CivsQuarterPacking {
     const val HALF = 72
@@ -167,7 +194,7 @@ internal object CivsQuarterPacking {
     }
 
     /** Read only the catalogue's common upgrade envelopes. No block or schematic loads. */
-    fun forTown(hall: CivBuilding, style: String, catalog: CivBlueprintCatalog): CivTownGrid {
+    fun forTown(hall: CivBuilding, style: String, catalog: CivBlueprintCatalog, surface: CivTerrainSurface? = null): CivTownGrid {
         fun CivBlueprintCatalogEntry.shape() = Size(size[0], origin[2], origin[0])
         val house = BuildingType.HOUSE
         val sizes = (businesses + CivsSettlementLayout.exteriorTypes).associateWith {
@@ -180,13 +207,17 @@ internal object CivsQuarterPacking {
         val choices = sequenceOf(preferred) + catalog.autonomousAlternatives(style, house).asSequence()
         for (entry in choices) {
             if (!seen.add(entry.size[0] to entry.origin[2])) continue
-            val candidate = plan(hall, sizes + (house to entry.shape())) ?: continue
+            val shapes = sizes + (house to entry.shape())
+            val candidate = plan(hall, shapes) ?: continue
             val count = candidate.lots.count { it.type == house }
             if (count > capacity) {
                 best = candidate.copy(houseSource = entry.id)
                 capacity = count
             }
-            if (count == HOMES) break
+            if (count == HOMES) {
+                if (surface != null) CivsPosad.plan(hall, shapes, surface, candidate)?.let { return it.copy(houseSource = entry.id) }
+                break
+            }
         }
         return best?.takeIf { capacity == HOMES }
             ?: throw CivsRejection("autonomy-no-site", mapOf("stage" to "town-grid"))

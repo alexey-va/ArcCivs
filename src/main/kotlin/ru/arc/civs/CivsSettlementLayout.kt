@@ -16,6 +16,7 @@ internal data class CivSettlementFrame(
     val wallObstacles: List<CivBox>,
     val streets: List<CivSettlementStreet>,
     val fortified: Boolean = false,
+    val posad: Boolean = false,
 ) {
     // A changed wall or gate creates a new frame. All parcels of one detached
     // frame can share the same immutable flood fill.
@@ -618,12 +619,7 @@ internal object CivsSettlementLayout {
         }
         val fortificationGround = if (!frame.fortified) emptyMap() else fortifications.flatMap {
             requireNotNull(it.fortification).proof.groundBarrier }.associateBy(::key)
-        val wallDomain = fortificationGround.keys.toMutableSet().apply {
-            for (edge in frame.wallObstacles + frame.gates.map { it.passage })
-                for (x in edge.min.x..edge.max.x) for (z in edge.min.z..edge.max.z) add(key(x, z))
-        }
-        fun parapet(x: Int, z: Int): Boolean = listOf(-1 to 0, 1 to 0, 0 to -1, 0 to 1)
-            .any { (dx, dz) -> key(x + dx, z + dz) !in wallDomain }
+        val outline = CivsInfrastructureRebuild.Outline(frame.wallObstacles + frame.gates.map { it.passage }, fortificationGround.keys)
         require(accepted.map { it.id }.distinct().size == accepted.size)
         require(accepted.all { piece -> city.building(piece.id)?.let {
             it.type == piece.type && it.type.isInfrastructure && it.bounds == piece.bounds
@@ -668,7 +664,9 @@ internal object CivsSettlementLayout {
             fortificationGround.mapValues { it.value.y }
         val wood = wood(city.style)
         val stone = if (city.style == "nordic") "minecraft:cobblestone" else "minecraft:stone_bricks"
-        val fortificationStage = if (frame.fortified) 3 else CivsInfrastructureRebuild.stage(city)
+        val fortificationStage = if (frame.fortified) 3 else CivsInfrastructureRebuild.stage(city, adopted)
+        val posad = !frame.fortified && (frame.posad || adopted?.grid?.posad != null)
+        val wallTop = when { frame.fortified -> 9; posad -> CivsPosadMasonry.WALL_TOP; else -> 4 }
         val wallJoins = CivsInfrastructureRebuild.wallJoins(frame.wallObstacles)
         require(wallProfileStage == null || wallProfileStage in 0..3 && !frame.fortified)
         require(wallFloors.size <= 6 && wallFloors.all { (column, floor) ->
@@ -696,6 +694,11 @@ internal object CivsSettlementLayout {
             reportRejection: Boolean = true, gate: CivSettlementGate? = null): Boolean {
             if (cells.isEmpty()) return false
             val bounds = box(cells.map { it.position })
+            if (posad && type != BuildingType.ROAD &&
+                (bounds.min.y < surface.minHeight || bounds.max.y >= surface.maxHeight)) {
+                if (reportRejection) reject("outside-world", bounds.max)
+                return false
+            }
             val floors = cells.groupBy { key(it.position) }.mapValues { (column, group) ->
                 transit.firstOrNull { key(it) == column }?.y?.minus(1)
                     ?: surface.at((column shr 32).toInt(), column.toInt())?.waterTopY
@@ -822,14 +825,17 @@ internal object CivsSettlementLayout {
                     if (frame.fortified) {
                         cells += CivSettlementBlock(CivPosition(x, level + 6, z), "minecraft:air")
                         cells += CivSettlementBlock(CivPosition(x, level + 7, z), stone)
-                        cells += CivSettlementBlock(CivPosition(x, level + 8, z), if (parapet(x, z)) stone else "minecraft:air")
+                        cells += CivSettlementBlock(CivPosition(x, level + 8, z), if (outline.edge(x, z)) stone else "minecraft:air")
                         cells += CivSettlementBlock(CivPosition(x, level + 9, z), "minecraft:air")
                     }
                 }
                 val witnesses = (routes + retainedRoutes).flatten().filter { contains(gate.passage, it) }.distinct()
+                // Every stage owns the same capture. The first timber gate also reserves the later tower's air.
+                val bounds = box(cells.map { it.position })
+                val volume = if (posad) bounds.copy(max = bounds.max.copy(y = level + CivsPosadMasonry.GATE_TOP)) else bounds
                 val shaped = runCatching { CivsInfrastructureRebuild.gate(CivSettlementPiece(UUID(0, 0), BuildingType.GATE,
-                    box(cells.map { it.position }), gate.center.copy(y = level + 1), cells, transit),
-                    city.style, fortificationStage, horizontal, witnesses) }
+                    volume, gate.center.copy(y = level + 1), cells, transit),
+                    city.style, fortificationStage, horizontal, witnesses, posad) }
                 if (shaped.isFailure) {
                     reject(CivsDiagnostics.rejection(shaped.exceptionOrNull()!!)?.reason ?: "gate-refit-unsupported", gate.center)
                     continue
@@ -883,7 +889,7 @@ internal object CivsSettlementLayout {
                             cells += CivSettlementBlock(CivPosition(x, fillY, z), stone)
                         val middle = if (alongX) (wall.min.z + wall.max.z) / 2 else (wall.min.x + wall.max.x) / 2
                         cells += CivsInfrastructureRebuild.wallColumn(city.style, wallProfileStage ?: fortificationStage, x, y, z,
-                            alongX, middle, if (frame.fortified) 9 else 4, parapet(x, z), (x to z) in wallJoins)
+                            alongX, middle, wallTop, outline.edge(x, z), (x to z) in wallJoins, posad)
                     }
                     if (valid) columns += cells else flush()
                 }

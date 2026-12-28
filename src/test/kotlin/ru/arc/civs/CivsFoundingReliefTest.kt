@@ -4,7 +4,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import kotlin.math.abs
 
-class CivsFoundingReliefTest : FunSpec({
+internal object FoundingReliefFixture {
     // Offset medieval hall, with the builder's west corner opposite the west garden landing.
     val sizes = mapOf(
         BuildingType.BUILDER_HUT to CivsQuarterPacking.Size(19, 19, 5),
@@ -23,6 +23,11 @@ class CivsFoundingReliefTest : FunSpec({
     val hall = settlementPlanCity().buildings.single().copy(anchor = CivPosition(0, 0, 0),
         entrance = CivPosition(0, 1, 0), control = CivPosition(1, 1, -1),
         bounds = CivBox(CivPosition(-20, -4, -18), CivPosition(3, 22, -1)))
+}
+
+class CivsFoundingReliefTest : FunSpec({
+    val hall = FoundingReliefFixture.hall
+    val sizes = FoundingReliefFixture.sizes
     val hut = hall.copy(type = BuildingType.BUILDER_HUT, schematicId = "fixture/hut",
         bounds = CivBox(CivPosition(-5, -5, -19), CivPosition(13, 17, -1)))
     val garden = CivsHallGarden.template

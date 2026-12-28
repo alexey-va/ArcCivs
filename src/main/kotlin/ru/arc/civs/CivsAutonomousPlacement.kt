@@ -215,7 +215,7 @@ internal class CivsAutonomousPlacement(
                     routes = retained.routes + (seed.id to requireNotNull(seedRoute)), reservedFortificationPorts = emptyList())
                 // Replacing one declined reservation preserves its existing forecast and sibling plots.
                 if (seed == null) {
-                    val grid = intent?.grid ?: if (CivsQuarterPacking.startsTownGrid(projected)) blueprints.townGrid(projected) else null
+                    val grid = intent?.grid ?: if (CivsQuarterPacking.startsTownGrid(projected)) blueprints.townGrid(projected, input.second) else null
                     return@thenCombineAsync try {
                         CompletableFuture.completedFuture(CivsSettlementPlans.prepareDevelopmentGrowth(projected, loaded, input.second,
                             access, profile, input.third, laterGrowth, grid))

@@ -85,7 +85,7 @@ internal object CivsTownGreen {
     fun template(lot: CivTownLot): CivBuilding {
         val width = lot.maxX - lot.minX + 1
         val depth = lot.maxZ - lot.minZ + 1
-        val variant = (lot.district + lot.turn) % 3
+        val variant = if (lot.market == true) CivsMarketRow.VARIANT else (lot.district + lot.turn) % 3
         return if (lot.turn % 2 == 0) CivsQuarterGarden.template(width, depth, variant)
             else CivsQuarterGarden.template(depth, width, variant)
     }

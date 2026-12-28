@@ -4,7 +4,7 @@ plugins {
     id("io.github.drownek.plugwright") version "2.0.4"
 }
 group = "ru.ruscrafting"
-version = "0.1.431"
+version = "0.1.432"
 description = "Persistent player settlements and working citizens for RusCrafting"
 val arcCorePluginVersion = "0.1.32"
 java { toolchain.languageVersion.set(JavaLanguageVersion.of(25)) }

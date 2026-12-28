@@ -181,7 +181,9 @@ internal object CivsStreetGrading {
     }
 
     fun entry(grid: CivTownGrid, parks: List<CivsGridStreets.Door>, x: Int, z: Int) =
-        abs(z - CivsTownStreets.CROSS) == 2 && grid.x.any { abs(x - it) <= 1 } ||
+        abs(z - CivsTownStreets.CROSS) == 2 && (grid.posad?.any {
+            it.x == it.endX && abs(x - it.x) <= 1 && z in minOf(it.z, it.endZ)..maxOf(it.z, it.endZ)
+        } ?: grid.x.any { abs(x - it) <= 1 }) ||
             grid.links.any { abs(x - it.x) <= 1 && abs(z - it.z) <= 1 } ||
             parks.any { abs(x - it.x) <= 1 && abs(z - it.z) <= 1 }
 

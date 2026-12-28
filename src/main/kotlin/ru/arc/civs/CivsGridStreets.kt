@@ -37,6 +37,9 @@ internal object CivsGridStreets {
         val x = when (p.turn) { 0 -> p.minX + left; 1 -> p.minX - 1; 2 -> p.maxX - left; else -> p.maxX + 1 }
         val z = when (p.turn) { 0 -> p.maxZ + 1; 1 -> p.minZ + left; 2 -> p.minZ - 1; else -> p.maxZ - left }
         val horizontal = p.turn % 2 == 0
+        if (g.posad != null) return Door(x, z,
+            x + when (p.turn) { 1 -> -2; 3 -> 2; else -> 0 },
+            z + when (p.turn) { 0 -> 2; 2 -> -2; else -> 0 }, horizontal)
         return Door(x, z, if (horizontal) x else g.x[p.district % 3 + if (p.turn == 3) 1 else 0],
             if (!horizontal) z else g.z[p.district / 3 + if (p.turn == 0) 1 else 0], horizontal)
     }

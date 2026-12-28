@@ -6,7 +6,7 @@ import io.kotest.matchers.shouldBe
 import java.util.UUID
 import kotlin.math.abs
 
-class CivsTownGridTest : FunSpec({
+internal object TownGridFixture {
     // Offset entrance from the 31 by 35 birch hall. The old layout sent a
     // service road between a wing of its garden and the building.
     val sizes = mapOf(
@@ -33,6 +33,14 @@ class CivsTownGridTest : FunSpec({
         return hall.copy(type = type, schematicId = "fixture/$type", phase = BuildingPhase.CONSTRUCTING,
             bounds = CivBox(CivPosition(-s.door, 0, -s.depth), CivPosition(s.width - s.door - 1, 8, -1)))
     }
+}
+
+class CivsTownGridTest : FunSpec({
+    val hall = TownGridFixture.hall
+    val grid = TownGridFixture.grid
+    val town = TownGridFixture.town
+    val sizes = TownGridFixture.sizes
+    fun shape(type: BuildingType) = TownGridFixture.shape(type)
     fun founding(city: Settlement = town): CivSettlementPlan {
         val hut = shape(BuildingType.BUILDER_HUT)
         val garden = CivsHallGarden.template

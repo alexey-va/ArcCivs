@@ -226,6 +226,7 @@ internal class CivsVillageSites(
         val created = sortedMapOf<Int, CivVillageSiteReceipt>()
         val selectedStyles = sortedMapOf<Int, String>()
         val templates = mutableMapOf<Int, Map<BuildingType, Pair<CivBuilding, CivBuilding>>>()
+        val grids = mutableMapOf<String, Lazy<CivTownGrid?>>()
         val invalidStyles = mutableSetOf<String>()
         val shortlist = mutableListOf<Candidate>()
         val candidates = bootstrap?.let { listOf(it.anchor) } ?: CivsVillageSiteScoring.candidates(requireNotNull(reference), prefix, page = batch / 4)
@@ -515,15 +516,33 @@ internal class CivsVillageSites(
     private fun prove(search: Search, ordinal: Int, candidateCity: Settlement, surface: CivTerrainSurface,
         allowRaised: Boolean = true) {
         search.phase = "growth-area-ranking"
+        val orient = allowRaised && search.bootstrap == null
+        val template = search.templates.getValue(ordinal).getValue(BuildingType.TOWN_HALL).first
+        // Catalogue packing is independent of the site's coordinates. Evaluate it at most once per style,
+        // on the ranking executor, and only after the core has passed the ordinary terrain check.
+        val grid = if (orient && CivsQuarterPacking.startsTownGrid(candidateCity))
+            search.grids.getOrPut(candidateCity.style) {
+                lazy {
+                    try { blueprints.townGrid(candidateCity) }
+                    catch (e: CivsRejection) {
+                        if (e.reason != "autonomy-no-site" || e.values["stage"] != "town-grid") throw e
+                        null
+                    }
+                }
+            } else null
         await(search, CompletableFuture.supplyAsync({
             val hall = candidateCity.buildings.single()
-            Triple(CivsVillageSiteScoring.coreScore(surface, candidateCity.center),
-                surface.columns.values.count { it.loaded && it.natural && it.topY.toLong() - it.groundY >= 2 },
-                CivsAutonomousTerraform.options(candidateCity, listOf(CivsAutonomousCandidate(hall)), surface,
-                    fixed = !allowRaised).firstOrNull())
+            val score = CivsVillageSiteScoring.coreScore(surface, candidateCity.center)
+            val selected = when {
+                score.rejection() != null -> null
+                orient -> CivsVillageOrientation.choose(candidateCity, template, surface, grid?.value)
+                else -> CivsAutonomousTerraform.options(candidateCity, listOf(CivsAutonomousCandidate(hall)), surface,
+                    fixed = !allowRaised).firstOrNull()?.building
+            }
+            Triple(score, surface.columns.values.count { it.loaded && it.natural && it.topY.toLong() - it.groundY >= 2 }, selected)
         }, executor), failed = {
             finish(search, rejection(it))
-        }) { (score, provinceTrees, localGrade) ->
+        }) { (score, provinceTrees, hall) ->
             val refused = score.rejection()
             if (refused != null) {
                 reject(search, refused, score, provinceTrees)
@@ -536,15 +555,14 @@ internal class CivsVillageSites(
                     observed?.values?.get("usable-tree-columns")?.toIntOrNull(), observed?.values.orEmpty())
                 release(search) { full(search) }
             }
-            if (localGrade == null) {
+            if (hall == null) {
                 rejectCandidate(CivsRejection("autonomy-no-site"))
                 return@await
             }
-            val originalHall = candidateCity.buildings.single()
-            val city = if (localGrade.building.anchor.y == originalHall.anchor.y) candidateCity
-                else draft(search, ordinal, originalHall.anchor.copy(y = localGrade.building.anchor.y))
+            val center = hall.control ?: hall.entrance
+            check(center.x == candidateCity.center.x && center.z == candidateCity.center.z)
+            val city = CivsRules.validate(candidateCity.copy(center = center, buildings = listOf(hall)))
             search.point = city.center
-            val hall = city.buildings.single()
             val prepared = if (hall.schematicId.startsWith("civs/v2/")) blueprints.prepareEntry(hall.schematicId,
                 hall.id, city.worldId, hall.anchor, hall.rotation / 90, hall.rotation)
                 else blueprints.prepare(city.style, BuildingType.TOWN_HALL, 1, hall.id, city.worldId, hall.anchor,
@@ -561,7 +579,8 @@ internal class CivsVillageSites(
                         val observed = CivsDiagnostics.rejection(error)
                         if (allowRaised && observed?.reason == "autonomy-terrain") {
                             reject(search, observed.reason, score, provinceTrees, values = observed.values)
-                            val raised = draft(search, ordinal, hall.anchor.copy(y = Math.addExact(hall.anchor.y, 4)))
+                            val higher = CivsAutonomousGeometry.atHeight(hall, Math.addExact(hall.anchor.y, 4))
+                            val raised = city.copy(center = higher.control ?: higher.entrance, buildings = listOf(higher))
                             search.point = raised.center
                             prove(search, ordinal, raised, surface, allowRaised = false)
                         } else rejectCandidate(error)
